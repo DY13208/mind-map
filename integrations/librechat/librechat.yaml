@@ -1,0 +1,69 @@
+# Native LibreChat configuration. No fork of its Agent/Skill/MCP implementation.
+version: 1.3.19
+cache: true
+interface:
+  customWelcome: '创建你的智能体，添加技能，连接业务工具。'
+  # The stock landing line is "LibreChat v… - Every AI for Everyone."
+  landingFooter: false
+  agents:
+    use: true
+    # CREATE/SHARE are role-specific; the SSO bridge owns USER vs ADMIN policy.
+    public: false
+  skills:
+    use: true
+    create: true
+    share: true
+    public: false
+  mcpServers:
+    use: true
+    create: true
+    share: false
+    public: false
+  presets: true
+  prompts: true
+endpoints:
+  agents:
+    capabilities: [deferred_tools, actions, context, skills, tools, artifacts]
+  custom:
+    - name: DeepSeek
+      apiKey: '${LIBRECHAT_MODEL_API_KEY}'
+      baseURL: '${LIBRECHAT_MODEL_BASE_URL}'
+      # Names are literal on purpose. This LibreChat build shows ${ENV}
+      # model ids to the browser unchanged, then sends that string upstream.
+      # DeepSeek currently accepts only these two ids; the key still comes
+      # from LIBRECHAT_MODEL_API_KEY at request time.
+      models:
+        default:
+          - deepseek-v4-pro
+          - deepseek-flash
+        fetch: false
+      titleConvo: true
+      titleModel: deepseek-v4-pro
+      modelDisplayLabel: DeepSeek
+# Logged-in users are connected as themselves. LibreChat inserts that user's
+# OpenID access token; the servers resolve it to the same person. No shared
+# administrator token and no pasted personal key.
+mcpSettings:
+  allowedAddresses:
+    - 'app:80'
+    - 'knowledge-mcp:18792'
+    - 'file-kb-mcp:18801'
+mcpServers:
+  wcpd:
+    type: streamable-http
+    url: http://app:80/mcp
+    title: 脑图
+    startup: true
+    requiresOAuth: false
+    serverInstructions: true
+    headers:
+      Authorization: 'Bearer {{LIBRECHAT_OPENID_ACCESS_TOKEN}}'
+  file-kb:
+    type: streamable-http
+    url: http://file-kb-mcp:18801/mcp
+    title: 文件知识库
+    startup: true
+    requiresOAuth: false
+    serverInstructions: true
+    headers:
+      Authorization: 'Bearer {{LIBRECHAT_OPENID_ACCESS_TOKEN}}'

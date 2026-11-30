@@ -1,0 +1,113 @@
+# Run independently: node integrations/librechat/manage.cjs up
+# Shares only the application's proxy network; databases stay on the AI network.
+name: mind-map-ai
+services:
+  librechat:
+    # Verified Linux amd64 artifact. ARM hosts should set LIBRECHAT_IMAGE explicitly.
+    image: ${LIBRECHAT_IMAGE:-registry.librechat.ai/librechat-ai/librechat-dev@sha256:36359ffed77c4a3429ce7c399bba4167c3e39aef3082c992e7ed0705be336366}
+    env_file:
+      - ./.secrets/librechat.env
+    environment:
+      HOST: 0.0.0.0
+      PORT: '3080'
+      MONGO_URI: mongodb://librechat-mongodb:27017/LibreChat
+      CONFIG_PATH: /app/librechat.yaml
+      NODE_OPTIONS: --require /app/mind-map-oidc-backchannel.cjs
+      LIBRECHAT_OIDC_INTERNAL_BASE: http://librechat-sso:3090
+      SEARCH: 'false'
+      ALLOW_EMAIL_LOGIN: 'false'
+      ALLOW_REGISTRATION: 'false'
+      ALLOW_SOCIAL_LOGIN: 'true'
+      ALLOW_SOCIAL_REGISTRATION: 'true'
+      OPENID_CALLBACK_URL: /oauth/openid/callback
+      OPENID_SCOPE: openid profile email
+      OPENID_BUTTON_LABEL: 使用当前账号
+      OPENID_AUTO_REDIRECT: 'true'
+      OPENID_USE_PKCE: 'true'
+      OPENID_GENERATE_NONCE: 'true'
+      OPENID_NAME_CLAIM: name
+      OPENID_USERNAME_CLAIM: preferred_username
+      # Keep the user's provider tokens for authenticated MCP calls and renewal.
+      OPENID_REUSE_TOKENS: 'true'
+      OPENID_ADMIN_ROLE: mind-map-admin
+      OPENID_ADMIN_ROLE_PARAMETER_PATH: roles
+      OPENID_ADMIN_ROLE_TOKEN_KIND: userinfo
+      ALLOW_PASSWORD_RESET: 'false'
+      X_FRAME_OPTIONS: SAMEORIGIN
+      TRUST_PROXY: '1'
+      ENDPOINTS: agents,custom
+      # Empty string suppresses the stock "LibreChat v… - Every AI for Everyone." line.
+      CUSTOM_FOOTER: ''
+      TZ: Asia/Shanghai
+    volumes:
+      - ./integrations/librechat/librechat.yaml:/app/librechat.yaml:ro
+      - ./integrations/librechat/oidc-backchannel.cjs:/app/mind-map-oidc-backchannel.cjs:ro
+      - librechat-data:/app/data
+      - librechat-uploads:/app/uploads
+      - librechat-images:/app/client/public/images
+      - librechat-skills:/app/skill
+      - librechat-logs:/app/logs
+    ports:
+      - '127.0.0.1:${LIBRECHAT_PORT:-3080}:3080'
+    networks:
+      - default
+      - mind-map
+    depends_on:
+      librechat-sso:
+        condition: service_healthy
+      librechat-mongodb:
+        condition: service_healthy
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    healthcheck:
+      test: ['CMD', 'node', '-e', "fetch('http://127.0.0.1:3080/health').then(async r=>process.exit(r.ok&&(await r.text()).trim()==='OK'?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      start_period: 120s
+      retries: 10
+    restart: unless-stopped
+  librechat-sso:
+    build: ./integrations/librechat/sso
+    image: mind-map-librechat-sso:1.0.0
+    env_file:
+      - ./.secrets/librechat.env
+    environment:
+      MONGO_URI: mongodb://librechat-mongodb:27017/LibreChat
+      MIND_MAP_INTERNAL_URL: http://app:80
+      TZ: Asia/Shanghai
+    volumes:
+      - ./.secrets/librechat-oidc-jwks.json:/run/secrets/oidc-jwks.json:ro
+    networks:
+      - default
+      - mind-map
+    depends_on:
+      librechat-mongodb:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD', 'node', '-e', "fetch('http://127.0.0.1:3090/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 12
+    restart: unless-stopped
+  librechat-mongodb:
+    image: mongo:8.0.20
+    volumes:
+      - librechat-mongodb:/data/db
+    healthcheck:
+      test: ['CMD', 'mongosh', '--quiet', '--eval', 'quit(db.adminCommand({ping:1}).ok ? 0 : 1)']
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+networks:
+  mind-map:
+    external: true
+    name: ${LIBRECHAT_APP_NETWORK:-mind-map_default}
+volumes:
+  librechat-data:
+  librechat-uploads:
+  librechat-images:
+  librechat-skills:
+  librechat-logs:
+  librechat-mongodb:
