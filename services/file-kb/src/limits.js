@@ -21,7 +21,7 @@ const ALLOWED = {
 const EXCEL = new Set(['xlsx', 'xls'])
 
 function extOf(name) {
-  const m = /\.([a-z0-9]{1,8})$/i.exec(String(name || ''))
+  const m = /\.([a-z0-9]{1,32})$/i.exec(String(name || ''))
   return m ? m[1].toLowerCase() : ''
 }
 

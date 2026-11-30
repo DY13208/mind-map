@@ -8,6 +8,8 @@ dist_electron
 utools
 .env
 .secrets
+.tmp/librechat-*
+tmp/librechat-*
 knowledge
 .mcp.json
 **/.DS_Store

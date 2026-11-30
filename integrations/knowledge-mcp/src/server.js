@@ -24,7 +24,7 @@ const rateLimiter = createRateLimiter({
 const limits = payloadLimits(process.env);
 
 const TOOLS = [
-  ...WIKI_COMPILER_TOOLS,
+  ...(/^(false|0|off|no)$/i.test(String(process.env.WIKI_COMPILER_ENABLED ?? 'true')) ? [] : WIKI_COMPILER_TOOLS),
   { name: 'canonical_list', description: 'List Canonical docs in ACL-allowed rooms.', inputSchema: { type: 'object', properties: { roomId: { type: 'string' } } } },
   { name: 'canonical_read', description: 'Read one Canonical doc (manifest + ACL gated).', inputSchema: { type: 'object', properties: { roomId: { type: 'string' }, path: { type: 'string' } }, required: ['roomId', 'path'] } },
   { name: 'docmost_search', description: 'Mapping-first Docmost search within ACL rooms.', inputSchema: { type: 'object', properties: { roomId: { type: 'string' }, query: { type: 'string' } } } },

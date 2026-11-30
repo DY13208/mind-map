@@ -43,6 +43,9 @@ function query(obj) {
 export default {
   http,
   health: () => http.get('/health'),
+  inspectPackage: (kind, id) => http.get(`/${kind === 'folder' ? 'folders' : 'files'}/${enc(id)}/package`, { timeout: 60000 }),
+  expandPackage: id => http.post(`/files/${enc(id)}/package/expand`, {}, { timeout: 120000 }),
+  packageZip: (kind, id) => http.get(`/${kind === 'folder' ? 'folders' : 'files'}/${enc(id)}/package/zip`, { responseType: 'arraybuffer', timeout: 60000 }),
 
   // 文件夹
   // 懒加载：每次只取某个父文件夹的直接子级；parentId 为空表示根

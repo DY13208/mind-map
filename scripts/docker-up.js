@@ -84,6 +84,12 @@ loadRootEnv()
 function fileKbEnabled() {
   return /^(1|true|yes|on)$/i.test(String(process.env.FILE_KB_ENABLED || '').trim())
 }
+function wikiCompilerEnabled() {
+  return !/^(false|0|off|no)$/i.test(String(process.env.WIKI_COMPILER_ENABLED ?? 'true'))
+}
+function docmostEnabled() {
+  return !/^(false|0|off|no)$/i.test(String(process.env.DOCMOST_ENABLED ?? 'true'))
+}
 function localDoclingEnabled() {
   try {
     return new URL(String(process.env.DOCLING_URL || '').trim()).hostname === 'docling-serve'
@@ -412,7 +418,7 @@ function ensureAppBuilt(extraEnv) {
     env: { ...process.env, ...(extraEnv || {}) },
     shell: true
   })
-  execSync('docker compose -f docker-compose.yml -f docker-compose.wiki.yml build wiki-graph', {
+  if (wikiCompilerEnabled()) execSync('docker compose -f docker-compose.yml -f docker-compose.wiki.yml build wiki-graph', {
     cwd: getBuildRoot(),
     stdio: 'inherit',
     env: { ...process.env, ...(extraEnv || {}) },
@@ -567,12 +573,23 @@ function ensureKnowledgeMcpBuilt(extraEnv) {
 
 async function up() {
   ensureEnv()
-  ensureGitSubmodules()
+  if (docmostEnabled()) ensureGitSubmodules()
   if (!hasDocker()) {
     console.error('未检测到 Docker。请先安装 Docker Desktop 并保持运行。')
     process.exit(1)
   }
-  ensureDocmostBuilt()
+  // Legacy Yiran is no longer started here; stop any old project container too.
+  const legacyYiranIds = execFileSync('docker', ['ps', '-q',
+    '--filter', 'label=com.docker.compose.project=mind-map',
+    '--filter', 'label=com.docker.compose.service=yiran'], {
+    cwd: ROOT, env: process.env, encoding: 'utf8', windowsHide: true
+  }).trim().split(/\s+/).filter(Boolean)
+  if (legacyYiranIds.length) {
+    execFileSync('docker', ['stop', ...legacyYiranIds], {
+      cwd: ROOT, env: process.env, stdio: 'inherit', windowsHide: true
+    })
+  }
+  if (docmostEnabled()) ensureDocmostBuilt()
   ensureAppBuilt()
   ensureKnowledgeMcpBuilt()
   const host = process.env.PUBLIC_HOST || detectHost()
@@ -664,7 +681,14 @@ async function up() {
   // File KB 开启时一起构建 file-kb（API 与 worker 共用）和 file-kb-mcp，否则 git pull 后仍运行旧镜像。
   const kbBuild = fileKbEnabled() ? ' --profile kb' : ''
   const kbTargets = fileKbEnabled() ? ' file-kb file-kb-mcp' : ''
-  execSync(`docker compose -f docker-compose.yml -f docker-compose.wiki.yml${kbBuild} build app wiki-graph${kbTargets}`, {
+  const graphTarget = wikiCompilerEnabled() ? ' wiki-graph' : ''
+  if (!docmostEnabled()) {
+    execFileSync('docker', ['compose', '-f', 'docker-compose.yml', '-f', 'docker-compose.wiki.yml', 'stop', 'wiki-gateway', 'docmost', 'docmost-redis', 'docmost-db'], { cwd: ROOT, env: process.env, stdio: 'inherit', windowsHide: true })
+  }
+  if (!wikiCompilerEnabled()) {
+    execFileSync('docker', ['compose', '-f', 'docker-compose.yml', 'stop', 'wiki-graph'], { cwd: ROOT, env: process.env, stdio: 'inherit', windowsHide: true })
+  }
+  execSync(`docker compose -f docker-compose.yml -f docker-compose.wiki.yml${kbBuild} build app${graphTarget}${kbTargets}`, {
     cwd: getBuildRoot(),
     stdio: 'inherit',
     env: process.env,
@@ -685,12 +709,9 @@ async function up() {
       'redis',
       'app',
       'tls',
-      'docmost-db',
-      'docmost-redis',
-      'docmost',
-      'wiki-gateway',
+      ...(docmostEnabled() ? ['docmost-db', 'docmost-redis', 'docmost', 'wiki-gateway'] : []),
       'knowledge-mcp',
-      'wiki-graph',
+      ...(wikiCompilerEnabled() ? ['wiki-graph'] : []),
       ...kbServices()
     ],
     {
@@ -709,7 +730,7 @@ async function up() {
       if (runtimeCode) console.error('[Wiki] OpenWiki build failed; retry docker compose -f docker-compose.yml -f docker-compose.wiki.yml build openwiki-runtime')
       else console.log('[Wiki] OpenWiki runtime ready (run on demand)')
     })
-    console.log(`  Docmost: ${wikiAppUrl}`)
+    console.log(docmostEnabled() ? `  Docmost: ${wikiAppUrl}` : '  Docmost 已暂停，数据保留')
     console.log('')
     console.log('  已启动。浏览器打开上面的页面地址。')
     if (process.platform === 'win32') {

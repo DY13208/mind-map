@@ -7,8 +7,8 @@
         <span class="kb-muted">{{ size(file.size != null ? file.size : file.byteSize) }} · 更新于 {{ time(file.updatedAt || file.createdAt) }}</span>
         <span v-if="file.parseVersion || file.parse_version" class="kb-muted">解析版本 {{ file.parseVersion || file.parse_version }}</span>
         <span class="kb-spacer" />
-        <el-button size="small" icon="el-icon-refresh-right" :loading="reparsing" @click="reparse">重新解析</el-button>
-        <el-button size="small" icon="el-icon-download" @click="openRaw">原文件</el-button>
+        <el-button v-if="file.status !== 'stored' && !['archive','binary'].includes(file.processingKind)" size="small" icon="el-icon-refresh-right" :loading="reparsing" @click="reparse">重新解析</el-button>
+        <el-button size="small" icon="el-icon-view" @click="previewVisible = true">原文预览</el-button>
       </template>
     </div>
     <div v-if="file && file.error" class="kb-parse-error"><i class="el-icon-warning" aria-hidden="true" />{{ file.error }}</div>
@@ -49,6 +49,7 @@
         </div>
       </div>
     </KbStateBlock>
+    <KbQuickLook :visible.sync="previewVisible" :file="file" @parse="previewVisible = false" />
   </div>
 </template>
 <script>
@@ -63,14 +64,15 @@ import KbStateBlock from '../components/KbStateBlock.vue'
 import KbSourcePreview from '../components/KbSourcePreview.vue'
 import KbBlockList from '../components/KbBlockList.vue'
 import KbHeaderMap from '../components/KbHeaderMap.vue'
+import KbQuickLook from '../components/KbQuickLook.vue'
 export default {
   name: 'KbParseDetailTab',
-  components: { KbFilePicker, KbStatusTag, KbStateBlock, KbSourcePreview, KbBlockList, KbHeaderMap },
+  components: { KbQuickLook, KbFilePicker, KbStatusTag, KbStateBlock, KbSourcePreview, KbBlockList, KbHeaderMap },
   data() {
-    return { markdownSource: null, file: null, fileError: null, loadingFile: false, blocks: [], blocksCursor: null, loadingMore: false, blocksError: null, loadingBlocks: false, activeId: null, activeBlock: null, reparsing: false }
+    return { previewVisible: false, markdownSource: null, file: null, fileError: null, loadingFile: false, blocks: [], blocksCursor: null, loadingMore: false, blocksError: null, loadingBlocks: false, activeId: null, activeBlock: null, reparsing: false }
   },
   computed: {
-    sourceOnly() { return this.$route.query.view === 'source' },
+    sourceOnly() { return this.$route.query.view === 'source' || !!(this.file && this.file.status === 'stored') },
     locatedBlocks() { return locateMarkdownBlocks(this.blocks, this.markdownSource) },
     previewBlock() { return this.locatedBlocks.find(b => this.activeBlock && b.id === this.activeBlock.id) || this.activeBlock },
     fileId() { return String(this.$route.query.file || '') },

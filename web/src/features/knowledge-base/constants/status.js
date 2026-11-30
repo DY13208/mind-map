@@ -1,4 +1,5 @@
 export const FILE_STATUS = {
+  stored: { label: '仅存储', type: 'info', icon: 'el-icon-document' },
   pending: { label: '等待解析', type: 'info', icon: 'el-icon-time' },
   parsing: { label: '解析中', type: '', icon: 'el-icon-loading' },
   structuring: { label: '结构化入库中', type: 'warning', icon: 'el-icon-loading' },

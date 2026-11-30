@@ -1,62 +1,61 @@
 <template>
   <div class="kb-files">
-    <button v-if="isMobileViewport && foldersOpen" class="kb-folder-backdrop" aria-label="关闭文件夹面板" tabindex="-1" @click="closeFolders" />
-    <aside v-show="!isMobileViewport || foldersOpen" class="kb-card kb-files-side" :role="isMobileViewport ? 'dialog' : null" :aria-modal="isMobileViewport ? 'true' : null" aria-label="文件夹导航" @keydown="onFolderKeydown">
-      <button v-if="isMobileViewport" class="kb-folder-close" aria-label="关闭文件夹面板" @click="closeFolders"><i class="el-icon-close" /></button>
-      <KbFolderTree ref="tree" v-model="folderId" :search-query="globalSearch" @search="onGlobalSearch" @path="onFolderPath" @acl="openAcl" @batch-acl="openBatchAcl('folder', $event)" />
-    </aside>
     <section class="kb-files-main">
-      <div class="kb-card">
+      <div class="kb-files-surface">
         <div v-if="isMobileViewport" class="kb-section-heading"><h2>{{ folderId ? '分类文档' : '文档动态' }}</h2><button @click="mobileShowAll = !mobileShowAll">{{ mobileShowAll ? '收起列表' : '查看全部' }}<i class="el-icon-arrow-right" /></button></div>
-        <div class="kb-toolbar">
-          <div class="kb-crumb">
-            <span v-if="globalSearch.trim()" class="kb-crumb-sep">全部文件搜索：{{ globalSearch.trim() }}</span>
-            <template v-else>
-            <span class="kb-crumb-item" @click="$refs.tree.select('')">全部文件</span>
-            <template v-for="p in folderPath">
-              <span :key="'s' + p.id" class="kb-crumb-sep">/</span>
-              <span :key="p.id" class="kb-crumb-item" @click="$refs.tree.select(p.id)">{{ p.name }}</span>
-            </template>
-            </template>
-          </div>
-          <button v-if="isMobileViewport" class="kb-folder-trigger" @click="openFolders"><i class="el-icon-folder-opened" />文件夹</button>
-          <div class="kb-toolbar-actions">
-            <el-input v-model="q" size="small" prefix-icon="el-icon-search" placeholder="搜索文件名" clearable class="kb-search" :disabled="!!globalSearch.trim()" @input="debouncedLoad" />
-            <el-select v-model="status" size="small" placeholder="全部状态" clearable popper-class="kb-popper" class="kb-status-filter" @change="reload">
-              <el-option v-for="(m, k) in statuses" :key="k" :label="m.label" :value="k" />
-            </el-select>
-            <el-button size="small" icon="el-icon-refresh-right" aria-label="刷新文件" @click="load">刷新</el-button>
-            <el-button size="small" icon="el-icon-files" aria-label="批次任务" @click="openBatches('')">批次任务</el-button>
-            <el-button size="small" type="primary" :icon="showUpload ? 'el-icon-close' : 'el-icon-upload2'" @click="showUpload = !showUpload">{{ showUpload ? '收起上传' : '上传文件' }}</el-button>
-          </div>
-        </div>
-        <KbUploadPanel
-          v-show="showUpload"
-          ref="upload"
-          :folder-id="folderId"
-          :folder-label="folderPath.length ? folderPath[folderPath.length - 1].name : '全部文件（根目录）'"
-          class="kb-upload-wrap"
-          @folders-changed="id => $refs.tree && $refs.tree.refreshNode(id)"
-          @uploaded="load"
-          @open-batches="openBatches('')"
-          @open-batch="openBatches"
-          @batch-changed="onBatchChanged"
+        <BatchActionBar
+          v-if="checkedFiles.length"
+          :count="checkedFiles.length"
+          :all-selected="checkedFiles.length === files.length && files.length > 0"
+          :indeterminate="checkedFiles.length > 0 && checkedFiles.length < files.length"
+          show-delete
+          :can-delete="true"
+          @select-all="checkAllFiles"
+          @clear="clearFinder"
+          @exit="clearFinder"
+          @delete="remove(checkedFiles.slice())"
         />
-        <KbStateBlock :loading="loading && !loaded" :error="error" :empty="loaded && !files.length" empty-title="暂无文件" empty-description="上传文件后会自动解析并结构化入库" empty-icon="el-icon-folder-opened" @retry="load">
-          <KbFileTable
-            ref="table"
+        <div v-if="checkedFiles.length" class="kb-finder-batch">
+          <span>仅限当前页</span>
+          <el-button size="mini" icon="el-icon-lock" @click="openBatchAcl('file', checkedFiles)">批量设置权限</el-button>
+          <el-button size="mini" icon="el-icon-refresh-right" @click="reparse(checkedFiles.slice())">批量重新解析</el-button>
+        </div>
+        <KbStateBlock :loading="loading && !loaded" :error="error" :empty="false" @retry="load">
+          <KbFinderBrowser
+            ref="finder"
+            :folders="globalSearch.trim() ? [] : childFolders"
             :files="isMobileViewport && !mobileShowAll ? files.slice(0, 5) : files"
-            @open="f => go('parse', f)"
-            @data="f => go('data', f)"
-            @reparse="reparse([$event])"
-            @delete="remove([$event])"
-            @acl="f => openAcl({ type: 'file', id: f.id, name: f.name || f.fileName })"
-            @batch-reparse="reparse"
-            @batch-delete="remove"
-            @batch-acl="openBatchAcl('file', $event)"
-          />
+            :title="finderTitle"
+            :query="globalSearch.trim() || q"
+            :status="status"
+            :search-locked="!!globalSearch.trim()"
+            :loading="loading && loaded"
+            :can-back="navIndex > 0"
+            :can-forward="navIndex < navStack.length - 1"
+            :fetch-column="fetchColumn"
+            @update:query="onFinderQuery"
+            @update:status="onFinderStatus"
+            @back="stepNav(-1)"
+            @forward="stepNav(1)"
+            @open-folder="openChildFolder"
+            @open-file="openPreview"
+            @folder-acl="folder => openAcl({ type: 'folder', id: folder.id, name: folder.name })"
+            @check="checkedFiles = $event"
+            @command="onFinderCommand"
+          >
+            <template slot="actions">
+              <button type="button" class="kb-finder-tool" aria-label="新建文件夹" title="新建文件夹" @click="createFolder"><i class="el-icon-folder-add" /></button>
+              <button type="button" class="kb-finder-tool" aria-label="刷新文件" title="刷新" @click="load"><i class="el-icon-refresh-right" /></button>
+              <button type="button" class="kb-finder-tool" aria-label="批次任务" title="批次任务" @click="openBatches('')"><i class="el-icon-files" /></button>
+              <button type="button" class="kb-finder-tool kb-finder-tool--primary" @click="showUpload = true"><span>上传</span></button>
+            </template>
+          </KbFinderBrowser>
+          <div v-if="folderNextCursor && !globalSearch.trim()" class="kb-folder-pages">
+            <span>已加载 {{ childFolders.length }} 个文件夹</span>
+            <el-button size="mini" :loading="foldersLoading" @click="loadMoreFolders">加载更多文件夹</el-button>
+          </div>
           <KbCursorPager
-            v-if="!isMobileViewport || mobileShowAll"
+            v-if="loaded && (!isMobileViewport || mobileShowAll)"
             :page="cursor.index + 1"
             :count="files.length"
             :total="total"
@@ -69,8 +68,28 @@
         </KbStateBlock>
       </div>
     </section>
+    <el-dialog :visible.sync="showUpload" :style="uploadTheme" title="上传文件" width="min(720px, 94vw)" top="10vh" append-to-body :close-on-click-modal="false" custom-class="kb-upload-dialog" @open="syncUploadTheme">
+      <div slot="title" class="kb-upload-heading"><span class="kb-upload-heading-icon"><i class="el-icon-upload2" /></span><div><strong>上传文件</strong><p>添加文档、代码或技能资料</p></div></div>
+      <div class="kb-upload-destination"><i class="el-icon-folder-opened" /><span>保存至</span><strong>{{ folderPath.length ? folderPath[folderPath.length - 1].name : '全部文件' }}</strong></div>
+        <KbUploadPanel
+          ref="upload"
+          :folder-id="folderId"
+          :folder-label="folderPath.length ? folderPath[folderPath.length - 1].name : '全部文件（根目录）'"
+          class="kb-upload-wrap"
+          @folders-changed="load"
+          @uploaded="load"
+          @open-batches="openBatches('')"
+          @open-batch="openBatches"
+          @batch-changed="onBatchChanged"
+        />
+      <p class="kb-upload-footnote"><i class="el-icon-info" />关闭弹窗后上传仍会继续，请保持当前页面打开。</p>
+    </el-dialog>
+    <KbFolderNameDialog :visible.sync="nameVisible" :target="nameTarget" :parent-id="folderId" @saved="load" />
+    <KbQuickLook :visible.sync="previewVisible" :file="previewFile" :files="previewFiles" @select="selectPreview" @parse="f => { previewVisible = false; go('parse', f) }" />
+    <KbPackageDialog :visible.sync="packageVisible" :target="packageTarget" @expanded="load" />
     <KbPermissionDialog :visible.sync="aclVisible" :target="aclTarget" />
     <KbBatchPermissionDialog :visible.sync="batchAclVisible" :targets="batchAclTargets" />
+    <KbDirectLinkDialog :visible.sync="linkVisible" :file="linkFile" />
     <KbBatchDrawer
       ref="drawer"
       :visible="batchesVisible"
@@ -89,31 +108,44 @@ import kbApi, { DEFAULT_LIMIT } from '../services/kbApi'
 import { createPoller } from '../services/kbPolling'
 import { createCursorState, currentCursor, goNext, goPrev, resetCursor } from '../services/kbCursor'
 import { FILE_STATUS, ACTIVE_STATUSES } from '../constants/status'
-import KbFolderTree from '../components/KbFolderTree.vue'
 import KbUploadPanel from '../components/KbUploadPanel.vue'
-import KbFileTable from '../components/KbFileTable.vue'
+import KbFinderBrowser from '../components/KbFinderBrowser.vue'
 import KbStateBlock from '../components/KbStateBlock.vue'
 import KbCursorPager from '../components/KbCursorPager.vue'
 import KbPermissionDialog from '../components/KbPermissionDialog.vue'
 import KbBatchPermissionDialog from '../components/KbBatchPermissionDialog.vue'
 import KbBatchDrawer from '../components/KbBatchDrawer.vue'
+import KbDirectLinkDialog from '../components/KbDirectLinkDialog.vue'
+import BatchActionBar from '@/pages/ProductShell/components/BatchActionBar.vue'
 import mobileViewport from '@/utils/mobileViewport'
+import KbPackageDialog from '../components/KbPackageDialog.vue'
+import KbQuickLook from '../components/KbQuickLook.vue'
+import KbFolderNameDialog from '../components/KbFolderNameDialog.vue'
 // 大数据量策略：服务端 keyset 分页（每页固定 50 条，DOM 只渲染当前页）；
 // 搜索 300ms 防抖后走服务端；轮询只针对当前页中处于进行中状态的行（ids=...）。
 export default {
   name: 'KbFilesTab',
   mixins: [mobileViewport],
-  components: { KbFolderTree, KbUploadPanel, KbFileTable, KbStateBlock, KbCursorPager, KbPermissionDialog, KbBatchPermissionDialog, KbBatchDrawer },
+  components: { KbFolderNameDialog, KbQuickLook, KbPackageDialog, KbUploadPanel, KbFinderBrowser, KbStateBlock, KbCursorPager, KbPermissionDialog, KbBatchPermissionDialog, KbBatchDrawer, KbDirectLinkDialog, BatchActionBar },
   data() {
+    const folderId = typeof this.$route.query.folder === 'string' ? this.$route.query.folder : ''
     return {
-      folderId: typeof this.$route.query.folder === 'string' ? this.$route.query.folder : '', folderPath: [], files: [], total: null, limit: DEFAULT_LIMIT, q: '', globalSearch: '', status: '',
-      cursor: createCursorState(), loading: false, loaded: false, error: null, showUpload: false,
+      folderId, folderPath: [], childFolders: [], folderNextCursor: null, foldersLoading: false, files: [], total: null, limit: DEFAULT_LIMIT, q: '', globalSearch: '', status: '',
+      cursor: createCursorState(), loading: false, loaded: false, error: null, showUpload: false, uploadTheme: {},
       aclVisible: false, aclTarget: null, statuses: FILE_STATUS, reqSeq: 0, localActiveBatches: [],
       batchAclVisible: false, batchAclTargets: [],
-      foldersOpen: false, mobileShowAll: false
+      mobileShowAll: false, checkedFiles: [],
+      linkVisible: false, linkFile: null,
+      packageVisible: false, packageTarget: null,
+      previewVisible: false, previewFile: null, previewFiles: [], nameVisible: false, nameTarget: null,
+      navStack: [{ id: folderId, path: [] }], navIndex: 0, historyLock: false
     }
   },
   computed: {
+    finderTitle() {
+      if (this.globalSearch.trim()) return '搜索：' + this.globalSearch.trim()
+      return this.folderPath.length ? this.folderPath[this.folderPath.length - 1].name : '全部文件'
+    },
     activeIds() { return this.files.filter(f => ACTIVE_STATUSES.includes(f.status)).map(f => f.id) },
     hasActive() { return this.activeIds.length > 0 },
     // 批次视图放在路由 query 里（batches=1、batch=<id>），刷新后从后端重新读取，不依赖内存
@@ -135,12 +167,34 @@ export default {
     this.load()
   },
   activated() { if (this.hasActive) this.poller.start() },
-  deactivated() { this.poller.stop(); this.foldersOpen = false },
+  deactivated() { this.poller.stop() },
   beforeDestroy() {
     this.poller.stop()
     clearTimeout(this.timer)
   },
   methods: {
+    openPreview(file) {
+      const finder = this.$refs.finder
+      const entries = finder && (finder.columnEntries.some(e => e.kind === 'file' && e.id === file.id) ? finder.columnEntries : finder.shown)
+      const files = entries ? entries.filter(e => e.kind === 'file').map(e => e.raw) : this.files.slice()
+      this.previewFiles = files.some(f => f.id === file.id) ? files : [file]
+      this.previewFile = file; this.previewVisible = true
+    },
+    selectPreview(file) {
+      this.previewFile = file
+      const finder = this.$refs.finder
+      const entry = finder && finder.shown.concat(finder.columnEntries).find(e => e.kind === 'file' && e.id === file.id)
+      if (entry) finder.select(entry)
+    },
+    syncUploadTheme() {
+      const styles = window.getComputedStyle(this.$el)
+      const theme = {}
+      for (let i = 0; i < styles.length; i++) {
+        const name = styles[i]
+        if (name.startsWith('--ui-')) theme[name] = styles.getPropertyValue(name)
+      }
+      this.uploadTheme = theme
+    },
     async loadLinkedFolderPath() {
       const id = this.folderId
       this.folderPath = []
@@ -153,36 +207,80 @@ export default {
         if (this.folderId === id) this.folderPath = [{ id, name: '挂载文件夹' }]
       }
     },
-    onGlobalSearch(value) {
-      this.globalSearch = value
-      this.reqSeq += 1
+    rememberNav(id, path) {
+      if (this.historyLock) return
+      const top = this.navStack[this.navIndex]
+      if (top && top.id === id) {
+        this.$set(this.navStack, this.navIndex, { id, path: path.slice() })
+        return
+      }
+      const stack = this.navStack.slice(0, this.navIndex + 1)
+      stack.push({ id, path: path.slice() })
+      this.navStack = stack
+      this.navIndex = stack.length - 1
+    },
+    stepNav(delta) {
+      const index = this.navIndex + delta
+      const item = this.navStack[index]
+      if (!item) return
+      this.historyLock = true
+      this.navIndex = index
+      this.folderPath = item.path.slice()
+      this.folderId = item.id
+      this.$nextTick(() => { this.historyLock = false })
+    },
+    openChildFolder(folder) {
+      const path = this.folderPath.concat([{ id: folder.id, name: folder.name }])
+      this.folderPath = path
+      this.rememberNav(folder.id, path)
+      this.folderId = folder.id
+    },
+    async fetchColumn(id) {
+      const [folders, files] = await Promise.all([
+        kbApi.listFolders({ parentId: id, limit: 100 }),
+        kbApi.listFiles({ folderId: id, limit: this.limit })
+      ])
+      return { folders: folders.items || [], files: files.items || [] }
+    },
+    onFinderCommand({ command, file, kind }) {
+      if (command === 'package') { this.packageTarget = { kind, id: file.id }; this.packageVisible = true; return }
+      if (kind === 'folder' && command === 'rename') return this.renameFolder(file)
+      if (kind === 'folder' && command === 'delete') return this.deleteFolder(file)
+      if (command === 'data') this.go('data', file)
+      else if (command === 'acl') this.openAcl({ type: 'file', id: file.id, name: file.name || file.fileName })
+      else if (command === 'reparse') this.reparse([file])
+      else if (command === 'delete') this.remove([file])
+      else if (command === 'direct-link') { this.linkFile = file; this.linkVisible = true }
+    },
+    createFolder() { this.nameTarget = null; this.nameVisible = true },
+    renameFolder(folder) { this.nameTarget = { id: folder.id, name: folder.name }; this.nameVisible = true },
+    async deleteFolder(folder) {
+      try {
+        await this.$confirm(`确定删除文件夹「${folder.name}」？`, '删除文件夹', { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' })
+        await kbApi.deleteFolder(folder.id)
+        this.$message.success('已删除')
+        this.load()
+      } catch (e) {
+        if (e && e.__kb) this.$message.error(e.message)
+      }
+    },
+    onFinderQuery(value) {
+      this.q = value
       this.debouncedLoad()
     },
-    onFolderPath(path) {
-      const searching = !!this.globalSearch
-      this.globalSearch = ''
-      this.folderPath = path
-      this.closeFolders()
-      if (searching) { clearTimeout(this.timer); this.reload() }
+    onFinderStatus(value) {
+      if (this.status === value) return
+      this.status = value
+      this.reload()
     },
-    closeFolders() {
-      this.foldersOpen = false
-      this.$nextTick(() => { if (this._folderTrigger && this._folderTrigger.isConnected) this._folderTrigger.focus() })
+    checkAllFiles(on) {
+      if (on === false) return this.clearFinder()
+      this.checkedFiles = this.files.slice()
+      if (this.$refs.finder) this.$refs.finder.selectAll(this.checkedFiles)
     },
-    openFolders() {
-      this._folderTrigger = document.activeElement
-      this.foldersOpen = true
-      this.$nextTick(() => { const button = this.$el.querySelector('.kb-folder-close'); if (button) button.focus() })
-    },
-    onFolderKeydown(event) {
-      if (!this.isMobileViewport || !this.foldersOpen) return
-      if (event.key === 'Escape') { event.preventDefault(); this.closeFolders(); return }
-      if (event.key !== 'Tab') return
-      const controls = Array.from(event.currentTarget.querySelectorAll('button, a[href], input, [tabindex="0"]')).filter(el => el.getClientRects().length && !el.disabled)
-      if (!controls.length) return
-      const first = controls[0], last = controls[controls.length - 1]
-      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus() }
-      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus() }
+    clearFinder() {
+      this.checkedFiles = []
+      if (this.$refs.finder) this.$refs.finder.clearSelection()
     },
     debouncedLoad() {
       clearTimeout(this.timer)
@@ -205,7 +303,16 @@ export default {
         this.total = res.total
         this.cursor.nextCursor = res.nextCursor
         this.error = null
-        if (this.$refs.table) this.$refs.table.clearSelection()
+        this.checkedFiles = []
+        if (this.$refs.finder) this.$refs.finder.clearSelection()
+        if (!globalQuery) {
+          try {
+            const folders = await kbApi.listFolders({ parentId: this.folderId, limit: 100, q: this.q })
+            if (seq === this.reqSeq) { this.childFolders = folders.items || []; this.folderNextCursor = folders.nextCursor }
+          } catch (_) {
+            if (seq === this.reqSeq) { this.childFolders = []; this.folderNextCursor = null }
+          }
+        } else if (seq === this.reqSeq) { this.childFolders = []; this.folderNextCursor = null }
       } catch (e) {
         if (seq !== this.reqSeq) return
         this.error = e
@@ -216,6 +323,18 @@ export default {
           this.loaded = true
         }
       }
+    },
+    async loadMoreFolders() {
+      if (!this.folderNextCursor || this.foldersLoading) return
+      const seq = this.reqSeq, folderId = this.folderId, cursor = this.folderNextCursor
+      this.foldersLoading = true
+      try {
+        const result = await kbApi.listFolders({ parentId: folderId, limit: 100, cursor, q: this.q })
+        if (seq !== this.reqSeq || folderId !== this.folderId) return
+        const ids = new Set(this.childFolders.map(f => f.id))
+        this.childFolders = this.childFolders.concat(result.items.filter(f => !ids.has(f.id)))
+        this.folderNextCursor = result.nextCursor
+      } catch (e) { this.$message.error(e.message || '加载文件夹失败') } finally { this.foldersLoading = false }
     },
     // 只刷新当前页进行中的行，按 id 合并，不重排、不清空选择
     async refreshActive() {
@@ -248,9 +367,10 @@ export default {
       this.localActiveBatches = up ? up.localBatches.filter(b => !b.sealed).map(b => b.id) : []
       if (status && status.id && this.$refs.drawer) this.$refs.drawer.refreshIf(status.id)
     },
-    supplement({ batch, files }) {
-      if (!this.$refs.upload) return
+    async supplement({ batch, files }) {
       this.showUpload = true
+      await this.$nextTick()
+      if (!this.$refs.upload) return
       this.$refs.upload.addToBatch(files, batch)
       this.onBatchChanged()
       this.$message.info(`已加入上传队列：${files.length} 个文件补传到「${batch.name || '批次'}」，上传到当前文件夹`)
@@ -265,6 +385,8 @@ export default {
       this.batchAclVisible = true
     },
     async reparse(list) {
+      list = list.filter(f => f.status !== 'stored' && !['binary', 'archive'].includes(f.processingKind))
+      if (!list.length) { this.$message.info('选中的文件仅存储，无需解析'); return }
       const results = await Promise.allSettled(list.map(f => kbApi.reparseFile(f.id)))
       this.report(results, '已提交重新解析')
       this.load()
@@ -288,17 +410,7 @@ export default {
 }
 </script>
 <style scoped lang="less">
-.kb-files {
-  display: flex;
-  gap: 16px;
-  align-items: flex-start;
-}
-.kb-files-side {
-  width: clamp(280px, 24vw, 400px);
-  flex: none;
-  max-height: calc(100vh - 220px);
-  overflow: auto;
-}
+.kb-files { min-width: 0; }
 .kb-files-main {
   flex: 1;
   min-width: 0;
@@ -324,4 +436,47 @@ export default {
 .kb-search { width: 200px; }
 .kb-status-filter { width: 130px; }
 .kb-upload-wrap { margin-bottom: 14px; }
+.kb-folder-pages { display: flex; justify-content: flex-end; align-items: center; gap: 10px; padding-top: 10px; font-size: 12px; color: var(--ui-text-muted); }
+.kb-mobile-tools { display: flex; justify-content: flex-end; }
+.kb-finder-batch {
+  display: flex; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 12px; color: var(--ui-text-secondary);
+}
+.kb-finder-tool {
+  display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
+  white-space: nowrap; line-height: 1; box-sizing: border-box;
+  height: 28px; padding: 0 8px; border: 0; border-radius: 8px; background: transparent;
+  color: var(--ui-text-secondary); cursor: pointer;
+  &:hover { background: var(--ui-hover-overlay); color: var(--ui-text); }
+}
+.kb-finder-tool--primary { width: auto; min-width: 52px; font-size: 13px; background: var(--ui-primary); color: var(--ui-on-primary); &:hover { color: var(--ui-on-primary); background: var(--ui-primary-hover); } }
+</style>
+<style lang="less">
+.kb-upload-dialog.el-dialog {
+  border-radius: 20px; overflow: hidden; background: var(--ui-surface, #fff);
+  box-shadow: 0 24px 80px #142b2630;
+  .el-dialog__header { padding: 22px 24px 18px; border-bottom: 1px solid var(--ui-border, #e7ece9); }
+  .el-dialog__headerbtn { top: 24px; right: 22px; width: 28px; height: 28px; border-radius: 8px; }
+  .el-dialog__headerbtn:hover { background: var(--ui-surface-muted); }
+  .el-dialog__headerbtn .el-dialog__close { color: var(--ui-text-muted); }
+  .el-dialog__body { padding: 18px 24px 20px; max-height: calc(80vh - 100px); overflow-y: auto; color: var(--ui-text); }
+  .kb-upload-wrap { margin-bottom: 0; }
+  .kb-upload-heading { display: flex; align-items: center; gap: 12px; color: var(--ui-text); }
+  .kb-upload-heading-icon { display: flex; align-items: center; justify-content: center; width: 40px; height: 40px; border-radius: 12px; background: var(--ui-primary-soft); color: var(--ui-primary); font-size: 22px; }
+  .kb-upload-heading strong { font-size: 18px; font-weight: 600; }
+  .kb-upload-heading p { margin: 5px 0 0; font-size: 12px; color: var(--ui-text-muted); }
+  .kb-upload-destination { display: flex; align-items: center; gap: 7px; margin-bottom: 14px; font-size: 12px; color: var(--ui-text-muted); }
+  .kb-upload-destination strong { font-weight: 500; color: var(--ui-text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .kb-upload-footnote { display: flex; align-items: center; gap: 6px; margin: 14px 0 0; color: var(--ui-text-muted); font-size: 11px; line-height: 1.6; }
+  .el-button { border-radius: 8px; }
+  .el-button--primary { background: var(--ui-primary); border-color: var(--ui-primary); color: var(--ui-on-primary, #fff); }
+  .el-button--primary:hover { background: var(--ui-primary-hover); border-color: var(--ui-primary-hover); }
+  .el-button--default { background: var(--ui-surface); border-color: var(--ui-border-strong); color: var(--ui-text); }
+  .el-button--text { color: var(--ui-primary); }
+  .el-checkbox__label { color: var(--ui-text); font-size: 13px; }
+  .el-checkbox__input.is-checked .el-checkbox__inner { background: var(--ui-primary); border-color: var(--ui-primary); }
+  .el-checkbox__input.is-checked + .el-checkbox__label { color: var(--ui-primary); }
+}
+@media (max-width: 600px) {
+  .kb-upload-dialog.el-dialog { .el-dialog__header { padding: 18px; } .el-dialog__body { padding: 16px; } }
+}
 </style>

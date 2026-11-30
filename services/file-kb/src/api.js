@@ -15,7 +15,7 @@ const { smartQuery } = require('./geekcloud/smart')
 const { FORBIDDEN_REASONS } = require('./geekcloud/policy')
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const STATUSES = new Set(['pending', 'parsing', 'structuring', 'done', 'partial', 'failed'])
+const STATUSES = new Set(['stored', 'pending', 'parsing', 'structuring', 'done', 'partial', 'failed'])
 
 function send(res, status, body) {
   const payload = JSON.stringify(body)
@@ -42,7 +42,7 @@ function ownerClause(user, alias, params, kind = 'file') {
 function fileView(f) {
   return {
     id: f.id, folderId: f.folder_id, name: f.name, ext: f.ext, mime: f.mime, size: Number(f.size), sha256: f.sha256,
-    status: f.status, statusDetail: f.status_detail, error: f.error, parseVersion: f.parse_version,
+    processingKind: f.processing_kind, status: f.status, statusDetail: f.status_detail, error: f.error, parseVersion: f.parse_version,
     currentRunId: f.current_run_id, createdAt: f.created_at, updatedAt: f.updated_at
   }
 }
@@ -51,6 +51,7 @@ function createApi({ pool, storage, queue, config, limiter, geekcloud = null }) 
   instrumentPool(pool)
   const batches = createBatches(pool, queue)
   const directLinks = createDirectLinks(pool)
+  const packages = require('./packages').createPackages(pool,storage,queue,config)
   async function getFolder(db, user, id, minRole) {
     await access.requireRole(db, user, 'folder', id, minRole)
     const r = await db.query('select * from kb.folders where id = $1 and deleted_at is null', [id])
@@ -64,19 +65,11 @@ function createApi({ pool, storage, queue, config, limiter, geekcloud = null }) 
     return r.rows[0]
   }
 
-  async function activeJobsFor(userId) {
-    const r = await pool.query(
-      `select count(*)::int n from kb.jobs j join kb.files f on f.id = j.file_id
-       where f.owner_id = $1 and j.state in ('queued','running')`, [userId])
-    return r.rows[0].n
-  }
-
   async function upload(req, res, user, url) {
     const uploadStarted=performance.now(), uploadRss=process.memoryUsage().rss
     const batchId=url.searchParams.get('batch_id') || url.searchParams.get('batchId') || null
     if(batchId) { const b=await batches.load(pool,user,batchId); if(b.sealed_at||b.control==='cancelled')throw new HttpError(409,'batch_closed') }
     if(Array.isArray(user.scopeFolderIds) && !url.searchParams.get('folder_id') && !url.searchParams.get('folderId'))throw new HttpError(403,'folder_required')
-    if((await activeJobsFor(user.id))>=config.maxQueuedPerUser)throw new HttpError(429,'queue_full')
     const len = Number(req.headers['content-length'] || 0)
     if (len && len > config.maxBatchBytes) throw new HttpError(413, 'batch_too_large')
     if (!/^multipart\/form-data/i.test(String(req.headers['content-type'] || ''))) throw new HttpError(415, 'multipart_required')
@@ -96,7 +89,6 @@ function createApi({ pool, storage, queue, config, limiter, geekcloud = null }) 
         err.retryAfterMs = limiter.retryAfterMs(user.id)
         throw err
       }
-      if (accepted.length && (await activeJobsFor(user.id)) + accepted.length > config.maxQueuedPerUser) throw new HttpError(429, 'queue_full')
       if(batchId) for(const r of rejected) await batches.reject(user,batchId,{key:String(url.searchParams.get('client_key')||'rejected:'+r.name).slice(0,300),name:r.name,error:r.code,uploadMetrics:{uploadMs:performance.now()-uploadStarted,rssBytes:process.memoryUsage().rss}})
       const results = []
       for (const f of accepted) {
@@ -110,35 +102,28 @@ function createApi({ pool, storage, queue, config, limiter, geekcloud = null }) 
             return {...result,batchId}
           }
           const dup = await c.query(
-            `select * from kb.files where owner_id = $1 and team_id is null and sha256 = $2 and deleted_at is null`, [user.id, f.sha256])
+            `select * from kb.files where owner_id = $1 and team_id is null and sha256 = $2 and folder_id is not distinct from $3::uuid and name=$4 and deleted_at is null`, [user.id, f.sha256, folderId, f.name])
           if (dup.rows[0]) {
             if (dup.rows[0].owner_id !== user.id) throw new HttpError(404, 'missing')
             await getFile(c,user,dup.rows[0].id,'viewer')
             const rid=(await c.query('select id from kb.parse_runs where file_id=$1 order by created_at desc limit 1',[dup.rows[0].id])).rows[0]?.id
             return recorded({ ...fileView(dup.rows[0]), duplicate: true },rid)
           }
-          const active=(await c.query("select count(*)::int total,count(*) filter(where f.owner_id=$1)::int own from kb.jobs j join kb.files f on f.id=j.file_id where j.state in('queued','running')",[user.id])).rows[0]
-          if(active.own>=config.maxQueuedPerUser || active.total>=(config.maxActiveJobs||500))throw new HttpError(429,'queue_full')
+          const processable = ['document','text'].includes(f.processingKind) && f.size > 0
           const ins = await c.query(
-            `insert into kb.files (folder_id, owner_id, name, ext, mime, size, sha256, storage_key, status, created_by)
-             values ($1,$2,$3,$4,$5,$6,$7,$8,'pending',$2)
-             on conflict (coalesce(team_id, ''), owner_id, sha256) where deleted_at is null do nothing
-             returning *`, [folderId, user.id, f.name, f.ext, f.mime, f.size, f.sha256, key])
-          if (!ins.rows[0]) { // concurrent upload of the same content won the race
-            const again = await c.query(`select * from kb.files where owner_id = $1 and team_id is null and sha256 = $2 and deleted_at is null`, [user.id, f.sha256])
-            if (!again.rows[0] || again.rows[0].owner_id !== user.id) throw new HttpError(404, 'missing')
-            await getFile(c,user,again.rows[0].id,'viewer')
-            return recorded({ ...fileView(again.rows[0]), duplicate: true },again.rows[0].current_run_id)
-          }
+            `insert into kb.files (folder_id, owner_id, name, ext, mime, size, sha256, storage_key, status, created_by,processing_kind,status_detail)
+             values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$2,$10,$11)
+             returning *`, [folderId, user.id, f.name, f.ext, f.mime, f.size, f.sha256, key, processable?'pending':'stored',f.processingKind,processable?'已保存，等待建立索引':'仅存储，可下载原文件'])
           const file = ins.rows[0]
-          const run = await c.query(`insert into kb.parse_runs (file_id, options) values ($1, $2) returning id`, [file.id, { source: 'upload' }])
-          await queue.enqueue(c, { fileId: file.id, runId: run.rows[0].id, kind: 'parse', batchId })
+          const run = processable ? await c.query(`insert into kb.parse_runs (file_id, options) values ($1, $2) returning id`, [file.id, { source: 'upload', batchId }]) : {rows:[]}
           await c.query(`insert into kb.audit (actor, action, target, meta) values ($1,'file.upload',$2,$3)`, [user.id, file.id, { name: f.name, size: f.size, sha256: f.sha256 }])
-          return recorded({ ...fileView(file), duplicate: false },run.rows[0].id)
+          return recorded({ ...fileView(file), duplicate: false },run.rows[0]?.id || null)
         })
         results.push(out)
       }
       const created = results.filter(r => !r.duplicate).length
+      // Admission failure must never turn a committed upload into an upload error.
+      await require('./admission').admitUploads(pool,queue,config).catch(err => console.error('[file-kb] admission:',err.code||err.message))
       const status = created ? 201 : results.length ? 200 : (rejected.some(r => r.code === 'file_too_large') ? 413 : 400)
       // Single-file upload (frontend contract: field `file`) returns the file object itself;
       // batch keeps { files, rejected }. Both carry files/rejected.
@@ -227,6 +212,7 @@ function createApi({ pool, storage, queue, config, limiter, geekcloud = null }) 
   function blockView(b) {
     return {
       id: String(b.id), seq: b.seq, type: b.type, text: b.text, page: b.page,
+      lineStart:b.line_start, lineEnd:b.line_end,
       bbox: b.bbox && Array.isArray(b.bbox.norm) ? b.bbox.norm : readApi.bboxOf(b.bbox), rawBbox: b.bbox,
       sheet: b.sheet, row: b.data && b.data.row != null ? b.data.row : null, cell: b.cell_range,
       headingPath: b.heading_path || [], table: b.data || null
@@ -253,7 +239,7 @@ function createApi({ pool, storage, queue, config, limiter, geekcloud = null }) 
     let offSql = ''
     if (!cursor && offset) { params.push(offset); offSql = ` offset $${params.length}` }
     const r = await pool.query(
-      `select id, seq, type, text, page, bbox, sheet, cell_range, heading_path, data from kb.blocks where ${where.join(' and ')} order by seq limit $${lim}${offSql}`,
+      `select id, seq, type, text, page, bbox, sheet, cell_range, heading_path, data, line_start, line_end from kb.blocks where ${where.join(' and ')} order by seq limit $${lim}${offSql}`,
       params)
     const rows = r.rows.slice(0, pageSize)
     const items = rows.map(blockView)
@@ -322,8 +308,9 @@ function createApi({ pool, storage, queue, config, limiter, geekcloud = null }) 
   async function reparse(res, user, id) {
     const out = await withTx(pool, async c => {
       const f = await getFile(c, user, id, 'editor')
+      if (['archive','binary'].includes(f.processing_kind) || Number(f.size)===0) throw new HttpError(400,'storage_only','此附件仅存储，无需解析')
       await c.query('select id from kb.files where id = $1 for update', [f.id])
-      const active = await c.query(`select id, kind from kb.jobs where file_id = $1 and state in ('queued','running')`, [f.id])
+      const active = await c.query(`select id from kb.parse_runs where file_id = $1 and status in ('queued','running')`, [f.id])
       if (active.rows.length) throw new HttpError(409, 'job_in_progress')
       const run = await c.query(`insert into kb.parse_runs (file_id, options) values ($1, $2) returning id`, [f.id, { source: 'reparse', by: user.id }])
       const jobId = await queue.enqueue(c, { fileId: f.id, runId: run.rows[0].id, kind: 'parse' })
@@ -605,6 +592,14 @@ function createApi({ pool, storage, queue, config, limiter, geekcloud = null }) 
 
   function route(req, res, user, pathname, method, url) {
     let m
+    if ((m = /^\/api\/kb\/(files|folders)\/([^/]+)\/package(?:\/(zip|expand))?$/.exec(pathname))) {
+      const kind=m[1]==='files'?'file':'folder', id=m[2], action=m[3]
+      if(method==='GET'&&!action)return packages.inspect(user,kind,id).then(body=>send(res,200,body))
+      if(method==='GET'&&action==='zip')return packages.zip(user,kind,id).then(out=>{
+        res.writeHead(200,{...readApi.rawHeaders({name:out.name,mime:'application/zip'}),'Content-Length':out.buffer.length});res.end(out.buffer)
+      })
+      if(method==='POST'&&action==='expand'&&kind==='file')return packages.expand(user,id).then(body=>send(res,201,body))
+    }
     if ((m = PUBLIC_FILE.exec(pathname)) && (method === 'GET' || method === 'HEAD')) {
       return directLinks.resolve(m[1]).then(link => fileRaw(req, res, link.user, link.fileId))
     }
@@ -666,8 +661,9 @@ function createApi({ pool, storage, queue, config, limiter, geekcloud = null }) 
     if ((m = /^\/api\/kb\/acl\/(file|folder)\/([^/]+)$/.exec(pathname)) && ['GET', 'PUT', 'DELETE'].includes(method)) {
       const type = m[1]
       const id = decodeURIComponent(m[2])
-      if (method === 'GET') return access.describeAcl(pool, user, type, id).then(body => send(res, 200, body))
-      return readJson(req).then(body => (method === 'PUT' ? access.putGrant(pool, user, type, id, body) : access.deleteGrant(pool, user, type, id, body))).then(body => send(res, 200, body))
+      const named = body => require('./aclNames').withAclNames(pool, body)
+      if (method === 'GET') return access.describeAcl(pool, user, type, id).then(named).then(body => send(res, 200, body))
+      return readJson(req).then(body => (method === 'PUT' ? access.putGrant(pool, user, type, id, body) : access.deleteGrant(pool, user, type, id, body))).then(named).then(body => send(res, 200, body))
     }
     if (pathname === '/api/kb/mcp/status' && method === 'GET') {
       return pool.query(`select token_prefix from kb.mcp_tokens where user_id = $1 and revoked_at is null order by created_at desc limit 1`, [user.id]).then(row => send(res, 200, {

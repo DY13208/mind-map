@@ -40,7 +40,7 @@ const { bboxOf, sourceOf } = require('./source')
 function fileItem(f) {
   return {
     id: f.id, folderId: f.folder_id, name: f.name, ext: f.ext, mime: f.mime, size: Number(f.size),
-    sha256: f.sha256, status: f.status, statusDetail: f.status_detail, error: f.error,
+    sha256: f.sha256, processingKind:f.processing_kind, status: f.status, statusDetail: f.status_detail, error: f.error,
     parseVersion: f.parse_version, currentRunId: f.current_run_id, createdAt: f.created_at, updatedAt: f.updated_at
   }
 }
@@ -131,13 +131,13 @@ async function search(db, user, { q, mode = 'hybrid', limit = 20, folderId, curs
     : `ts_rank(b.tsv, plainto_tsquery('simple', $${qParam}))`
   const inner = `
       select f.id as file_id, f.name as file_name, f.parse_version, f.current_run_id as run_id,
-             b.id::text as block_id, b.page, b.sheet, b.bbox, null::int as row_index,
+             b.id::text as block_id, b.page, b.sheet, b.bbox, null::int as row_index,b.line_start,b.line_end,
              left(b.text, 400) as snippet, ${rank} as score
         from kb.blocks b
         join kb.files f on f.id = b.file_id and b.run_id = f.current_run_id
        where f.deleted_at is null and ${visible} and ${textMatch}${folderSql}
       union all
-      select f.id, f.name, f.parse_version, f.current_run_id, null::text, null::int, r.sheet, null::jsonb, r.row_index,
+      select f.id, f.name, f.parse_version, f.current_run_id, null::text, null::int, r.sheet, null::jsonb, r.row_index,null::int,null::int,
              left(coalesce(r.sku, '') || ' ' || r.data::text, 400),
              case when r.sku = $${qParam} then 1 else 0.4 end
         from kb.records r
@@ -195,7 +195,7 @@ async function listFields(db, user, fileId) {
 async function listBlocks(db, user, fileId) {
   await requireRole(db, user, 'file', fileId, 'viewer')
   const rows = await db.query(
-    `select b.id, b.type, b.text, b.page, b.bbox, b.sheet, b.cell_range, b.data, f.parse_version, f.current_run_id as run_id, b.file_id
+    `select b.id, b.type, b.text, b.page, b.bbox, b.sheet, b.cell_range, b.data, b.line_start, b.line_end, f.parse_version, f.current_run_id as run_id, b.file_id
        from kb.blocks b
        join kb.files f on f.id = b.file_id and b.run_id = f.current_run_id
       where b.file_id = $1 and f.deleted_at is null
@@ -236,10 +236,10 @@ async function readDocument(db, user, { fileId, cursor, length = 10000 } = {}) {
     }
   }
   if (doc.status !== 'done' || !doc.currentRunId) {
-    return { file: doc, blocks: [], has_more: false, complete: false, next_cursor: null, error: 'File parsing is not ready' }
+    return { file: doc, blocks: [], has_more: false, complete: false, next_cursor: null, error: doc.status==='stored' ? '仅存储附件；请下载原文件' : 'File parsing is not ready' }
   }
   const rows = (await db.query(
-    `select id, seq, type, text, page, sheet, cell_range, data from kb.blocks
+    `select id, seq, type, text, page, sheet, cell_range, data, line_start, line_end from kb.blocks
       where file_id = $1 and run_id = $2 and seq >= $3 order by seq limit 101`,
     [fileId, doc.currentRunId, start.seq])).rows
   const blocks = []
@@ -255,7 +255,7 @@ async function readDocument(db, user, { fileId, cursor, length = 10000 } = {}) {
     if (end < text.length && end > offset && /[\uD800-\uDBFF]/.test(text[end - 1])) end--
     if (end === offset && offset < text.length) end = Math.min(text.length, offset + 2)
     blocks.push({ id: String(row.id), type: row.type, page: row.page, sheet: row.sheet,
-      cell: row.cell_range, text: text.slice(offset, end), offset, complete: end === text.length })
+      cell: row.cell_range, lineStart:row.line_start,lineEnd:row.line_end, text: text.slice(offset, end), offset, complete: end === text.length })
     remaining -= end - offset
     if (end < text.length) { next = { seq: row.seq, offset: end }; break }
   }
@@ -270,7 +270,7 @@ async function readDocument(db, user, { fileId, cursor, length = 10000 } = {}) {
 async function getBlock(db, user, blockId) {
   if (!/^\d+$/.test(String(blockId || ''))) throw httpError(404, 'missing', 'not found')
   const r = await db.query(
-    `select b.id, b.type, b.text, b.page, b.bbox, b.sheet, b.cell_range, b.data, b.file_id, f.parse_version, f.current_run_id as run_id, f.name
+    `select b.id, b.type, b.text, b.page, b.bbox, b.sheet, b.cell_range, b.data, b.line_start, b.line_end, b.file_id, f.parse_version, f.current_run_id as run_id, f.name
        from kb.blocks b
        join kb.files f on f.id = b.file_id and b.run_id = f.current_run_id
       where b.id = $1 and f.deleted_at is null`, [blockId])

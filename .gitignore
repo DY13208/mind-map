@@ -33,6 +33,8 @@ workbuddy_to_api/
 docker/.knowledge-mcp-src.sha
 
 .tmp/
+/tmp/librechat-reference/
+/tmp/librechat-web/
 **/__pycache__/
 *.pyc
 

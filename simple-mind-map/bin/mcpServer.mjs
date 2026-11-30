@@ -13,6 +13,7 @@ import { registerLeaveTools, registerApprovalTools } from './leaveWorkflow/mcp.m
 import wecomDisk from './leaveWorkflow/wecomDisk.js'
 import { registerHrmsTools } from './hrmsAgent/mcp.mjs'
 import mcpUserToken from './mcpUserToken.js'
+import oidcAccess from './oidcAccess.js'
 import requestErrorLog from './requestErrorLog.js'
 import {
   resolveAttachmentUploadInput,
@@ -37,7 +38,8 @@ import {
   removeMapRef as removeMapRefOp
 } from './mcpMapRef.mjs'
 
-const { bearerToken, verifyMcpUserToken } = mcpUserToken
+const { bearerToken, verifyMcpUserToken, issueMcpUserToken } = mcpUserToken
+const { resolveOidcUserId } = oidcAccess
 const { createMcpSubmitGate } = mcpSubmitGateModule
 const { hyperlinkFields } = mcpHyperlink
 const { buildWriteGuidance, decorateBatchResult } = mcpWriteGuidance
@@ -2322,11 +2324,51 @@ function createServer(authorization, { local = false } = {}) {
   return server
 }
 
-function authorized(req) {
-  if (!MCP_TOKEN) return ''
+// Service and personal MCP tokens keep working. A signed-in LibreChat user
+// instead presents their own OpenID access token, which resolves to that user.
+async function resolveMcpAuthorization(req) {
+  if (!MCP_TOKEN) return { status: 401 }
   const header = String(req.headers.authorization || '')
-  if (header === `Bearer ${MCP_TOKEN}`) return header
-  return verifyMcpUserToken(bearerToken(header), MCP_TOKEN) ? header : null
+  if (header === `Bearer ${MCP_TOKEN}`) {
+    return { authorization: header, userId: 'mcp-service' }
+  }
+  const raw = bearerToken(header)
+  const mcpUser = raw ? verifyMcpUserToken(raw, MCP_TOKEN) : null
+  if (mcpUser) return { authorization: header, userId: mcpUser.userId }
+  if (!raw) return { status: 401 }
+  let userId
+  try {
+    userId = await resolveOidcUserId(raw)
+  } catch (err) {
+    return { status: (err && err.statusCode) || 503 }
+  }
+  if (!userId) return { status: 401 }
+  try {
+    const authMod = await import('./auth.js')
+    const auth = authMod.default || authMod
+    const person = await auth.findActiveUser(userId)
+    if (!person) return { status: 401 }
+    return {
+      authorization: `Bearer ${issueMcpUserToken(person.id, MCP_TOKEN)}`,
+      userId: person.id
+    }
+  } catch {
+    return { status: 503 }
+  }
+}
+
+function dropForeignSession(transports, sessionId, userId) {
+  if (!sessionId) return undefined
+  const transport = transports.get(sessionId)
+  if (!transport) return undefined
+  if (transport.mindMapUserId === userId) return transport
+  transports.delete(sessionId)
+  try {
+    Promise.resolve(transport.close()).catch(() => {})
+  } catch {
+    // The replacement session is created by the caller.
+  }
+  return undefined
 }
 
 function setCors(res) {
@@ -2473,16 +2515,16 @@ async function startHttp() {
 
     const httpLifecycle = createMcpHttpLifecycle(req, res, mcpDiagnostics)
 
-    const authorization = authorized(req)
-    if (authorization !== null && MCP_TOKEN) {
-      const user = verifyMcpUserToken(bearerToken(authorization), MCP_TOKEN)
-      req.authUser = { id: user ? user.userId : 'mcp-service' }
-    }
-    if (authorization === null) {
-      res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' })
-      res.end(JSON.stringify({ error: 'unauthorized' }))
+    const resolved = await resolveMcpAuthorization(req)
+    if (!resolved.authorization) {
+      const status = resolved.status === 503 ? 503 : 401
+      res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
+      res.end(JSON.stringify({ error: status === 503 ? 'unavailable' : 'unauthorized' }))
       return
     }
+    const authorization = resolved.authorization
+    const userId = resolved.userId
+    req.authUser = { id: userId }
 
     try {
       const sessionId = req.headers['mcp-session-id']
@@ -2493,7 +2535,7 @@ async function startHttp() {
           req.logRoomKey = body.params && body.params.arguments && body.params.arguments.room_key
         }
         httpLifecycle?.markBodyParsed(body)
-        let transport = sessionId ? transports.get(sessionId) : undefined
+        let transport = dropForeignSession(transports, sessionId, userId)
         if (!transport && isInitializeRequest(body)) {
           transport = new StreamableHTTPServerTransport({
             sessionIdGenerator: () => randomUUID(),
@@ -2501,6 +2543,7 @@ async function startHttp() {
               transports.set(id, transport)
             }
           })
+          transport.mindMapUserId = userId
           transport.onclose = () => {
             if (transport.sessionId) transports.delete(transport.sessionId)
           }
@@ -2528,12 +2571,12 @@ async function startHttp() {
         return
       }
 
-      const transport = sessionId ? transports.get(sessionId) : undefined
+      const transport = dropForeignSession(transports, sessionId, userId)
       if (!transport) {
-        res.writeHead(400, {
+        res.writeHead(401, {
           'Content-Type': 'application/json; charset=utf-8'
         })
-        res.end(JSON.stringify({ error: 'invalid session' }))
+        res.end(JSON.stringify({ error: 'unauthorized' }))
         return
       }
       httpLifecycle?.markTransportDispatched()

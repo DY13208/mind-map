@@ -30,6 +30,7 @@ export function maskSecrets(value) {
   return value
 }
 export function fileKind(file) {
+  if (file && ['binary', 'archive'].includes(file.processingKind)) return 'other'
   const name = String((file && (file.name || file.fileName)) || '').toLowerCase()
   const mime = String((file && (file.mime || file.mimeType)) || '').toLowerCase()
   if (mime.includes('pdf') || name.endsWith('.pdf')) return 'pdf'
@@ -37,7 +38,7 @@ export function fileKind(file) {
   if (/sheet|excel|csv/.test(mime) || /\.(xlsx|xls|csv)$/.test(name)) return 'sheet'
   if (mime.includes('markdown') || /\.(md|markdown)$/.test(name) || String(file && file.ext).toLowerCase() === 'md') return 'markdown'
   if (mime.includes('text/html') || /\.html?$/.test(name)) return 'html'
-  if (mime.startsWith('text/') || /\.(txt|html?)$/.test(name)) return 'text'
+  if ((file && file.processingKind === 'text') || mime.startsWith('text/') || /\.(txt|html?)$/.test(name)) return 'text'
   return 'other'
 }
 export function kbEnabled() {

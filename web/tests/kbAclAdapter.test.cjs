@@ -22,6 +22,14 @@ const adapterMod = load(fs.readFileSync(path.join(kbDir, 'services/kbAclAdapter.
 const { createKbAclAdapter, membersFromAcl, toKbRole, subjectOfMember } = adapterMod
 
 const FOLDER_ID = '11111111-1111-4111-8111-111111111111'
+test('服务端批量姓名覆盖超过30人的授权列表，不逐人请求通讯录', async () => {
+  const grants = Array.from({length:80}, (_,i)=>({subjectType:'user',subjectId:'user-'+i,subjectName:'员工姓名'+i,source:'direct',role:'viewer'}))
+  const api = { getAcl: async()=>({grants,subjectNamesComplete:true,capabilities:['grant']}) }
+  const adapter = createKbAclAdapter({api,target:{type:'folder',id:FOLDER_ID},contacts:{listContacts(){assert.fail('must not look up users one by one')}}})
+  await adapter.prime()
+  const list=await adapter.listMembers()
+  assert.equal(list.length,80);assert.ok(list.some(m=>m.name==='员工姓名79'))
+})
 const TEAM_ID = '22222222-2222-4222-8222-222222222222'
 const ACL = {
   name: 'docs', ownerUserId: 'owner1', effectiveRole: 'owner', capabilities: ['grant', 'revoke', 'transfer'],
@@ -131,6 +139,7 @@ function makeDialog(props = {}) {
   const calls = []
   const svc = name => new Proxy({}, { get: (_t, method) => async (...args) => { calls.push([name, method, ...args]); return method === 'getMembers' ? { list: [] } : [] } })
   const options = load(dialogScript, {
+    '@/utils/mobileViewport': { __esModule: true, default: {} },
     '@/services/folderService': { __esModule: true, default: svc('folder') },
     '@/services/shareService': { __esModule: true, default: svc('share') },
     '@/services/teamService': { __esModule: true, default: svc('team') },
@@ -166,7 +175,7 @@ test('ShareFolderDialog：adapter 默认为 null，文件夹/脑图行为不变'
   assert.equal(room.vm.resourceLabel, '脑图')
   await room.vm.loadMembers()
   assert.deepEqual(room.calls.at(-1), ['share', 'getMembers', 'r1'])
-  assert.equal(room.vm.memberSourceLabel({ role: 'editor', aclV2: true, overrideRole: 'Editor' }), '实际可编辑 · 本图单独设置')
+  assert.equal(room.vm.memberSourceLabel({ role: 'editor', aclV2: true, overrideRole: 'Editor' }), '本图单独授权')
 })
 
 test('ShareFolderDialog：传入 KB adapter 时只走 adapter', async () => {

@@ -24,11 +24,11 @@ const adapter = load(fs.readFileSync(path.join(kbDir, 'services/kbAclAdapter.js'
 
 const file = (name, size = 10, rel) => ({ name, size, lastModified: 1, webkitRelativePath: rel || '' })
 
-test('hidden and system files are ignored', () => {
-  for (const p of ['A/.DS_Store', 'A/Thumbs.db', 'A/sub/desktop.ini', 'A/.git/config', '__MACOSX/A/x.pdf', 'A/~$报表.xlsx', 'A/.hidden.pdf']) {
+test('system junk is ignored; hidden configs are preserved', () => {
+  for (const p of ['A/.DS_Store', 'A/Thumbs.db', 'A/sub/desktop.ini', '__MACOSX/A/x.pdf', 'A/~$报表.xlsx']) {
     assert.equal(fu.isIgnoredPath(p), true, p)
   }
-  for (const p of ['A/报表.xlsx', 'A/b/c.pdf', 'x.pdf']) assert.equal(fu.isIgnoredPath(p), false, p)
+  for (const p of ['A/报表.xlsx', 'A/b/c.pdf', 'x.pdf', 'A/.hidden.pdf', 'A/.git/config', 'A/.config/settings.yaml', 'A/.env.example']) assert.equal(fu.isIgnoredPath(p), false, p)
 })
 
 test('plan keeps structure, orders parents first, reports skipped files', () => {
@@ -42,11 +42,11 @@ test('plan keeps structure, orders parents first, reports skipped files', () => 
     file('only.exe', 10, '根/无效/only.exe')
   ])
   const plan = fu.planFolderUpload(entries, { emptyDirs: ['根/空目录', '根/.git'], precheck })
-  assert.deepEqual(plan.dirs, ['根', '根/子', '根/空目录', '根/子/孙'])
-  assert.deepEqual(plan.files.map(f => [f.path, f.dir]), [['根/a.pdf', '根'], ['根/子/孙/b.xlsx', '根/子/孙']])
+  assert.deepEqual(plan.dirs, ['根', '根/.git', '根/子', '根/无效', '根/空目录', '根/子/孙'])
+  assert.deepEqual(plan.files.map(f => [f.path, f.dir]), [['根/a.pdf', '根'], ['根/子/孙/b.xlsx', '根/子/孙'], ['根/x.exe', '根'], ['根/无效/only.exe', '根/无效']])
   assert.deepEqual(plan.ignored, ['根/子/.DS_Store'])
-  assert.deepEqual(plan.invalid.map(i => i.path), ['根/子/big.pdf', '根/x.exe', '根/无效/only.exe'])
-  assert.ok(!plan.dirs.includes('根/无效'), 'a folder holding only skipped files is not created')
+  assert.deepEqual(plan.invalid.map(i => i.path), ['根/子/big.pdf'])
+  assert.ok(plan.dirs.includes('根/无效'), 'binary attachments preserve their folder too')
   const deep = fu.planFolderUpload([{ file: file('d.pdf'), path: Array(40).fill('d').join('/') + '/d.pdf' }], { maxDepth: 32 })
   assert.equal(deep.files.length, 0)
   assert.match(deep.invalid[0].message, /32/)
@@ -106,7 +106,7 @@ test('ensureFolders retries unknown results and propagates failures to children'
   assert.equal(cancelled.failed.get('a'), '已取消')
 })
 
-test('walkEntries reads every readEntries page, keeps empty dirs and skips hidden', async () => {
+test('walkEntries reads every page and preserves hidden entries', async () => {
   const fileEntry = p => ({ isFile: true, isDirectory: false, fullPath: p, name: p.split('/').pop(), file: ok => ok(file(p.split('/').pop())) })
   const dir = (p, children, pageSize = 2) => ({
     isFile: false, isDirectory: true, fullPath: p, name: p.split('/').pop(),
@@ -114,9 +114,9 @@ test('walkEntries reads every readEntries page, keeps empty dirs and skips hidde
   })
   const root = dir('/根', [fileEntry('/根/1.pdf'), fileEntry('/根/2.pdf'), fileEntry('/根/3.pdf'), dir('/根/空', []), dir('/根/.git', [fileEntry('/根/.git/x')]), fileEntry('/根/Thumbs.db')])
   const r = await fu.walkEntries([root, fileEntry('/散.pdf')])
-  assert.deepEqual(r.entries.map(e => e.path).sort(), ['散.pdf', '根/1.pdf', '根/2.pdf', '根/3.pdf'].sort())
+  assert.deepEqual(r.entries.map(e => e.path).sort(), ['散.pdf', '根/1.pdf', '根/2.pdf', '根/3.pdf', '根/.git/x'].sort())
   assert.deepEqual(r.emptyDirs, ['根/空'])
-  assert.deepEqual(r.ignored.sort(), ['根/.git/', '根/Thumbs.db'].sort())
+  assert.deepEqual(r.ignored.sort(), ['根/Thumbs.db'].sort())
   const capped = await fu.walkEntries([root], { maxEntries: 2 })
   assert.equal(capped.truncated, true)
 })
@@ -194,7 +194,7 @@ test('folder picker clicks do not bubble into the ordinary file picker', () => {
       if (!stopped) drop.data.on.click(event)
     } }
   }
-  const button = drop.children.flatMap(n => n.children || []).find(n => n.tag === 'el-button')
+  const button = drop.children.flatMap(n => n.children || []).find(n => n.tag === 'el-button' && (n.children || []).some(child => String(child.text || '').includes('选择文件夹')))
   button.data.on.click({ stopPropagation() {} })
   assert.deepEqual(calls, { input: 0, folder: 1 }, 'folder selection must not open the ordinary file dialog')
   drop.data.on.click({})

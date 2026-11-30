@@ -1988,6 +1988,25 @@ async function deleteRequestSession(req) {
   }
 }
 
+async function findActiveUser(userId) {
+  const id = String(userId || '').trim()
+  if (!id || id.length > 160) return null
+  if (!config.enabled) return null
+  await initAuth()
+  if (!authPool) return null
+  const result = await authPool.query(
+    'select user_id, corp_id, name from wecom_users where user_id = $1',
+    [id]
+  )
+  const row = result.rows[0]
+  if (!row) return null
+  return {
+    id: row.user_id,
+    corpId: row.corp_id || '',
+    name: row.name || row.user_id
+  }
+}
+
 async function authenticateWebsocketRequest(req) {
   if (!config.enabled) return { id: 'anonymous', name: 'anonymous' }
   await initAuth()
@@ -2826,6 +2845,7 @@ module.exports = {
   handleAuthApi,
   authenticateRequest,
   authenticateWebsocketRequest,
+  findActiveUser,
   requireAuthenticatedRequest,
   verifyMcpAuthorization,
   applyCorsHeaders,

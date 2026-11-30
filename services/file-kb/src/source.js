@@ -11,7 +11,7 @@ function sourceOf(r) {
   return { coordinateVersion:2, rowBase:1, fileId:r.file_id||r.fileId,
     parseVersion:r.parse_version, runId:r.run_id||r.current_run_id||null,
     blockId:r.block_id == null ? null : String(r.block_id), page:r.page??null,
-    sheet:r.sheet||null, row, rowIndex:r.row_index == null ? null : Number(r.row_index),
+    sheet:r.sheet||null, lineStart:r.line_start??null,lineEnd:r.line_end??null, row, rowIndex:r.row_index == null ? null : Number(r.row_index),
     tableIndex:r.table_index??null,
     cell:r.cell_range || (row && r.column_count ? `A${row}:${colLetter(Number(r.column_count)-1)}${row}` : null),
     bbox:bboxOf(r.bbox) }

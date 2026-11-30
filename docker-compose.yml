@@ -101,6 +101,9 @@ services:
       MIND_MAP_API: "http://127.0.0.1:1234"
       # MCP 直传票据的公开基地址（不带 /mcp）：create_upload_ticket / create_approval_upload_ticket 返回的 upload_url 由它拼出，空则只返 upload_path
       MCP_PUBLIC_BASE_URL: ${MCP_PUBLIC_BASE_URL:-}
+      # LibreChat presents the signed-in user's OpenID access token. This
+      # internal endpoint returns that person's id. It is not a shared key.
+      OIDC_MCP_RESOLVE_URL: http://librechat-sso:3090/internal/access-token
       COLLAB_RATE_LIMIT_PER_ROOM: "800"
       COLLAB_RATE_LIMIT_GLOBAL: "8000"
       COLLAB_V2: "1"
@@ -132,6 +135,7 @@ services:
       TZ: Asia/Shanghai
       HISTORY_DISPLAY_TZ: Asia/Shanghai
       SOP_OUTPUT_DIR: /app/output
+      WIKI_COMPILER_ENABLED: ${WIKI_COMPILER_ENABLED:-true}
       WIKI_COMPILER_SYNC_ENABLED: ${WIKI_COMPILER_SYNC_ENABLED:-true}
       WIKI_COMPILER_SYNC_INTERVAL: ${WIKI_COMPILER_SYNC_INTERVAL:-300}
       WIKI_COMPILER_OUTPUT_DIR: /app/wiki-compiler
@@ -315,6 +319,7 @@ services:
       OPENWIKI_ROOMS_ROOT: /data/openwiki/rooms
       WIKI_COMPILER_INTERNAL_SECRET: ${WIKI_COMPILER_INTERNAL_SECRET:-}
       WIKI_COMPILER_API_URL: ${WIKI_COMPILER_API_URL:-http://wiki-graph:3848}
+      WIKI_COMPILER_ENABLED: ${WIKI_COMPILER_ENABLED:-true}
       OPENWIKI_JOBS_ROOT: /data/openwiki/jobs
       OPENWIKI_GLOBAL_CONCURRENCY: ${OPENWIKI_GLOBAL_CONCURRENCY:-2}
       DOCMOST_DATABASE_URL: ${DOCMOST_DATABASE_URL:-}
@@ -358,6 +363,8 @@ services:
 
   # 公司模型编译结果的图谱。只在 Docker 网络里，经 app 的 /wiki-compiler/ 对外。
   wiki-graph:
+    deploy:
+      replicas: ${WIKI_COMPILER_REPLICAS:-1}
     build:
       context: .
       dockerfile: integrations/wiki-graph/Dockerfile
@@ -493,6 +500,7 @@ services:
       FILE_KB_ENABLED: ${FILE_KB_ENABLED:-false}
       FILE_KB_MCP_PORT: "18801"
       FILE_KB_PUBLIC_BASE_URL: ${FILE_KB_PUBLIC_BASE_URL:-}
+      OIDC_MCP_RESOLVE_URL: http://librechat-sso:3090/internal/access-token
       PGHOST: postgres
       PGPORT: "5432"
       PGDATABASE: ${PGDATABASE:-mind_map}

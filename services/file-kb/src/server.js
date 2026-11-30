@@ -80,6 +80,7 @@ async function health(deps) {
     uploadConcurrencyPerUser: cfg.uploadConcurrencyPerUser,
     uploadFilesPerMinute: cfg.uploadFilesPerMinute,
     maxQueuedPerUser: cfg.maxQueuedPerUser,
+    acceptsAnyFile: true,
     allowedExtensions: Object.keys(ALLOWED)
   }
   return out

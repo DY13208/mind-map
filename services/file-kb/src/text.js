@@ -53,4 +53,25 @@ async function parseTextFile(filePath) {
   return textToBlocks(decodeText(await fs.promises.readFile(filePath)))
 }
 
-module.exports = { BLOCK_CHARS, decodeText, textToBlocks, parseTextFile }
+function sourceToBlocks(value, max = BLOCK_CHARS) {
+  // Keep every character, including indentation, blank lines, and line endings.
+  const text = String(value)
+  const blocks = []
+  let start = 0, line = 1
+  while (start < text.length) {
+    let end = Math.min(start + max, text.length)
+    if (end < text.length) {
+      const newline = text.lastIndexOf('\n', end - 1)
+      if (newline >= start) end = newline + 1
+      // Do not split surrogate pairs or CRLF.
+      else if (/[\uD800-\uDBFF]/.test(text[end-1]) || (text[end-1]==='\r' && text[end]==='\n')) end--
+    }
+    const part = text.slice(start, end)
+    const count = (part.match(/\n/g) || []).length
+    blocks.push({seq:blocks.length,type:'code',text:part,page:null,bbox:null,heading_path:[],table:null,line_start:line,line_end:line+count-(part.endsWith('\n')?1:0)})
+    line += count; start = end
+  }
+  return blocks
+}
+async function parseSourceFile(filePath) { return sourceToBlocks(decodeText(await fs.promises.readFile(filePath))) }
+module.exports = { BLOCK_CHARS, decodeText, textToBlocks, parseTextFile, sourceToBlocks, parseSourceFile }

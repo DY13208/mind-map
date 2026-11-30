@@ -30,10 +30,7 @@ export function formatBytes(n) {
 }
 
 // 选择文件后在本地先做的检查；与后端规则一致，后端仍会再检查一次
-export function precheckFile(file, { maxFileBytes = DEFAULT_MAX_FILE_BYTES, allowed = ALLOWED_EXTS } = {}) {
-  const ext = extOf(file && file.name)
-  if (!allowed.includes(ext)) return { code: 'unsupported_type', message: `不支持的文件类型${ext ? `（.${ext}）` : ''}` }
-  if (!file.size) return { code: 'empty_file', message: '空文件，无法上传' }
+export function precheckFile(file, { maxFileBytes = DEFAULT_MAX_FILE_BYTES } = {}) {
   if (file.size > maxFileBytes) return { code: 'file_too_large', message: `超过单文件上限 ${formatBytes(maxFileBytes)}` }
   return null
 }
@@ -127,7 +124,7 @@ export function interpretUploadResponse(body) {
   }
 }
 
-export const TERMINAL_PARSE = ['done', 'partial', 'failed']
+export const TERMINAL_PARSE = ['stored', 'done', 'partial', 'failed']
 
 // 单项展示状态。parse 状态只来自后端文件状态轮询（item.backend），不在本地伪造。
 export function itemPhase(item) {
@@ -137,6 +134,7 @@ export function itemPhase(item) {
   if (item.state === 'cancelled') return 'cancelled'
   if (item.state === 'uploaded') {
     const s = item.backend && item.backend.status
+    if (s === 'stored') return 'stored'
     if (s === 'parsing') return 'parsing'
     if (s === 'structuring') return 'structuring'
     if (s === 'done') return 'done'
@@ -157,6 +155,7 @@ export const PHASE_LABELS = {
   structuring: '结构化入库中',
   done: '完成',
   partial: '部分完成',
+  stored: '仅存储',
   parse_failed: '解析失败',
   failed: '失败·未提交',
   cancelled: '已取消'
@@ -483,7 +482,7 @@ export function summarize(items) {
       const st = i.backend && i.backend.status
       if (st === 'done' || st === 'partial') s.parsed++
       else if (st === 'failed') s.parseFailed++
-      else s.parsing++
+      else if (st !== 'stored') s.parsing++
       s.totalBytes += i.size
       s.loadedBytes += i.size
     } else if (i.state === 'uploading') {

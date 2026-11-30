@@ -7,6 +7,9 @@ async function handleApi(req, res, pathname) {
     res.end(JSON.stringify({ error }))
   }
   try {
+    if (/^(false|0|no|off)$/i.test(String(process.env.WIKI_COMPILER_ENABLED ?? 'true'))) {
+      send(503, 'wiki_compiler_unavailable'); return true
+    }
     let userId
     if (req.headers['x-wiki-compiler-identity']) userId = verifyIdentity(req.headers['x-wiki-compiler-identity'])
     else {

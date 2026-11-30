@@ -20,11 +20,11 @@ export function isIgnoredPath(p) {
   if (!parts.length) return true
   const name = parts[parts.length - 1]
   if (SYSTEM_FILES.has(name.toLowerCase()) || name.startsWith('~$')) return true
-  return parts.some(s => s.startsWith('.') || SYSTEM_DIRS.has(s.toLowerCase()))
+  return parts.some(s => SYSTEM_DIRS.has(s.toLowerCase()))
 }
 
 export function isIgnoredDir(p) {
-  return splitPath(p).some(s => s.startsWith('.') || SYSTEM_DIRS.has(s.toLowerCase()))
+  return splitPath(p).some(s => SYSTEM_DIRS.has(s.toLowerCase()))
 }
 
 // <input webkitdirectory> 的 File 带 webkitRelativePath（"根目录/子目录/a.pdf"）

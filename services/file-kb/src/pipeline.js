@@ -7,7 +7,7 @@ const { structureExcel } = require('./structurer/excel')
 const { DoclingUnavailableError, BreakerOpenError } = require('./docling/client')
 const { LeaseLostError } = require('./queue')
 const { instrumentPool, measured, scope } = require('./metrics')
-const { parseTextFile } = require('./text')
+const { parseTextFile, parseSourceFile } = require('./text')
 const fs = require('fs')
 const { withPreparedInput, IMAGE_EXTS } = require('./prepare')
 
@@ -48,9 +48,10 @@ function createPipeline({ pool, queue, storage, docling, nativeLightParse = fals
     ]))
     const filePath = storage.resolveKey(file.storage_key)
     // TXT is always parsed locally: Docling has no plain-text input format and no OCR/layout work is needed.
-    const native = file.ext === 'txt' || file.ext === 'xls' || (nativeLightParse && ['xlsx','md'].includes(file.ext) && Number(file.size)<=nativeLightMaxBytes)
+    const source = file.processing_kind === 'text'
+    const native = source || file.ext === 'txt' || file.ext === 'xls' || (nativeLightParse && ['xlsx','md'].includes(file.ext) && Number(file.size)<=nativeLightMaxBytes)
     const out = native ? {
-      json: { nativeBlocks: file.ext === 'txt' ? await parseTextFile(filePath) : file.ext === 'md' ? [{seq:0,type:'paragraph',text:await fs.promises.readFile(filePath,'utf8'),page:null,bbox:null,heading_path:[],table:null}] : [] },
+      json: { nativeBlocks: source ? await parseSourceFile(filePath) : file.ext === 'txt' ? await parseTextFile(filePath) : file.ext === 'md' ? [{seq:0,type:'paragraph',text:await fs.promises.readFile(filePath,'utf8'),page:null,bbox:null,heading_path:[],table:null}] : [] },
       status:'native_success',errors:[],processingTime:0
     } : await withPreparedInput({
       filePath, fileName: file.name, ext: file.ext,
@@ -62,7 +63,7 @@ function createPipeline({ pool, queue, storage, docling, nativeLightParse = fals
     let cancelled=false
     await queue.withFence(job, async c => {
       await c.query(`update kb.parse_runs set raw_json_key = $2, docling_status = $3, stats = stats || $4 where id = $1`,
-        [job.run_id, rawKey, out.status, { parser: native ? (EXCEL.has(file.ext) ? 'exceljs' : file.ext === 'txt' ? 'native-text' : 'native-markdown') : 'docling', doclingErrors: out.errors.length, processingTime: out.processingTime, ...(out.preprocessing ? { preprocessing: out.preprocessing } : {}), ...(out.ocr ? { ocr: out.ocr } : {}) }])
+        [job.run_id, rawKey, out.status, { parser: source ? 'native-source' : native ? (EXCEL.has(file.ext) ? 'exceljs' : file.ext === 'txt' ? 'native-text' : 'native-markdown') : 'docling', doclingErrors: out.errors.length, processingTime: out.processingTime, ...(out.preprocessing ? { preprocessing: out.preprocessing } : {}), ...(out.ocr ? { ocr: out.ocr } : {}) }])
       await queue.complete(c, job)
       const batch=job.batch_id?(await c.query('select control from kb.batches where id=$1 for update',[job.batch_id])).rows[0]:null
       if(batch?.control==='cancelled'){
@@ -92,9 +93,10 @@ function createPipeline({ pool, queue, storage, docling, nativeLightParse = fals
       for (let i = 0; i < blocks.length; i += BATCH) {
         const rows = blocks.slice(i, i + BATCH).map(b => ({
           run_id: job.run_id, file_id: file.id, seq: b.seq, type: b.type, text: b.text, page: b.page, sheet: null,
-          bbox: b.bbox ? JSON.stringify(b.bbox) : null, heading_path: b.heading_path, data: b.table ? JSON.stringify(b.table) : null
+          bbox: b.bbox ? JSON.stringify(b.bbox) : null, heading_path: b.heading_path, data: b.table ? JSON.stringify(b.table) : null,
+          line_start:b.line_start||null,line_end:b.line_end||null
         }))
-        await queue.withFence(job, c => insertBatch(c, 'blocks', ['run_id', 'file_id', 'seq', 'type', 'text', 'page', 'sheet', 'bbox', 'heading_path', 'data'], rows))
+        await queue.withFence(job, c => insertBatch(c, 'blocks', ['run_id', 'file_id', 'seq', 'type', 'text', 'page', 'sheet', 'bbox', 'heading_path', 'data','line_start','line_end'], rows))
       }
       stats.blocks = blocks.length
       if (file.docling_status && !['success','native_success'].includes(file.docling_status)) partialReasons.push(`docling ${file.docling_status}`)

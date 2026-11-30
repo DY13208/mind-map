@@ -135,11 +135,11 @@
                 >随部门</span
               >
             </div>
-            <div v-if="!visibleRows.length" class="treeEmpty">
+            <div v-if="!visibleRows.length" class="treeEmpty" role="status" aria-live="polite">
               <i
                 :class="query ? 'el-icon-search' : 'el-icon-office-building'"
               /><span>{{
-                query ? '未找到匹配的部门或成员' : '企业通讯录暂无可选成员'
+                searching ? '正在搜索成员…' : query ? '未找到匹配的部门或成员' : '企业通讯录暂无可选成员'
               }}</span>
             </div>
           </div>
@@ -944,6 +944,7 @@ export default {
       clearTimeout(this.searchTimer)
       const term = this.query.trim()
       const version = this.loadVersion
+      this.searchResults = []
       if (!term) {
         this.searchResults = []
         this.searching = false

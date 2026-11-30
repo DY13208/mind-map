@@ -46,7 +46,8 @@ export function membersFromAcl(acl, names = {}) {
   const members = []
   for (const [key, e] of bySubject) {
     const isTeam = e.subjectType === 'team'
-    const name = names[key] || (isTeam ? '团队 ' + e.subjectId.slice(0, 8) : e.subjectId)
+    const subjectName = (e.owner || e.direct || e.inherited || e.folderOwner || {}).subjectName
+    const name = names[key] || subjectName || (isTeam ? '团队 ' + e.subjectId.slice(0, 8) : e.subjectId)
     const base = { id: key, userId: isTeam ? '' : e.subjectId, name, kbSubjectType: e.subjectType, kbSubjectId: e.subjectId }
     if (e.owner) {
       members.push({ ...base, role: 'owner', department: '所有者', inheritedOnly: false, sourceLabel: '' })
@@ -106,7 +107,7 @@ export function createKbAclAdapter({ api, target, contacts, currentUser } = {}) 
   async function members(fresh) {
     if (fresh) acl = await api.getAcl(kind, target.id)
     let list = membersFromAcl(acl, names)
-    if (list.some(m => m.kbSubjectType === 'user' && !names[m.id])) {
+    if (!acl?.subjectNamesComplete && list.some(m => m.kbSubjectType === 'user' && !names[m.id])) {
       await resolveNames(list)
       list = membersFromAcl(acl, names)
     }

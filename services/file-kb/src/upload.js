@@ -4,7 +4,8 @@
 const fs = require('fs')
 const crypto = require('crypto')
 const Busboy = require('busboy')
-const { ALLOWED, extOf, sanitizeName, checkMagic } = require('./limits')
+const { extOf, sanitizeName } = require('./limits')
+const { classify } = require('./fileTypes')
 
 function receiveFiles(req, { storage, maxFileBytes, maxFiles, maxBatchBytes = Infinity }) {
   return new Promise((resolve, reject) => {
@@ -34,7 +35,6 @@ function receiveFiles(req, { storage, maxFileBytes, maxFiles, maxBatchBytes = In
     bb.on('file', (field, stream, info) => {
       const name = sanitizeName(info.filename)
       const ext = extOf(name)
-      if (!ALLOWED[ext]) { rejected.push({ name, code: 'unsupported_type' }); stream.resume(); return }
       const tmp = storage.tmpPath()
       const hash = crypto.createHash('sha256')
       let size = 0
@@ -44,7 +44,7 @@ function receiveFiles(req, { storage, maxFileBytes, maxFiles, maxBatchBytes = In
       entries.push({tmp,stream,out})
       const done = new Promise(res => {
         stream.on('data', chunk => {
-          if (head.length < 16) head = Buffer.concat([head, chunk.subarray(0, 16)]).subarray(0, 16)
+          if (head.length < 8192) head = Buffer.concat([head, chunk.subarray(0, 8192)]).subarray(0, 8192)
           size += chunk.length
           hash.update(chunk)
         })
@@ -56,10 +56,9 @@ function receiveFiles(req, { storage, maxFileBytes, maxFiles, maxBatchBytes = In
         stream.pipe(out)
       }).then(async () => {
         if(failed)return
-        if (!bad && size === 0) bad = 'empty_file'
-        if (!bad && !checkMagic(ext, head)) bad = 'content_type_mismatch'
         if (bad) { await fs.promises.rm(tmp, { force: true }); rejected.push({ name, code: bad }); return }
-        accepted.push({ name, ext, size, sha256: hash.digest('hex'), tmp, mime: ALLOWED[ext].mime })
+        const capability = classify(name, head)
+        accepted.push({ name, ext, size, sha256: hash.digest('hex'), tmp, mime: capability.mime, processingKind: capability.kind })
       })
       pending.push(done)
     })

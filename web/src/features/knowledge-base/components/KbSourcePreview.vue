@@ -43,7 +43,9 @@
         <a :href="rawUrl" target="_blank" rel="noopener">下载原文件</a>
       </div>
       <div v-else-if="plainText === ''" class="kb-preview-hint">文件内容为空</div>
-      <pre v-else class="kb-text-content" tabindex="0" aria-label="TXT 原文预览">{{ plainText }}</pre>
+      <div v-else ref="markdownBox" class="kb-markdown-box kb-markdown-source" tabindex="0" aria-label="文本与代码原文预览">
+        <div v-for="(line, i) in plainText.split('\n')" :key="i" :data-source-start="i + 1" :data-source-end="i + 1"><span class="kb-line-number">{{ i + 1 }}</span><code>{{ line || ' ' }}</code></div>
+      </div>
     </div>
     <div v-else-if="kind === 'markdown'" class="kb-preview-markdown">
       <div v-if="textLoading" v-loading="true" class="kb-preview-loading" />
@@ -137,10 +139,12 @@ export default {
       this.textLoading = true
       this.textError = ''
       try {
+        if (Number(this.file.size) > 5 * 1024 * 1024) throw new Error('preview_too_large')
         const buf = await kbApi.getRaw(this.file.id)
         if (request !== this.textRequest) return
         if (isPlainText) {
           this.plainText = decodeAttachmentText(buf)
+          this.$nextTick(this.scrollToMarkdown)
         } else {
           this.markdown = markdownDocument(new TextDecoder('utf-8').decode(buf))
           this.$emit('markdown-source', this.markdown)

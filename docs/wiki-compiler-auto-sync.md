@@ -4,6 +4,49 @@ wiki-compiler 直接读取脑图数据库和附件解析结果。编辑提交后
 
 ## 配置与启动
 
+临时暂停：在根目录 `.env` 设置 `WIKI_COMPILER_ENABLED=false`、
+`WIKI_COMPILER_SYNC_ENABLED=false`、`WIKI_COMPILER_REPLICAS=0`，重新部署 app 和
+knowledge-mcp，并停止 wiki-graph。总开关关闭后台编译和应用 Wiki API，并隐藏
+Knowledge MCP 的四个 `wiki_compiler_*` 工具；副本数 0 防止普通 Compose up 再次
+拉起图谱。`scripts/docker-up.js` 与 `scripts/wiki-compiler-up.js` 也尊重总开关。
+代码、数据库和编译产物保留。图谱、Wiki 节点补全及 CPD 的 Wiki 来源暂停；
+附件 MCP 仍可按现有逻辑降级读取原附件文本。旧 Docmost/Knowledge 编译独立运行。
+恢复时把上述值改为 `true`、`true`、`1`，再部署 app、knowledge-mcp、wiki-graph。
+应用网关对图谱使用按请求解析，图谱停止不会阻断应用启动。
+
+### 独立暂停 Docmost
+
+Docmost 与 wiki-compiler 是两套独立服务。根 `.env` 设置
+`DOCMOST_ENABLED=false`、`DOCMOST_REPLICAS=0`、`DOCMOST_SYNC_ENABLED=false`、
+`WIKI_MINDMAP_AUTO_SYNC=false`、`KNOWLEDGE_DOCMOST_TOOLS_ENABLED=false` 后，
+重新部署 app、knowledge-mcp，并停止 wiki-gateway、docmost、docmost-db、
+docmost-redis。常用 docker-up 启动脚本会跳过 Docmost 检查、构建和启动，
+普通 Compose up 也保持副本数 0。数据卷、代码与镜像保留，Canonical 编译独立保留。
+恢复时把以上值依次改为 true、1、true、true、true，再按原启动流程部署。
+旧 yiran 容器目前已停止，不属于 Docmost，也不属于当前 OpenClaw 助理。
+
+### 生产保留附件检索、停用 Docmost
+
+将本次修改后的代码同步到生产（包括 `scripts/docker-up.js`、Compose 配置及运行时修改），
+在生产根 `.env` 设置以下值，再运行 `Start-Docker.bat`：
+
+```dotenv
+DOCMOST_ENABLED=false
+DOCMOST_REPLICAS=0
+DOCMOST_SYNC_ENABLED=false
+WIKI_MINDMAP_AUTO_SYNC=false
+KNOWLEDGE_DOCMOST_TOOLS_ENABLED=false
+WIKI_COMPILER_ENABLED=true
+WIKI_COMPILER_REPLICAS=1
+WIKI_COMPILER_SYNC_ENABLED=true
+WIKI_COMPILER_SYNC_INTERVAL=1800
+```
+
+启动脚本会停止旧 Docmost 四个容器并跳过其构建、启动，也停止本项目仍在运行的旧
+Yiran 容器。主应用及 Knowledge MCP 按新环境重建，Wiki 图谱服务恢复。
+30 分钟只影响补漏扫描；正常提交与附件来源变更仍触发防抖增量更新。
+生产 `.env` 不由 Git 同步，本机停用配置不会自动传过去。
+
 - `WIKI_COMPILER_SYNC_ENABLED`：默认 `true`，关闭后暂停编译，已发布内容仍按实时权限读取。
 - `WIKI_COMPILER_SYNC_INTERVAL`：默认 `300` 秒。
 - `WIKI_COMPILER_OUTPUT_DIR`：宿主默认 `data/wiki-compiler/wiki`，容器内 `/app/wiki-compiler`。

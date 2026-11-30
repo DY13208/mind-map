@@ -9,6 +9,7 @@ function fail(code) {
 
 async function wikiCompilerCall(userId, operation, args = {}, env = process.env) {
   if (!userId) throw fail('unauthorized');
+  if (/^(false|0|off|no)$/i.test(String(env.WIKI_COMPILER_ENABLED ?? 'true'))) throw fail('wiki_compiler_unavailable');
   let endpoint;
   let body;
   switch (operation) {

@@ -12,12 +12,13 @@
       @drop.prevent="onDrop"
     >
       <i class="el-icon-upload2 kb-drop-icon" aria-hidden="true" />
-      <div><strong>点击此处选择文件，或拖拽文件、文件夹到此处批量上传</strong></div>
-      <div class="kb-drop-sub">支持 {{ extText }}，单个文件不超过 {{ maxText }}{{ limitSource === 'fallback' ? '（后端缺省值）' : '' }}</div>
-      <div class="kb-drop-sub">
-        <el-button type="text" size="mini" :disabled="folderBusy" @click.stop="pickFolder" @keydown.enter.native.stop>选择文件夹</el-button>
-        <span>（保留子目录结构，建在「{{ folderLabel }}」下；跳过隐藏和系统文件）</span>
+      <div class="kb-drop-title"><strong>拖拽文件或文件夹到这里</strong></div>
+      <div class="kb-drop-sub">支持文档、代码、配置、技能包等 · 单个文件最大 {{ maxText }}</div>
+      <div class="kb-drop-actions">
+        <el-button type="primary" size="small" icon="el-icon-plus" @click.stop="pick" @keydown.enter.native.stop>选择文件</el-button>
+        <el-button size="small" icon="el-icon-folder-opened" :disabled="folderBusy" @click.stop="pickFolder" @keydown.enter.native.stop>选择文件夹</el-button>
       </div>
+      <div class="kb-drop-sub kb-drop-directory-note">文件夹上传会保留子目录及隐藏配置文件</div>
       <input ref="input" type="file" multiple class="kb-hidden-input" @click.stop @change="onPick" />
       <input ref="folder" type="file" multiple webkitdirectory directory class="kb-hidden-input" @click.stop @change="onPickFolder" />
     </div>
@@ -36,9 +37,10 @@
       </div>
     </div>
     <div class="kb-batch-mode">
+      <div class="kb-batch-copy">
       <el-checkbox v-model="useBatch" :disabled="!batchAvailable || creatingBatch">作为批次任务上传</el-checkbox>
-      <span class="kb-muted">{{ batchModeHint }}</span>
-      <span class="kb-spacer" />
+      <p class="kb-muted">{{ batchModeHint }}</p>
+      </div>
       <el-button type="text" size="mini" icon="el-icon-files" :disabled="batch.supported === false" @click="$emit('open-batches')">批次任务</el-button>
     </div>
     <div v-for="b in localBatches" :key="b.id" class="kb-local-batch">
@@ -163,7 +165,7 @@ export default {
       if (j.phase === 'scanning') return '正在读取本地文件夹…'
       if (j.phase === 'folders') return `正在创建文件夹 ${j.dirsDone} / ${j.dirsTotal}`
       const parts = [`文件夹：新建 ${j.created} · 沿用已有 ${j.reused}` + (j.failedDirs ? ` · 失败 ${j.failedDirs}` : '')]
-      parts.push(`文件：加入上传队列 ${j.queued}` + (j.ignored ? ` · 跳过隐藏/系统文件 ${j.ignored}` : '') + (j.invalid ? ` · 未通过大小/类型检查 ${j.invalid}` : '') + (j.blocked ? ` · 因文件夹失败未上传 ${j.blocked}` : ''))
+      parts.push(`文件：加入上传队列 ${j.queued}` + (j.ignored ? ` · 跳过系统杂项文件 ${j.ignored}` : '') + (j.invalid ? ` · 未通过大小/类型检查 ${j.invalid}` : '') + (j.blocked ? ` · 因文件夹失败未上传 ${j.blocked}` : ''))
       if (j.cancelled) parts.push('已取消')
       return parts.join('；')
     },
@@ -173,7 +175,7 @@ export default {
       if (!this.batch.supported) return `批次接口暂不可用：${this.batch.reason || '后端未提供'}`
       if (this.batch.restricted) return this.batch.reason || '当前凭据不能管理批次'
       if (this.creatingBatch) return '正在创建批次'
-      return this.useBatch ? '每次选择的文件建一个批次（超过 1000 个自动拆分），进度保存在后端，刷新后可在「批次任务」继续查看' : '不建批次，逐个上传'
+      return this.useBatch ? '进度自动保存，可在「批次任务」中查看' : '逐个上传，不创建批次'
     }
   },
   watch: {
@@ -503,8 +505,8 @@ export default {
 <style scoped lang="less">
 .kb-drop {
   border: 1.5px dashed var(--ui-border-strong);
-  border-radius: var(--ui-radius-lg);
-  padding: 22px 16px;
+  border-radius: 14px;
+  padding: 26px 18px 20px;
   text-align: center;
   color: var(--ui-text);
   background: var(--ui-surface);
@@ -517,11 +519,16 @@ export default {
   }
 }
 .kb-drop-icon {
-  font-size: 30px;
-  font-weight: 700;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 48px; height: 48px; border-radius: 14px;
+  font-size: 27px;
+  background: var(--ui-primary-soft);
   color: var(--ui-primary);
-  margin-bottom: 6px;
+  margin-bottom: 14px;
 }
+.kb-drop-title { font-size: 16px; margin-bottom: 8px; }
+.kb-drop-actions { display: flex; justify-content: center; gap: 10px; margin-top: 18px; .el-button + .el-button { margin-left: 0; } }
+.kb-drop-directory-note { margin-top: 12px !important; font-size: 11px !important; }
 .kb-drop-sub {
   margin-top: 4px;
   font-size: 12px;
@@ -615,8 +622,10 @@ export default {
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-  margin-top: 10px;
+  justify-content: space-between;
+  margin-top: 16px; padding: 14px 16px; border-radius: 12px; background: var(--ui-surface-muted);
 }
+.kb-batch-copy { flex: 1; min-width: 180px; p { margin: 6px 0 0 24px; line-height: 1.5; } }
 .kb-local-batch {
   display: flex;
   flex-wrap: wrap;

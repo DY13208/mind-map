@@ -28,6 +28,7 @@ const PRODUCT_SHELL_PATHS = new Set([
   '/spaces',
   '/profile',
   '/mcp-access',
+  '/ai-tools',
   '/graph',
   '/cognee',
   '/assistant',
@@ -225,6 +226,23 @@ const routes = [
         component: () =>
           import(
             /* webpackChunkName: "product-shell" */ './pages/ProductShell/ProfilePage.vue'
+          )
+      }
+    ]
+  },
+  {
+    path: '/ai-tools',
+    component: () =>
+      import(
+        /* webpackChunkName: "product-shell" */ './pages/ProductShell/components/ProductShellLayout.vue'
+      ),
+    children: [
+      {
+        path: '',
+        name: 'AiTools',
+        component: () =>
+          import(
+            /* webpackChunkName: "ai-tools" */ './pages/ProductShell/AiToolsPage.vue'
           )
       }
     ]

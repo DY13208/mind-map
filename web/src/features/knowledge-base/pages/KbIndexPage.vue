@@ -1,16 +1,13 @@
 <template>
   <div class="kb-page">
-    <header class="kb-header">
-      <div>
-        <h1 class="kb-title"><i class="el-icon-collection" aria-hidden="true" />{{ isMobileViewport ? '知识库' : '文件知识库' }}</h1>
-        <p v-if="!isMobileViewport" class="kb-subtitle">上传文件，自动解析与结构化入库，支持检索与 MCP 调用</p>
-      </div>
-      <div v-if="isMobileViewport" class="kb-hero-art" aria-hidden="true"><span /><span /><span><i /><i /><i /></span></div>
-      <div v-if="!isMobileViewport" class="kb-header-status">
-        <span class="kb-dot" :class="healthClass" />{{ healthText }}
-      </div>
-    </header>
+    <div class="kb-bar">
+      <nav class="kb-nav" aria-label="文件知识库">
+        <button v-for="t in tabs" :key="t.name" type="button" :class="{ 'is-on': tab === t.name }" @click="onTab(t.name)">{{ mobileLabels[t.name] }}</button>
+      </nav>
+      <button v-if="needsAttention" type="button" class="kb-attention" :aria-expanded="attentionOpen ? 'true' : 'false'" @click="attentionOpen = !attentionOpen">{{ attentionLabel }}</button>
+    </div>
     <KbServiceBanner
+      v-show="attentionOpen && needsAttention"
       :health="health" :error="healthError" :loading="healthLoading"
       :failed-jobs="failedJobs" :failed-total="failedTotal"
       @recheck="recheck" @show-failures="failuresOpen = true"
@@ -19,11 +16,6 @@
       :visible="failuresOpen" :items="failedJobs" :total="failedTotal"
       @close="failuresOpen = false" @changed="onFailuresChanged" @open-file="openFailedFile"
     />
-    <el-tabs :value="tab" class="kb-tabs" @input="onTab">
-      <el-tab-pane v-for="t in tabs" :key="t.name" :name="t.name">
-        <span slot="label"><i :class="t.icon" class="kb-tab-icon" aria-hidden="true" />{{ isMobileViewport ? mobileLabels[t.name] : t.label }}</span>
-      </el-tab-pane>
-    </el-tabs>
     <keep-alive>
       <component :is="tabComponent" ref="tab" :key="tab" :health="health" @navigate="navigate" />
     </keep-alive>
@@ -48,7 +40,7 @@ export default {
   mixins: [mobileViewport],
   components: { KbServiceBanner, KbFailedJobsDialog, KbFilesTab, KbParseDetailTab, KbStructuredTab, KbSearchTab, KbMcpTab },
   data() {
-    return { tabs: KB_TABS, health: null, healthError: null, healthLoading: false, failedJobs: [], failedTotal: 0, failuresOpen: false, mobileLabels: { files: '全部', parse: '文档', data: '数据', search: '检索', mcp: '接入' } }
+    return { tabs: KB_TABS, health: null, healthError: null, healthLoading: false, failedJobs: [], failedTotal: 0, failuresOpen: false, attentionOpen: false, mobileLabels: { files: '文件', parse: '解析', data: '数据', search: '检索', mcp: '接入' } }
   },
   computed: {
     tab() {
@@ -56,19 +48,15 @@ export default {
       return COMPONENTS[t] ? t : 'files'
     },
     tabComponent() { return COMPONENTS[this.tab] },
-    healthClass() {
-      if (this.healthLoading && !this.health) return 'is-pending'
-      if (this.healthError) {
-        const k = this.healthError.kind
-        if (k === 'not_ready' || k === 'disabled' || k === 'not_implemented') return 'is-pending'
-        return 'is-bad'
-      }
-      return this.health && this.health.ok ? 'is-ok' : 'is-bad'
+    needsAttention() {
+      if (this.healthError) return true
+      const h = this.health
+      if (h && ((h.db && h.db.ok === false) || (h.docling && h.docling.ok === false))) return true
+      return this.failedTotal > 0
     },
-    healthText() {
-      if (this.healthLoading && !this.health) return '检查服务中'
-      if (this.healthError) return errorPresentation(this.healthError).title
-      return this.health && this.health.ok ? '服务正常' : '部分异常'
+    attentionLabel() {
+      if (this.failedTotal && !(this.healthError || (this.health && ((this.health.db && this.health.db.ok === false) || (this.health.docling && this.health.docling.ok === false))))) return `失败 ${this.failedTotal}`
+      return '服务异常'
     }
   },
   created() {
@@ -202,48 +190,42 @@ export default {
     padding: 16px;
   }
 }
-.kb-header {
+.kb-bar {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
-  margin-bottom: 14px;
+  gap: 12px;
+  margin-bottom: 12px;
 }
-.kb-title {
-  margin: 0;
-  font-size: 22px;
-  font-weight: 700;
+.kb-nav {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  i { color: var(--ui-primary); font-weight: 700; }
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--ui-surface-muted);
+  button {
+    height: 30px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--ui-text-secondary);
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  button.is-on { background: var(--ui-surface); color: var(--ui-text); box-shadow: 0 1px 2px rgba(20, 24, 28, 0.08); }
 }
-.kb-subtitle {
-  margin: 6px 0 0;
-  font-size: 13px;
-  color: var(--ui-text-secondary);
-}
-.kb-header-status {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 13px;
-  color: var(--ui-text-secondary);
-}
-.kb-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--ui-text-muted);
-  &.is-ok { background: var(--ui-primary); }
-  &.is-bad { background: var(--ui-danger); }
-  &.is-pending { background: var(--ui-star); }
-}
-.kb-tab-icon { margin-right: 6px; font-weight: 700; }
-.kb-tabs {
-  ::v-deep .el-tabs__item { color: var(--ui-text-secondary); font-weight: 500; }
-  ::v-deep .el-tabs__item.is-active, ::v-deep .el-tabs__item:hover { color: var(--ui-primary); }
-  ::v-deep .el-tabs__active-bar { background: var(--ui-primary); }
-  ::v-deep .el-tabs__nav-wrap::after { background: var(--ui-border); }
+.kb-attention {
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ui-danger);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
 }
 </style>
 <style lang="less" src="../mobile.less"></style>

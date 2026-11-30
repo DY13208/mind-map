@@ -47,7 +47,7 @@ async function main() {
     console.log('[compiler] knowledge compiler disabled')
   }
 
-  if (enabled('WIKI_COMPILER_SYNC_ENABLED', 'true')) {
+  if (enabled('WIKI_COMPILER_ENABLED', 'true') && enabled('WIKI_COMPILER_SYNC_ENABLED', 'true')) {
     await require('./wikiCompiler').start({
       pool: getPool(),
       operationEvents,

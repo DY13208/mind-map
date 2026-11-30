@@ -140,11 +140,11 @@ smart-query 与 MCP 工具 `smart_knowledge_query` 返回同一结构：
   - 指数退避 ×2，等量抖动（一半固定 + 一半随机），单次最长 60s；后端给了 `Retry-After`（秒或 HTTP 日期）或正文 `retryAfterMs` 时不早于它（工作区后端对所有 429 返回 `Retry-After: 1` 和 `retryAfterMs:1000`）；
   - 每个文件累计自动等待不超过 10 分钟；任一上限到达即标为「失败·未提交」，可手动重试（手动重试重置计数与预算）。原先 30 次×最长 60s 的策略最坏约 27 分钟/文件，已取消。
   - 取消单项、取消未完成、组件销毁都会清掉重试计时器并 abort 进行中的请求；销毁后不再回调。
-- 幂等（只读核对 `api.js#upload` 与 `001_kb_schema.sql`）：后端按 `(coalesce(team_id,''), owner_id, sha256)`（未删除）唯一，先查后插，并发时 `on conflict do nothing` 再查。响应丢失后重试同一内容会返回已有文件且 `duplicate:true`，不会新建文件、parse run 或任务。与文件夹无关：已有文件在别的文件夹时也返回那个文件，不会复制到当前文件夹。后端不读 `Idempotency-Key`，前端不发；没有按 sha256 查询文件的接口，前端也不在重试前预查。之前请求结果未知（网络中断、超时、502/504、其他 5xx）而重试得到 `duplicate:true` 时，界面显示「上次请求结果未知；后端按内容识别为已有文件，没有重复创建」，不算作重复文件。
+- 上传幂等：按所有者、目标文件夹、文件名和 sha256 复用同一条目；不同文件名或目录各自保留。原始字节仍使用 CAS 去重。上传落盘后持久保存待索引请求，队列满不会拒绝已保存文件；worker 在配置的并发及队列容量内逐步调度。
 - 503 视为请求未进入上传处理（认证不可用或无上游），502/504/网络中断视为「可能已被后端接收」。字节已全部发出后被取消的文件，提示「后端可能已接收，请以文件列表为准」。
 - 同一文件（名称 + 大小 + 修改时间 + 目标文件夹）在本地队列里只保留一项：重复选择时跳过；之前失败或取消的同一文件再次选择时重新排队原项。
 - 单文件上限：后端没有暴露运行时值。前端读 `GET /health` 的 `limits.maxFileBytes`（**待后端支持**），没有就回退到后端代码缺省 100 MiB（`config.js` `KB_MAX_FILE_BYTES`）。已删除旧的 200MB 前端默认值。
-- 允许类型：与 `limits.js#ALLOWED` 一致：pdf docx pptx xlsx xls csv html htm md txt png jpg jpeg tif tiff bmp webp。前端本地预检扩展名/空文件/超限，后端仍会校验文件头。TXT 由 worker 本地解析，支持 UTF-8、UTF-16 和 GB18030。
+- 文件类型：接受任意扩展名及无扩展名文件，前端只检查大小。代码、配置、Markdown 及其他识别为文本的文件直接分块索引，保留缩进、空行和行号；PDF、Office、图片继续走文档处理。未知二进制、归档、空文件标记 `stored`（仅存储），可下载，无需解析。`health.limits.acceptsAnyFile=true` 表示开放上传，`allowedExtensions` 仅为旧版文档能力提示。
 - 每个文件的反馈按后端 code：`duplicate`（去重命中）、`unsupported_type`、`file_too_large`、`empty_file`、`content_type_mismatch`、`too_many_files`、`batch_too_large`、`folder_required`、`missing`（文件夹不存在/无权）、`forbidden`、网络异常、超时、取消。响应同时有 `files` 和 `rejected` 时显示为部分成功。
 - 状态：排队中 / 上传中(%) / 已上传·等待解析 / 解析中 / 结构化入库中 / 完成 / 部分完成 / 解析失败 / 失败 / 已取消。上传后的状态只来自 `GET /files?ids=`（每次 ≤50 个；先查当前可见页，再轮转一片其余进行中的项），不在本地伪造。
 - 列表每页 50 条，只渲染当前页；队列项不做 Vue 响应式，进度渲染节流 200ms。
@@ -211,3 +211,10 @@ smart-query 与 MCP 工具 `smart_knowledge_query` 返回同一结构：
 | 429 的 `Retry-After` | 工作区后端对所有 429 固定返回 1 秒，与实际等待时间无关 | 前端取「退避值」和 Retry-After 中较大的一个 |
 | 上传幂等 | 只靠 sha256 去重；没有 `Idempotency-Key`，没有按 sha256 查询文件的接口 | 重试安全（不会重复建文件/任务），但无法在重试前确认上次是否已成功 |
 | 后端分页的任意行预览 | 没有 | 本地解析有 20 MB / 20000 行上限；超出等待后端 |
+
+
+### 技能目录与归档
+
+- GET `/files/:id/package` 或 `/folders/:id/package` 返回文件清单、大小、SKILL.md 元数据和校验结果；权限逐文件、逐目录检查。
+- POST `/files/:id/package/expand` 将 ZIP、.skill、tar、tgz、tar.gz 展开为新文件夹，保留原归档。仅普通文件，禁止链接、绝对路径、路径穿越和冲突路径；最多 1000 个文件、50 MiB 展开内容、32 层目录。
+- GET `/{files|folders}/:id/package/zip` 将有效的单技能目录规范化为 SKILL.md 位于根目录的 ZIP。前端使用当前用户 SSO 会话调用 LibreChat 原生 `/api/skills/import`；导入后到 AI 工具的智能体编辑器选择技能。上传、预览和展开均不执行脚本。

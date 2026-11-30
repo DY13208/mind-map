@@ -152,6 +152,19 @@ module.exports = {
     disableHostCheck: true,
     historyApiFallback: true,
     proxy: {
+      '/ai-workspace': {
+        // Use the authenticated gateway, never bypass the shared-session guard.
+        target: process.env.LIBRECHAT_DEV_UPSTREAM || 'http://127.0.0.1:8080',
+        changeOrigin: true,
+        timeout: 0,
+        proxyTimeout: 3600000,
+        onProxyReq: forwardBrowserOrigin
+      },
+      '/ai-identity': {
+        target: process.env.LIBRECHAT_DEV_UPSTREAM || 'http://127.0.0.1:8080',
+        changeOrigin: true,
+        onProxyReq: forwardBrowserOrigin
+      },
       '^/api/v3/': {
         target: 'http://ark.cn-beijing.volces.com',
         changeOrigin: true

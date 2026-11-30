@@ -16,6 +16,7 @@ function createWorker({ pool, config, docling, log = console.log }) {
   const running = new Set()
 
   async function runOne() {
+    await require('./admission').admitUploads(pool, queue, config)
     const job = await queue.claim()
     if (!job) return false
     const ctrl = new AbortController()

@@ -1,6 +1,7 @@
 <template>
   <ShareFolderDialog
     v-if="adapter"
+    :key="resourceKey"
     :visible="shown"
     :folder="resource"
     :adapter="adapter"
@@ -22,23 +23,31 @@ export default {
   components: { ShareFolderDialog },
   props: { visible: Boolean, target: { type: Object, default: null } },
   data() {
-    return { adapter: null, shown: false, readOnly: true, openSeq: 0 }
+    return { adapter: null, shown: false, readOnly: true, openSeq: 0, openingKey: '', opening: false }
   },
   computed: {
+    resourceKey() { return (this.target && this.target.type) + ':' + (this.target && this.target.id) + ':' + this.openSeq },
     resource() {
       const t = this.target || {}
       return { id: t.id, name: t.name || '' }
     }
   },
   watch: {
-    visible: { immediate: true, handler(v) { if (v) this.open(); else this.shown = false } }
+    visible: { immediate: true, handler(v) { if (v) this.open(); else { this.openSeq++; this.shown = false; this.adapter = null; this.opening = false; this.openingKey = '' } } },
+    target(value, previous) { if (this.visible && value && (!previous || value.id !== previous.id || value.type !== previous.type)) this.open() }
   },
   methods: {
     // 先读一次 ACL：只有后端给了 grant 能力才可编辑，否则只读查看
     async open() {
       const target = this.target
       if (!target || !target.id) return
+      const key = target.type + ':' + target.id
+      if (this.openingKey === key && (this.opening || this.adapter)) return
+      this.openingKey = key
+      this.opening = true
       const seq = ++this.openSeq
+      this.shown = false
+      this.adapter = null
       const user = getCurrentUser() || {}
       const adapter = createKbAclAdapter({
         api: kbApi,
@@ -53,6 +62,8 @@ export default {
         this.$message.error((e && e.message) || '加载权限失败')
         this.$emit('update:visible', false)
         return
+      } finally {
+        if (seq === this.openSeq) this.opening = false
       }
       if (seq !== this.openSeq || !this.visible) return
       this.readOnly = !adapter.capabilities().includes('grant')

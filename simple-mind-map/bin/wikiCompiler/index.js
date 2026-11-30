@@ -10,7 +10,7 @@ const { publishRoom, removeRoom, readJson, atomicJson } = require('./compiler')
 const { parseContractTree, mergeContractSpec, renderTopic } = require('./contracts')
 const { SyncScheduler } = require('./scheduler')
 
-function enabled(env = process.env) { return !/^(false|0|no|off)$/i.test(String(env.WIKI_COMPILER_SYNC_ENABLED ?? 'true')) }
+function enabled(env = process.env) { return ![env.WIKI_COMPILER_ENABLED, env.WIKI_COMPILER_SYNC_ENABLED].some(value => /^(false|0|no|off)$/i.test(String(value ?? 'true'))) }
 class WikiCompiler {
   constructor({ pool, env = process.env, log = console.log }) {
     this.pool = pool; this.env = env; this.log = log

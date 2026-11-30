@@ -1,12 +1,24 @@
-<!DOCTYPE html><html lang=""><head><meta charset="utf-8"><script>if (window.location.pathname.startsWith('/node-share/')) {
+<!DOCTYPE html><html lang=""><head><meta charset="utf-8"><script>// Resolve appearance before external styles, fonts or application chunks load.
+      ;(function () {
+        var mode = 'system'
+        try {
+          var saved = localStorage.getItem('product-shell-theme')
+          if (saved === 'light' || saved === 'dark' || saved === 'system') mode = saved
+        } catch (_) {}
+        var dark = mode === 'dark' || (mode === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)
+        document.documentElement.setAttribute('data-app-appearance', dark ? 'dark' : 'light')
+      })()</script><style>html { background: #f7f9f8; }
+      html[data-app-appearance="dark"],
+      html[data-app-appearance="dark"] body,
+      html[data-app-appearance="dark"] #app { background-color: #202531; color-scheme: dark; }</style><script>if (window.location.pathname.startsWith('/node-share/')) {
         const referrerPolicy = document.createElement('meta')
         referrerPolicy.name = 'referrer'
         referrerPolicy.content = 'no-referrer'
         document.head.appendChild(referrerPolicy)
-      }</script><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width,user-scalable=no,initial-scale=1,maximum-scale=1,minimum-scale=1"><link rel="icon" href="dist/logo.ico"><title>WCPD</title><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"><script src="dist/runtime-config.js"></script><script>window.externalPublicPath =
+      }</script><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content"><link rel="icon" type="image/png" href="dist/wcpd-logo.png"><title>WCPD</title><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"><script src="dist/runtime-config.js"></script><script>window.externalPublicPath =
         (window.__MIND_MAP_RUNTIME__ &&
           window.__MIND_MAP_RUNTIME__.publicPath) ||
-        './dist/'
+        'dist/'
       // 接管应用
       window.takeOverApp = false</script><script>;(function () {
     var hostname = window.location.hostname.toLowerCase()
@@ -19,7 +31,7 @@
       if (window.LA) window.LA.init({ id: 'KRO0WxK8GT66tYCQ', ck: 'KRO0WxK8GT66tYCQ' })
     }
     document.head.appendChild(analytics)
-  })()</script><link href="dist/css/chunk-vendors.css?233df33b42ed9e948fee" rel="stylesheet"><link href="dist/css/app.css?233df33b42ed9e948fee" rel="stylesheet"></head><body><noscript><strong>We're sorry but thoughts doesn't work properly without JavaScript enabled. Please enable it to continue.</strong></noscript><div id="app"></div><script>const getDataFromBackend = () => {
+  })()</script><link href="dist/css/chunk-vendors.css?7db26c9ed3ada48c59cc" rel="stylesheet"><link href="dist/css/app.css?7db26c9ed3ada48c59cc" rel="stylesheet"></head><body><noscript><strong>We're sorry but thoughts doesn't work properly without JavaScript enabled. Please enable it to continue.</strong></noscript><div id="app"></div><script>const getDataFromBackend = () => {
         return new Promise((resolve, reject) => {
           setTimeout(() => {
             resolve({
@@ -93,4 +105,4 @@
         // 可以通过window.$bus.$on()来监听应用的一些事件
         // 实例化页面
         window.initApp()
-      }</script><script src="dist/js/chunk-vendors.js?233df33b42ed9e948fee"></script><script src="dist/js/app.js?233df33b42ed9e948fee"></script></body></html>
+      }</script><script src="dist/js/chunk-vendors.js?7db26c9ed3ada48c59cc"></script><script src="dist/js/app.js?7db26c9ed3ada48c59cc"></script></body></html>

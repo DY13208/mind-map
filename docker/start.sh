@@ -134,7 +134,7 @@ run_wiki=false
 if flag_on "${KNOWLEDGE_COMPILER_ENABLED:-true}"; then
   run_knowledge=true
 fi
-if flag_on "${WIKI_COMPILER_SYNC_ENABLED:-true}"; then
+if flag_on "${WIKI_COMPILER_ENABLED:-true}" && flag_on "${WIKI_COMPILER_SYNC_ENABLED:-true}"; then
   run_wiki=true
 fi
 supervise collab /tmp/collab.pid env \

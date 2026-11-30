@@ -23,7 +23,7 @@ function createBatches(pool,queue) {
   async function attach(db,user,id,{file,runId,duplicate,clientKey,name,metrics}){
     const b=await load(db,user,id,true);if(b.control==='cancelled')throw httpError(409,'batch_closed');
     const run=runId?(await db.query('select status from kb.parse_runs where id=$1 for update',[runId])).rows[0]:null
-    const itemState=duplicate&&run&&['done','partial','failed'].includes(run.status)?run.status:'waiting'
+    const itemState=file.status==='stored'?'done':duplicate&&run&&['done','partial','failed'].includes(run.status)?run.status:'waiting'
     const old=await db.query('select * from kb.batch_items where batch_id=$1 and client_key=$2',[id,clientKey]);
     if(b.sealed_at && !(old.rows[0] && (old.rows[0].file_id===file.id || (old.rows[0].file_id==null && old.rows[0].state==='failed'))))throw httpError(409,'batch_closed');
     if(old.rows[0]){
