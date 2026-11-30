@@ -46,14 +46,15 @@ import KbCursorPager from '../components/KbCursorPager.vue'
 import { createCursorState, currentCursor, goNext, goPrev, resetCursor } from '../services/kbCursor'
 export default {
   name: 'KbSearchTab',
+  props: { contextQuery: { type: Object, default: null } },
   components: { KbStateBlock, KbCursorPager },
   data() {
-    return { q: String(this.$route.query.q || ''), mode: 'hybrid', results: [], total: null, cursor: createCursorState(), reqSeq: 0, loading: false, error: null, searched: false }
+    return { q: String((this.contextQuery || this.$route.query).q || ''), mode: 'hybrid', results: [], total: null, cursor: createCursorState(), reqSeq: 0, loading: false, error: null, searched: false }
   },
+  computed: { query() { return this.contextQuery || this.$route.query } },
   created() { if (this.q) this.run() },
   watch: {
-    '$route.query.q'(value) {
-      if (this.$route.params.tab !== 'search') return
+    'query.q'(value) {
       const q = String(value || '')
       if (q !== this.q) { this.q = q; this.run() }
     }
@@ -87,7 +88,7 @@ export default {
       this.loading = true
       this.error = null
       try {
-        const res = await kbApi.search({ q: this.q, mode: this.mode, limit: 20, cursor: currentCursor(this.cursor) })
+        const res = await kbApi.search({ q: this.q, mode: this.mode, folderId: this.query.folder || undefined, limit: 20, cursor: currentCursor(this.cursor) })
         if (seq !== this.reqSeq) return
         this.results = res.items
         this.total = res.total

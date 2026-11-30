@@ -44,12 +44,13 @@ import { createCursorState, currentCursor, goNext, goPrev, resetCursor } from '.
 import { structureStamp } from '../services/kbSignals'
 export default {
   name: 'KbStructuredTab',
+  props: { contextQuery: { type: Object, default: null } },
   components: { KbFilePicker, KbFilterBuilder, KbRecordTable, KbJsonView, KbStateBlock, KbCursorPager },
   data() {
     return { fields: [], fieldsError: null, records: [], total: null, limit: DEFAULT_LIMIT, cursor: createCursorState(), reqSeq: 0, filters: [], loading: false, loaded: false, error: null, selected: null }
   },
   computed: {
-    fileId() { return String(this.$route.query.file || '') }
+    fileId() { return String((this.contextQuery || this.$route.query).file || '') }
   },
   watch: {
     fileId: { immediate: true, handler() { resetCursor(this.cursor); this.filters = []; this.selected = null; this.stamp = structureStamp(this.fileId); this.loadFields(); this.load() } }
@@ -66,6 +67,7 @@ export default {
   },
   methods: {
     selectFile(id) {
+      if (this.contextQuery) { this.$emit('navigate', { tab: 'data', query: id ? { file: id } : {} }); return }
       this.$router.replace({ name: 'FileKb', params: { tab: 'data' }, query: id ? { file: id } : {} }).catch(() => {})
     },
     async loadFields() {

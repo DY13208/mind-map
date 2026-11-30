@@ -4,6 +4,8 @@ import service from './accessRequestService'
 import mentionService from './mentionService'
 import leaveService from './leaveService'
 import { getRuntimeConfig } from '@/utils/runtimeConfig'
+import announcements from '@/config/announcements'
+import { productRequest } from './productHttp'
 export const state = Vue.observable({
   visible: false,
   activeTab: 'requests',
@@ -38,6 +40,42 @@ export const state = Vue.observable({
   leaveUnread: 0
 })
 let leaveFingerprint = ''
+let announcementSeen = new Set()
+const announcementKey = id => `mindmap:announcements:seen:${encodeURIComponent(id)}`
+function localAnnouncementIds() {
+  try { const ids = JSON.parse(window.localStorage.getItem(announcementKey(userId)) || '[]'); return Array.isArray(ids) ? ids.filter(id => typeof id === 'string') : [] } catch (_) { return [] }
+}
+function applyAnnouncementSeen(ids) {
+  for (const id of ids || []) announcementSeen.add(id)
+  state.announcementUnread = announcements.filter(item => !announcementSeen.has(item.id)).length
+  try { const key = announcementKey(userId), value = JSON.stringify([...announcementSeen].sort()); if (window.localStorage.getItem(key) !== value) window.localStorage.setItem(key, value) } catch (_) { /* Server receipts remain authoritative across sessions. */ }
+}
+export async function refreshAnnouncementUnread() {
+  if (!userId) return
+  const version = generation
+  // Import previously read announcements without depending on which trigger mounts first.
+  const cached = localAnnouncementIds()
+  try {
+    const data = await productRequest('/api/notifications/announcements/seen')
+    if (version !== generation) return
+    const seen = Array.isArray(data.seenIds) ? data.seenIds : []
+    applyAnnouncementSeen([...cached, ...seen])
+    const missing = cached.filter(id => announcements.some(item => item.id === id) && !seen.includes(id))
+    if (missing.length) await markAnnouncementsSeen(missing)
+  } catch (_) {
+    if (version === generation) applyAnnouncementSeen(cached)
+  }
+}
+export async function markAnnouncementsSeen(ids = announcements.map(item => item.id)) {
+  if (!userId) return
+  const version = generation
+  applyAnnouncementSeen(ids)
+  const data = await productRequest('/api/notifications/announcements/seen', { method: 'POST', body: JSON.stringify({ ids }) })
+  if (version === generation) applyAnnouncementSeen(data.seenIds)
+}
+function onAnnouncementStorage(event) {
+  if (event.key === announcementKey(userId)) refreshAnnouncementUnread()
+}
 let mentionSequence = 0
 let userId = '',
   stream = null,
@@ -328,6 +366,7 @@ export async function markAllMentionsRead() {
   state.mentionUnread = Number(data && data.unread) || 0
 }
 function syncNotifications() {
+  refreshAnnouncementUnread()
   refreshNotifications()
   refreshMentionUnread()
   refreshLeaveNotifications()
@@ -342,6 +381,9 @@ export function startNotifications(id) {
   stopNotifications()
   userId = String(id || '')
   if (!userId) return
+  announcementSeen = new Set(localAnnouncementIds())
+  refreshAnnouncementUnread()
+  window.addEventListener('storage', onAnnouncementStorage)
   try {
     announced = new Set(
       JSON.parse(
@@ -394,6 +436,7 @@ export function stopNotifications(expectedUserId) {
   })
   generation++
   userId = ''
+  announcementSeen = new Set()
   leaveFingerprint = ''
   if (stream) stream.close()
   stream = null
@@ -403,6 +446,7 @@ export function stopNotifications(expectedUserId) {
   queued = false
   document.removeEventListener('visibilitychange', onVisibility)
   window.removeEventListener('online', onVisibility)
+  window.removeEventListener('storage', onAnnouncementStorage)
   window.removeEventListener('mindmap:leave-seen', refreshLeaveNotifications)
   window.removeEventListener('mindmap:leave-changed', refreshLeaveNotifications)
   Object.assign(state, {

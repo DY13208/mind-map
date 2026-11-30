@@ -44,6 +44,14 @@
             @command="onFinderCommand"
           >
             <template slot="actions">
+              <button type="button" class="kb-finder-tool" aria-label="内容检索" title="内容检索" @click="$emit('navigate', { tab: 'search', query: folderId ? { folder: folderId } : {} })"><i class="el-icon-search" /></button>
+              <el-popover ref="libraryTools" placement="bottom-end" trigger="click" :append-to-body="false" popper-class="kb-library-tools" width="170">
+                <div class="kb-library-menu">
+                  <button type="button" @click="openLibraryTool('data')"><i class="el-icon-s-grid" />全部提取数据</button>
+                  <button type="button" @click="openLibraryTool('mcp')"><i class="el-icon-connection" />AI 与应用接入</button>
+                </div>
+                <button slot="reference" type="button" class="kb-finder-tool" aria-label="知识库工具" title="知识库工具"><i class="el-icon-more" /></button>
+              </el-popover>
               <button type="button" class="kb-finder-tool" aria-label="新建文件夹" title="新建文件夹" @click="createFolder"><i class="el-icon-folder-add" /></button>
               <button type="button" class="kb-finder-tool" aria-label="刷新文件" title="刷新" @click="load"><i class="el-icon-refresh-right" /></button>
               <button type="button" class="kb-finder-tool" aria-label="批次任务" title="批次任务" @click="openBatches('')"><i class="el-icon-files" /></button>
@@ -173,6 +181,8 @@ export default {
     clearTimeout(this.timer)
   },
   methods: {
+    updateFile(file) { this.files = this.files.map(item => item.id === file.id ? { ...item, ...file } : item) },
+    openLibraryTool(tab) { this.$refs.libraryTools.doClose(); this.$emit('navigate', { tab }) },
     openPreview(file) {
       const finder = this.$refs.finder
       const entries = finder && (finder.columnEntries.some(e => e.kind === 'file' && e.id === file.id) ? finder.columnEntries : finder.shown)
@@ -243,6 +253,8 @@ export default {
       return { folders: folders.items || [], files: files.items || [] }
     },
     onFinderCommand({ command, file, kind }) {
+      if (command === 'search' && kind === 'folder') { this.$emit('navigate', { tab: 'search', query: { folder: file.id, fileName: file.name } }); return }
+      if (command === 'parse') { this.go('parse', file); return }
       if (command === 'package') { this.packageTarget = { kind, id: file.id }; this.packageVisible = true; return }
       if (kind === 'folder' && command === 'rename') return this.renameFolder(file)
       if (kind === 'folder' && command === 'delete') return this.deleteFolder(file)
@@ -352,7 +364,7 @@ export default {
       if (!this.hasActive) return false
       return changed ? 'changed' : true
     },
-    go(tab, f) { this.$emit('navigate', { tab, query: { file: f.id } }) },
+    go(tab, f) { this.$emit('navigate', { tab, query: { file: f.id, fileName: f.name || f.fileName || '' } }) },
     setBatchQuery(patch) {
       const query = { ...this.$route.query }
       delete query.batches
@@ -449,6 +461,12 @@ export default {
   &:hover { background: var(--ui-hover-overlay); color: var(--ui-text); }
 }
 .kb-finder-tool--primary { width: auto; min-width: 52px; font-size: 13px; background: var(--ui-primary); color: var(--ui-on-primary); &:hover { color: var(--ui-on-primary); background: var(--ui-primary-hover); } }
+.kb-library-menu { display: flex; flex-direction: column; gap: 2px;
+  button { display: flex; align-items: center; gap: 9px; width: 100%; padding: 10px; border: 0; border-radius: 7px; background: transparent; color: var(--ui-text); text-align: left; cursor: pointer; font-size: 13px;
+    &:hover { background: var(--ui-primary-soft); color: var(--ui-primary); }
+  }
+}
+.kb-files ::v-deep .kb-library-tools { padding: 6px; border-color: var(--ui-border); background: var(--ui-surface); border-radius: 10px; .popper__arrow { display: none; } }
 </style>
 <style lang="less">
 .kb-upload-dialog.el-dialog {

@@ -67,20 +67,23 @@ import KbHeaderMap from '../components/KbHeaderMap.vue'
 import KbQuickLook from '../components/KbQuickLook.vue'
 export default {
   name: 'KbParseDetailTab',
+  props: { contextQuery: { type: Object, default: null } },
   components: { KbQuickLook, KbFilePicker, KbStatusTag, KbStateBlock, KbSourcePreview, KbBlockList, KbHeaderMap },
   data() {
     return { previewVisible: false, markdownSource: null, file: null, fileError: null, loadingFile: false, blocks: [], blocksCursor: null, loadingMore: false, blocksError: null, loadingBlocks: false, activeId: null, activeBlock: null, reparsing: false }
   },
   computed: {
-    sourceOnly() { return this.$route.query.view === 'source' || !!(this.file && this.file.status === 'stored') },
+    query() { return this.contextQuery || this.$route.query },
+    sourceOnly() { return this.query.view === 'source' || !!(this.file && this.file.status === 'stored') },
     locatedBlocks() { return locateMarkdownBlocks(this.blocks, this.markdownSource) },
     previewBlock() { return this.locatedBlocks.find(b => this.activeBlock && b.id === this.activeBlock.id) || this.activeBlock },
-    fileId() { return String(this.$route.query.file || '') },
+    fileId() { return String(this.query.file || '') },
     active() { return !!this.file && ACTIVE_STATUSES.includes(this.file.status) }
   },
   watch: {
+    file(value) { if (value && !this._isDestroyed && !this._isBeingDestroyed) this.$emit('file-changed', value) },
     fileId: { immediate: true, handler() { this.loadFile() } },
-    active(v) { if (v) this.poller.start(); else this.poller.stop() }
+    active(v) { if (this._isDestroyed || this._isBeingDestroyed) return; if (v) this.poller.start(); else this.poller.stop() }
   },
   created() {
     this.poller = createPoller(async () => {
@@ -97,6 +100,7 @@ export default {
     size: formatSize,
     time: formatTime,
     selectFile(id) {
+      if (this.contextQuery) { this.$emit('navigate', { tab: 'parse', query: id ? { file: id } : {} }); return }
       this.$router.replace({ name: 'FileKb', params: { tab: 'parse' }, query: id ? { file: id } : {} }).catch(() => {})
     },
     async loadFile() {
@@ -135,12 +139,12 @@ export default {
         const res = await kbApi.getBlocks(this.fileId, { limit: 200 })
         this.blocks = res.items
         this.blocksCursor = res.nextCursor
-        const want = this.$route.query.block
+        const want = this.query.block
         if (want) {
           const i = this.blocks.findIndex(b => String(b.id) === String(want))
           if (i >= 0) this.onSelect({ block: this.blocks[i], id: this.blocks[i].id })
-        } else if (this.$route.query.page || this.$route.query.row || this.$route.query.sheet) {
-          const q = this.$route.query
+        } else if (this.query.page || this.query.row || this.query.sheet) {
+          const q = this.query
           this.activeBlock = {
             page: q.page != null && q.page !== '' ? Number(q.page) : null,
             sheet: q.sheet || null,

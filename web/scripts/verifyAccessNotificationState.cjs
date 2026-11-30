@@ -23,6 +23,10 @@ async function main() {
       getItem: k => storage.get(k) || null,
       setItem: (k, v) => storage.set(k, v)
     },
+    localStorage: {
+      getItem: k => storage.get(k) || null,
+      setItem: (k, v) => storage.set(k, v)
+    },
     setInterval: () => 1,
     clearInterval: () => {},
     clearTimeout,
@@ -98,9 +102,11 @@ async function main() {
     refreshApprovalHistory,
     setProductHttp,
     openNotifications,
+    refreshAnnouncementUnread,
+    markAnnouncementsSeen,
     Center
   } = mod.exports
-  const deferredHttp = url => /\/api\/(?:leave-notifications|users\/me\/mentions)/.test(url)
+  const deferredHttp = url => /\/api\/(?:leave-notifications|users\/me\/mentions|notifications\/announcements)/.test(url)
     ? Promise.resolve({ item: { unread: 0, list: [] }, unread: 0, list: [] })
     : new Promise(resolve => deferred.push({ url, resolve }))
   setProductHttp(deferredHttp)
@@ -251,9 +257,44 @@ async function main() {
   assert.equal(messages.length, beforeLeaveReplay, 'Business notifications deduplicate SSE replays')
   stopNotifications()
   assert.equal(state.leaveUnread, 0)
+  const announcementIds = [...fs.readFileSync(path.join(root, 'src/config/announcements.js'), 'utf8').matchAll(/id: '([^']+)'/g)].map(match => match[1])
+  assert.equal(announcementIds.length, 9)
+  const serverReceipts = new Map([['news-a', new Set(announcementIds)], ['news-b', new Set()]])
+  let backendUser = 'news-a', oldRead
+  const receiptsHttp = (url, options = {}) => {
+    if (!url.includes('/announcements/seen')) return Promise.resolve({ list: [], unread: 0, total: 0, item: { list: [], unread: 0 } })
+    const seen = serverReceipts.get(backendUser)
+    if (options.method === 'POST') JSON.parse(options.body).ids.forEach(id => seen.add(id))
+    return Promise.resolve({ seenIds: [...seen] })
+  }
+  setProductHttp(receiptsHttp)
+  startNotifications('news-a')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(state.announcementUnread, 0, 'A new device restores read receipts from the account')
+  stopNotifications(); backendUser = 'news-b'; startNotifications('news-b')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(state.announcementUnread, 9, 'One account must not inherit another account’s read state')
+  setProductHttp((url, options = {}) => url.includes('/announcements/seen') && options.method !== 'POST'
+    ? new Promise(resolve => { oldRead = resolve }) : receiptsHttp(url, options))
+  const staleAnnouncements = refreshAnnouncementUnread()
+  state.total = 2
+  await markAnnouncementsSeen()
+  oldRead({ seenIds: [] }); await staleAnnouncements
+  assert.equal(state.announcementUnread, 0, 'An older poll cannot restore the nine already-read announcements')
+  assert.equal(state.total, 2, 'Reading announcements must not clear actual approval work')
+  stopNotifications(); storage.delete('mindmap:announcements:seen:news-b')
+  setProductHttp(receiptsHttp); startNotifications('news-b')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(state.announcementUnread, 0, 'Read state survives reload and empty local storage')
+  stopNotifications()
+  serverReceipts.set('news-b', new Set())
+  storage.set('mindmap:announcements:seen:news-b', JSON.stringify(announcementIds))
+  startNotifications('news-b'); await new Promise(resolve => setImmediate(resolve))
+  assert.equal(serverReceipts.get('news-b').size, 9, 'Previous browser-only receipts are migrated into the account')
+  stopNotifications()
   component.$destroy()
   console.log(
-    'Notification state checks passed: identity isolation, stale reads, realtime reconnect, durable refresh, toast deduplication, actual granted role, history pagination, status/search races, logout cleanup'
+    'Notification state checks passed: identity isolation, stale reads, realtime reconnect, durable refresh, toast deduplication, actual granted role, history pagination, status/search races, logout cleanup, announcement receipts across devices and browser-cache migration'
   )
 }
 main().catch(error => {

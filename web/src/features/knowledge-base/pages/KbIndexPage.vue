@@ -1,9 +1,6 @@
 <template>
   <div class="kb-page">
-    <div class="kb-bar">
-      <nav class="kb-nav" aria-label="文件知识库">
-        <button v-for="t in tabs" :key="t.name" type="button" :class="{ 'is-on': tab === t.name }" @click="onTab(t.name)">{{ mobileLabels[t.name] }}</button>
-      </nav>
+    <div v-if="needsAttention" class="kb-bar">
       <button v-if="needsAttention" type="button" class="kb-attention" :aria-expanded="attentionOpen ? 'true' : 'false'" @click="attentionOpen = !attentionOpen">{{ attentionLabel }}</button>
     </div>
     <KbServiceBanner
@@ -16,16 +13,17 @@
       :visible="failuresOpen" :items="failedJobs" :total="failedTotal"
       @close="failuresOpen = false" @changed="onFailuresChanged" @open-file="openFailedFile"
     />
-    <keep-alive>
-      <component :is="tabComponent" ref="tab" :key="tab" :health="health" @navigate="navigate" />
-    </keep-alive>
+    <KbFilesTab ref="files" :health="health" @navigate="navigate" />
+    <el-dialog :visible="!!panel" :title="panelTitle" :width="panel === 'mcp' ? 'min(760px, 94vw)' : 'min(1280px, 94vw)'" top="5vh" :custom-class="'kb-inspector-dialog' + (panel === 'mcp' ? ' kb-inspector-connection' : '')" :close-on-click-modal="false" @close="closePanel">
+      <div slot="title" class="kb-inspector-title"><i :class="panelIcon" /><strong>{{ panelTitle }}</strong><span v-if="panelQuery.fileName">{{ panelQuery.fileName }}</span></div>
+      <component :is="panelComponent" v-if="panel" :key="panelKey" :context-query="panelQuery" :health="health" @navigate="navigate" @file-changed="updateFile" />
+    </el-dialog>
   </div>
 </template>
 <script>
 import kbApi from '../services/kbApi'
 import { errorPresentation } from '../services/kbErrors'
 import { pendingUploads } from '../services/kbSignals'
-import { KB_TABS } from '../constants/status'
 import KbServiceBanner from '../components/KbServiceBanner.vue'
 import KbFailedJobsDialog from '../components/KbFailedJobsDialog.vue'
 import KbFilesTab from './KbFilesTab.vue'
@@ -40,14 +38,13 @@ export default {
   mixins: [mobileViewport],
   components: { KbServiceBanner, KbFailedJobsDialog, KbFilesTab, KbParseDetailTab, KbStructuredTab, KbSearchTab, KbMcpTab },
   data() {
-    return { tabs: KB_TABS, health: null, healthError: null, healthLoading: false, failedJobs: [], failedTotal: 0, failuresOpen: false, attentionOpen: false, mobileLabels: { files: '文件', parse: '解析', data: '数据', search: '检索', mcp: '接入' } }
+    return { panel: '', panelQuery: {}, panelSequence: 0, health: null, healthError: null, healthLoading: false, failedJobs: [], failedTotal: 0, failuresOpen: false, attentionOpen: false }
   },
   computed: {
-    tab() {
-      const t = this.$route.params.tab
-      return COMPONENTS[t] ? t : 'files'
-    },
-    tabComponent() { return COMPONENTS[this.tab] },
+    panelComponent() { return this.panel && COMPONENTS[this.panel] },
+    panelKey() { return this.panel + ':' + this.panelSequence },
+    panelTitle() { return { parse: '解析详情', data: '提取数据', search: this.panelQuery.folder ? '检索文件夹内容' : '内容检索', mcp: 'AI 与应用接入' }[this.panel] || '' },
+    panelIcon() { return { parse: 'el-icon-document', data: 'el-icon-s-grid', search: 'el-icon-search', mcp: 'el-icon-connection' }[this.panel] },
     needsAttention() {
       if (this.healthError) return true
       const h = this.health
@@ -58,6 +55,13 @@ export default {
       if (this.failedTotal && !(this.healthError || (this.health && ((this.health.db && this.health.db.ok === false) || (this.health.docling && this.health.docling.ok === false))))) return `失败 ${this.failedTotal}`
       return '服务异常'
     }
+  },
+  watch: {
+    '$route.fullPath': { immediate: true, handler() {
+      // Existing bookmarks still work, now as an inspector over the file browser.
+      const tab = this.$route.params.tab
+      if (tab && tab !== 'files' && COMPONENTS[tab]) this.navigate({ tab, query: { ...this.$route.query } })
+    } }
   },
   created() {
     this.loadHealth()
@@ -115,19 +119,28 @@ export default {
     async onFailuresChanged() {
       await this.loadFailures()
       if (!this.failedTotal) this.failuresOpen = false
-      const tab = this.$refs.tab
+      const tab = this.$refs.files
       if (tab && typeof tab.reload === 'function') tab.reload()
     },
     openFailedFile(job) {
       this.failuresOpen = false
       this.navigate({ tab: 'parse', query: { file: job.fileId } })
     },
-    onTab(name) {
-      if (name === this.tab) return
-      this.$router.push({ name: 'FileKb', params: { tab: name }, query: name === 'files' ? { shell: this.$route.query.shell } : this.$route.query }).catch(() => {})
-    },
     navigate({ tab, query }) {
-      this.$router.push({ name: 'FileKb', params: { tab }, query: { shell: this.$route.query.shell, ...(query || {}) } }).catch(() => {})
+      if (tab === 'files') { this.closePanel(); return }
+      if (!COMPONENTS[tab]) return
+      this.panelQuery = { ...(query || {}) }
+      this.panelSequence++
+      this.panel = tab
+    },
+    closePanel() {
+      this.panel = ''
+      if (this.$route.params.tab && this.$route.params.tab !== 'files') {
+        this.$router.replace({ name: 'FileKb', params: { tab: 'files' }, query: { shell: this.$route.query.shell, ...(this.$route.query.folder ? { folder: this.$route.query.folder } : {}) } }).catch(() => {})
+      }
+    },
+    updateFile(file) {
+      if (file && this.$refs.files) this.$refs.files.updateFile(file)
     }
   }
 }
@@ -197,24 +210,18 @@ export default {
   gap: 12px;
   margin-bottom: 12px;
 }
-.kb-nav {
-  display: flex;
-  gap: 4px;
-  padding: 3px;
-  border-radius: 10px;
-  background: var(--ui-surface-muted);
-  button {
-    height: 30px;
-    padding: 0 12px;
-    border: 0;
-    border-radius: 8px;
-    background: transparent;
-    color: var(--ui-text-secondary);
-    font-size: 13px;
-    font-weight: 600;
-    cursor: pointer;
-  }
-  button.is-on { background: var(--ui-surface); color: var(--ui-text); box-shadow: 0 1px 2px rgba(20, 24, 28, 0.08); }
+.kb-inspector-title { display: flex; align-items: center; gap: 10px; min-width: 0;
+  i { color: var(--ui-primary); font-size: 21px; }
+  strong { flex-shrink: 0; font-size: 16px; font-weight: 600; }
+  span { color: var(--ui-text-secondary); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+}
+.kb-page ::v-deep .kb-inspector-dialog {
+  display: flex; flex-direction: column; height: 88vh; max-height: 88vh; margin-bottom: 0; border-radius: 16px; overflow: hidden; background: var(--ui-surface); color: var(--ui-text); box-shadow: 0 24px 80px #13271f30;
+  .el-dialog__header { padding: 18px 52px 18px 22px; border-bottom: 1px solid var(--ui-border); background: var(--ui-surface); }
+  .el-dialog__headerbtn { top: 20px; }
+  .el-dialog__body { flex: 1; min-height: 0; overflow: auto; padding: 20px; color: inherit; background: var(--ui-surface); }
+  .kb-card { border-radius: 10px; }
+  &.kb-inspector-connection { height: auto; .el-dialog__body { max-height: calc(88vh - 62px); flex: 0 1 auto; } }
 }
 .kb-attention {
   height: 30px;

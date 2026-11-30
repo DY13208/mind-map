@@ -135,6 +135,9 @@ services:
       TZ: Asia/Shanghai
       HISTORY_DISPLAY_TZ: Asia/Shanghai
       SOP_OUTPUT_DIR: /app/output
+      # The shortcut credential follows the same expiry policy as File KB tokens.
+      FILE_KB_MCP_TOKEN_DEFAULT_TTL_DAYS: ${FILE_KB_MCP_TOKEN_DEFAULT_TTL_DAYS:-}
+      FILE_KB_MCP_TOKEN_MAX_TTL_DAYS: ${FILE_KB_MCP_TOKEN_MAX_TTL_DAYS:-}
       WIKI_COMPILER_ENABLED: ${WIKI_COMPILER_ENABLED:-true}
       WIKI_COMPILER_SYNC_ENABLED: ${WIKI_COMPILER_SYNC_ENABLED:-true}
       WIKI_COMPILER_SYNC_INTERVAL: ${WIKI_COMPILER_SYNC_INTERVAL:-300}

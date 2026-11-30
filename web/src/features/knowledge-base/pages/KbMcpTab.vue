@@ -1,5 +1,14 @@
 <template>
   <div class="kb-mcp">
+    <section class="kb-quick-connect">
+      <span class="kb-quick-connect-icon"><i class="el-icon-connection" /></span>
+      <h2>连接文件知识库</h2><p>复制配置到 AI 客户端，即可读取你有权限查看的文件。</p>
+      <div class="kb-method" role="group" aria-label="快捷配置格式"><button type="button" :class="{ on: quickMethod === 'generic' }" @click="quickMethod = 'generic'">通用 / WorkBuddy</button><button type="button" :class="{ on: quickMethod === 'cursor' }" @click="quickMethod = 'cursor'">Cursor</button></div>
+      <el-button type="primary" icon="el-icon-document-copy" :loading="copying" @click="copyQuickConfig">复制配置</el-button>
+      <p class="kb-hint">已有配置可持续使用，无需每次创建令牌。</p>
+      <button type="button" class="kb-advanced-toggle" :aria-expanded="advancedOpen" @click="toggleAdvanced">{{ advancedOpen ? '收起高级设置' : '高级设置与令牌管理' }}<i :class="advancedOpen ? 'el-icon-arrow-up' : 'el-icon-arrow-down'" /></button>
+    </section>
+    <div v-if="advancedOpen" class="kb-advanced-settings">
     <div class="kb-mcp-grid">
       <div class="kb-card">
         <div class="kb-section-title">
@@ -72,7 +81,7 @@
       </KbStateBlock>
     </div>
 
-    <div v-if="plainToken" class="kb-card kb-block">
+    <div v-if="plainToken && !managedToken" class="kb-card kb-block">
       <div class="kb-section-title">令牌已创建，请立即复制</div>
       <p class="kb-hint">关闭或离开后无法再查看。下面的预览只含环境变量。复制含令牌的配置才会带上明文，请粘贴到客户端，不要提交到 Git。</p>
       <pre class="kb-config">{{ maskedConfig }}</pre>
@@ -123,10 +132,12 @@
     </div>
 
     <KbGeekcloudPanel class="kb-geekcloud" />
+    </div>
   </div>
 </template>
 <script>
 import kbApi from '../services/kbApi'
+import { restoreFileKbAccess, ensureFileKbAccess } from '@/services/mcpCopyConfig'
 import { presentToolResult, prepareToolArguments, READ_ONLY_TOOLS, formatTime, mcpEndpoint, mcpAccessKind, cursorMcpConfig, codexMcpConfig, fileKbServerEntry } from '../utils/format'
 import KbStateBlock from '../components/KbStateBlock.vue'
 import KbJsonView from '../components/KbJsonView.vue'
@@ -139,6 +150,7 @@ export default {
   components: { KbStateBlock, KbJsonView, KbGeekcloudPanel },
   data() {
     return {
+      advancedOpen: false, quickMethod: 'generic', copying: false, managedToken: true,
       status: null, statusError: null, statusLoading: false,
       tools: [], toolsError: null, toolsLoading: false,
       tool: '', argsText: '{}', argsError: '', calling: false, result: null, resultTitle: '',
@@ -198,15 +210,29 @@ export default {
   },
   created() {
     this.loadStatus()
-    this.loadTools()
-    this.loadTokens()
-    this.loadFolders()
+    restoreFileKbAccess().then(access => { if (!this._isDestroyed && !this.copying && !this.plainToken) { this.plainToken = access.token || ''; this.plainTokenId = access.id || '' } }).catch(() => {})
   },
   beforeDestroy() {
     this.plainToken = ''
     this.probeToken = ''
   },
   methods: {
+    toggleAdvanced() {
+      this.advancedOpen = !this.advancedOpen
+      if (this.advancedOpen) { this.loadTools(); this.loadTokens(); this.loadFolders() }
+    },
+    async copyQuickConfig() {
+      if (this.copying) return
+      this.copying = true
+      try {
+        const access = await ensureFileKbAccess()
+        if (!access.token) throw new Error('无法获取接入配置，请重试')
+        this.plainToken = access.token; this.plainTokenId = access.id; this.managedToken = true
+        const config = this.quickMethod === 'cursor' ? cursorMcpConfig(this.endpoint, access.token) : JSON.stringify(fileKbServerEntry(this.endpoint, access.token), null, 2)
+        await this.copy(config, '配置已复制，可直接粘贴到客户端')
+        if (this.advancedOpen) this.loadTokens()
+      } catch (error) { this.$message.error(error.message || '配置获取失败，请重试') } finally { this.copying = false }
+    },
     time: formatTime,
     async loadStatus() {
       this.statusLoading = true
@@ -249,6 +275,7 @@ export default {
       return '文件夹 ' + names.join('、')
     },
     async createToken() {
+      this.managedToken = false
       this.creating = true
       try {
         const created = await kbApi.createMcpToken({
@@ -402,6 +429,15 @@ function toolData(payload) {
 }
 </script>
 <style scoped lang="less">
+.kb-quick-connect { display: flex; flex-direction: column; align-items: center; padding: 24px 12px; text-align: center;
+  h2 { margin: 18px 0 8px; font-size: 22px; color: var(--ui-text); }
+  > p { color: var(--ui-text-secondary); font-size: 13px; line-height: 1.7; }
+  .kb-method { margin: 20px 0; }
+  > .el-button { min-width: 160px; margin-bottom: 12px; padding: 13px 24px; border-radius: 9px; }
+}
+.kb-quick-connect-icon { display: flex; align-items: center; justify-content: center; width: 56px; height: 56px; border-radius: 16px; background: var(--ui-primary-soft); color: var(--ui-primary); font-size: 28px; }
+.kb-advanced-toggle { display: flex; align-items: center; gap: 8px; border: 0; background: none; color: var(--ui-text-secondary); padding: 8px; margin-top: 16px; font-size: 12px; cursor: pointer; }
+.kb-advanced-settings { margin-top: 18px; border-top: 1px solid var(--ui-border); padding-top: 20px; }
 .kb-mcp-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px; }
 .kb-block { margin-bottom: 16px; }
 .kb-section-title { font-weight: 600; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; }

@@ -2231,6 +2231,16 @@ async function handleApi(req, res) {
   }
 
   try {
+    if (pathname === '/api/mcp-config/file-kb' && ['GET', 'POST'].includes(req.method)) {
+      res.setHeader('Cache-Control', 'no-store')
+      sendJson(res, 200, await require('./fileKbMcpConfig').config(getPool(), req, { create: req.method === 'POST' }))
+      return true
+    }
+    if (pathname === '/api/notifications/announcements/seen' && ['GET', 'POST'].includes(req.method)) {
+      const body = req.method === 'POST' ? await readBody(req) : null
+      sendJson(res, 200, await require('./announcementReceipts').receipts(getPool(), req, body ? body.ids : undefined))
+      return true
+    }
     if (pathname === '/api/access-requests' && req.method === 'POST') {
       const item = await accessRequests.requestAccess(
         getPool(),

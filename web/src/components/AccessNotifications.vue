@@ -556,7 +556,8 @@ import {
   refreshApprovalHistory,
   refreshMentions,
   markMentionRead,
-  markAllMentionsRead
+  markAllMentionsRead,
+  markAnnouncementsSeen
 } from '@/services/accessNotificationState'
 import {
   formatMentionAbsolute,
@@ -753,16 +754,7 @@ export default {
       if (this.state.activeTab === 'results') this.markResultsSeen()
       if (this.state.activeTab === 'mentions') this.reloadMentions()
       if (this.state.activeTab === 'announcements') {
-        try {
-          window.localStorage.setItem(
-            `mindmap:announcements:seen:${encodeURIComponent(this.userId)}`,
-            JSON.stringify(this.announcements.map(item => item.id))
-          )
-        } catch (_) {
-          /* Keep the center usable when storage is unavailable. */
-        }
-        this.state.announcementUnread = 0
-        window.dispatchEvent(new Event('mindmap:announcements-seen'))
+        markAnnouncementsSeen().catch(() => this.$message.warning('公告已读状态暂未同步，将自动重试'))
       }
     },
     async markResultsSeen() {

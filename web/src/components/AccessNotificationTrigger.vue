@@ -39,9 +39,7 @@
 </template>
 <script>
 import { state, openNotifications } from '@/services/accessNotificationState'
-import announcements from '@/config/announcements'
 import UserAvatar from './UserAvatar.vue'
-import { getCurrentUser } from '@/utils/auth'
 export default {
   name: 'AccessNotificationTrigger',
   components: { UserAvatar },
@@ -64,35 +62,7 @@ export default {
       )
     }
   },
-  mounted() {
-    this.readAnnouncements()
-    window.addEventListener(
-      'mindmap:announcements-seen',
-      this.readAnnouncements
-    )
-  },
-  beforeDestroy() {
-    window.removeEventListener(
-      'mindmap:announcements-seen',
-      this.readAnnouncements
-    )
-  },
   methods: {
-    readAnnouncements() {
-      try {
-        const user = getCurrentUser() || {}
-        const seen = JSON.parse(
-          window.localStorage.getItem(
-            `mindmap:announcements:seen:${encodeURIComponent(user.id || '')}`
-          ) || '[]'
-        )
-        this.state.announcementUnread = announcements.filter(
-          item => !seen.includes(item.id)
-        ).length
-      } catch (_) {
-        this.state.announcementUnread = 0
-      }
-    },
     open() {
       openNotifications(
         this.state.leaveUnread

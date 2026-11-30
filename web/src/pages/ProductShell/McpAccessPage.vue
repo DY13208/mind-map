@@ -1,339 +1,19 @@
 <template>
   <section class="productPage mcpAccessPage">
-    <div class="productHeader">
-      <div>
-        <h1>MCP 接入</h1>
-        <p>将你的 AI 客户端连接到 WCPD，按当前账号权限访问脑图与知识库。</p>
+    <div class="productHeader"><div><h1>MCP 接入</h1><p>复制配置，粘贴到你的 AI 客户端即可使用。</p></div></div>
+    <section class="mcpPanel mcpSimplePanel" v-loading="loading">
+      <div class="mcpSimpleIcon"><i class="el-icon-connection" /></div>
+      <h2>连接 WCPD</h2><p class="mcpHint">按当前账号权限连接脑图与知识库，已有配置可持续使用。</p>
+      <div class="mcpMethodSwitch" role="group" aria-label="配置格式">
+        <button type="button" :aria-pressed="setupMethod === 'generic'" @click="setupMethod = 'generic'">通用 / WorkBuddy</button>
+        <button type="button" :aria-pressed="setupMethod === 'cursor'" @click="setupMethod = 'cursor'">Cursor</button>
       </div>
-    </div>
-    <div v-loading="loading" class="mcpAccessContent" :aria-busy="loading">
-      <el-alert
-        v-if="error"
-        type="error"
-        :title="error"
-        :closable="false"
-        show-icon
-      >
-        <el-button size="small" @click="loadConfig">重试</el-button>
-      </el-alert>
-      <template v-else>
-        <section class="mcpPanel" aria-labelledby="quick-setup-title">
-          <div class="mcpSectionHead">
-            <div>
-              <h2 id="quick-setup-title">快捷接入</h2>
-              <p>选择你使用的客户端，完成个人授权与配置。</p>
-            </div>
-            <div class="mcpMethodSwitch" role="group" aria-label="接入方式">
-              <button
-                type="button"
-                :aria-pressed="setupMethod === 'workbuddy'"
-                @click="setupMethod = 'workbuddy'"
-              >
-                WorkBuddy
-              </button>
-              <button
-                type="button"
-                :aria-pressed="setupMethod === 'generic'"
-                @click="setupMethod = 'generic'"
-              >
-                通用 MCP
-              </button>
-            </div>
-          </div>
-          <div v-if="setupMethod === 'workbuddy'" class="mcpSetupBody">
-            <div>
-              <h3>发送指令，扫码授权即可接入</h3>
-              <ol class="mcpSteps">
-                <li>复制接入指令，发送给本机 WorkBuddy。</li>
-                <li>
-                  打开它提供的授权链接，核对确认码，使用企业微信扫码并确认。
-                </li>
-                <li>
-                  等待 WorkBuddy
-                  写入配置并检查连接；如提示重新加载，按提示操作。
-                </li>
-              </ol>
-              <p class="mcpHint">
-                指令不含个人密钥。授权后新增或更新 mind-map，并保留其他 MCP
-                配置。
-              </p>
-            </div>
-            <el-button
-              type="primary"
-              size="small"
-              :disabled="loading || !token"
-              :icon="
-                copied === 'workbuddy'
-                  ? 'el-icon-check'
-                  : 'el-icon-document-copy'
-              "
-              @click="copyText(workbuddySetupText, 'workbuddy')"
-              >{{
-                copied === 'workbuddy' ? '已复制' : '复制接入指令'
-              }}</el-button
-            >
-          </div>
-          <div v-else class="mcpSetupBody">
-            <div>
-              <h3>在支持 HTTP MCP 的客户端中手动配置</h3>
-              <ol class="mcpSteps">
-                <li>打开客户端的 MCP 配置文件或服务器设置。</li>
-                <li>
-                  复制完整配置，按客户端格式合并服务器条目，保留已有配置。
-                </li>
-                <li>保存后重新加载，并在客户端检查连接。</li>
-              </ol>
-              <p class="mcpHint">
-                配置包含 mind-map，以及已就绪时的 mind-map-wiki。若客户端要求
-                mcpServers 根字段，请将条目放入该字段。可在高级配置中预览。
-                <template v-if="kbIncluded"
-                  >已在本页创建文件知识库令牌，配置还包含 file-kb。</template
-                >
-              </p>
-            </div>
-            <el-button
-              type="primary"
-              size="small"
-              :disabled="loading || !token"
-              :icon="
-                copied === 'config' ? 'el-icon-check' : 'el-icon-document-copy'
-              "
-              @click="copyText(configText, 'config')"
-              >{{ copied === 'config' ? '已复制' : '复制完整配置' }}</el-button
-            >
-          </div>
-        </section>
-
-        <section class="mcpPanel" aria-labelledby="services-title">
-          <div class="mcpSectionHead">
-            <div>
-              <h2 id="services-title">服务连接</h2>
-              <p>服务地址使用当前访问域名；实际连接结果请在客户端中检查。</p>
-            </div>
-          </div>
-          <div class="mcpServices">
-            <div class="mcpService">
-              <div class="mcpServiceLabel">
-                <h3>脑图 MCP</h3>
-                <code>mind-map</code>
-              </div>
-              <div class="mcpAddress">
-                <code :title="mcpUrl">{{ mcpUrl }}</code
-                ><el-button
-                  size="small"
-                  :disabled="loading || !token"
-                  @click="copyText(mcpUrl, 'url')"
-                  >{{ copied === 'url' ? '已复制' : '复制地址' }}</el-button
-                >
-              </div>
-            </div>
-            <div class="mcpService">
-              <div class="mcpServiceLabel">
-                <h3>知识库 MCP</h3>
-                <code>mind-map-wiki</code
-                ><span v-if="token && !wikiConfigured" class="mcpUnavailable"
-                  >未就绪</span
-                >
-              </div>
-              <div class="mcpAddress">
-                <code :title="wikiMcpUrl">{{ wikiMcpUrl }}</code
-                ><el-button
-                  size="small"
-                  :disabled="!wikiConfigured"
-                  @click="copyText(wikiMcpUrl, 'wikiUrl')"
-                  >{{ copied === 'wikiUrl' ? '已复制' : '复制地址' }}</el-button
-                >
-              </div>
-            </div>
-            <div v-if="kbVisible" class="mcpService">
-              <div class="mcpServiceLabel">
-                <h3>文件知识库 MCP</h3>
-                <code>file-kb</code
-                ><span v-if="!kbAvailable" class="mcpUnavailable"
-                  >暂不可用</span
-                ><span v-else-if="!kbPlainToken" class="mcpUnavailable"
-                  >需创建令牌</span
-                >
-              </div>
-              <div class="mcpAddress mcpAddressKb">
-                <code :title="kbMcpUrl">{{ kbMcpUrl }}</code
-                ><el-button
-                  size="small"
-                  :disabled="!kbAvailable"
-                  @click="copyText(kbMcpUrl, 'kbUrl')"
-                  >{{ copied === 'kbUrl' ? '已复制' : '复制地址' }}</el-button
-                ><template v-if="kbAvailable"
-                  ><el-button
-                    v-if="kbPlainToken"
-                    type="primary"
-                    size="small"
-                    @click="copyText(kbConfigText, 'kbConfig')"
-                    >{{ copied === 'kbConfig' ? '已复制' : '复制配置' }}</el-button
-                  ><el-button
-                    :type="kbPlainToken ? 'default' : 'primary'"
-                    size="small"
-                    :loading="kbIssuing"
-                    @click="createKbToken"
-                    >{{ kbPlainToken ? '重新创建令牌' : '创建访问令牌' }}</el-button
-                  ><el-button
-                    size="small"
-                    title="使用环境变量写法（不含令牌明文）"
-                    @click="copyText(kbEnvTemplateText, 'kbTemplate')"
-                    >{{ copied === 'kbTemplate' ? '已复制' : '模板' }}</el-button
-                  ></template
-                >
-              </div>
-              <div v-if="kbAvailable" class="mcpKbPanel">
-                <div v-if="kbTokenState === 'error'" class="mcpKbActions">
-                  <el-button
-                    size="small"
-                    @click="loadKbTokens"
-                    >重新检查</el-button
-                  >
-                </div>
-                <p class="mcpHint">
-                  <template v-if="kbPlainToken"
-                    >已创建只读令牌（前缀 {{ kbIssuedPrefix }}），「复制配置」和「复制完整配置」都包含真实
-                    Authorization，可直接粘贴使用。令牌只保存在本页内存中，刷新或离开后无法再次显示，需重新创建。</template
-                  ><template v-else-if="kbTokenState === 'ready'"
-                    >你已有 {{ kbTokenCount }} 个可用令牌，但令牌明文创建后无法再次显示。要复制可直接使用的配置，请新建一个访问令牌；「复制完整配置」在此之前不包含
-                    file-kb。</template
-                  ><template v-else-if="kbTokenState === 'none'"
-                    >尚未创建文件知识库令牌，「复制完整配置」暂不包含
-                    file-kb。点击「创建访问令牌」后即可直接复制。</template
-                  ><template v-else-if="kbTokenState === 'error'"
-                    >无法确认已有令牌（{{ kbTokenError }}）。可重新检查，或直接「创建访问令牌」；在此之前「复制完整配置」不包含
-                    file-kb。</template
-                  ><template v-else>正在检查文件知识库令牌…</template>
-                  此页面新建的令牌默认包含文件知识库和吉客云只读权限（kb:read、geekcloud:read），仍需管理员为你配置吉客云范围。
-                  令牌永久有效，可随时撤销，与脑图 MCP 密钥不通用，可在「文件知识库 → MCP
-                  接入」中查看和撤销。复制配置不代表已连接，请在客户端检查。
-                </p>
-                <div v-if="kbPlainToken" class="mcpKbIssued">
-                  <el-button size="small" @click="clearKbIssued"
-                    >清除本页令牌</el-button
-                  >
-                </div>
-                <details class="mcpKbGuide">
-                  <summary>使用环境变量写法与安全提示</summary>
-                  <ol class="mcpSteps">
-                    <li>
-                      「复制配置」包含真实令牌，粘贴后即可使用；请只写入本机客户端配置，不要提交到
-                      Git，也不要发送给他人。
-                    </li>
-                    <li>
-                      「模板」复制的是环境变量写法，配置为
-                      <code>Bearer {{ kbPlaceholder }}</code>（Cursor 写法），需在本机设置环境变量
-                      {{ kbTokenEnv }} 后完全退出 Cursor 再打开。
-                    </li>
-                    <li>
-                      使用其它变量写法的客户端（例如 Claude Code 为
-                      <code>{{ kbClaudePlaceholder }}</code>）：按该客户端文档改写占位符。
-                    </li>
-                    <li>
-                      支持密钥或凭据存储的客户端，可把令牌存在其中，配置里只引用。
-                    </li>
-                    <li>
-                      令牌泄露或不再使用时，在「文件知识库 → MCP
-                      接入」中撤销，下一次请求即失效。
-                    </li>
-                  </ol>
-                </details>
-              </div>
-              <p v-else class="mcpHint">
-                服务端未开启 FILE_KB_ENABLED，文件知识库 MCP 暂不可用，也不会加入「复制完整配置」。
-              </p>
-            </div>
-          </div>
-          <el-alert
-            v-if="token && !wikiConfigured"
-            class="mcpWikiWarn"
-            type="warning"
-            :closable="false"
-            show-icon
-            title="知识库 MCP 未就绪"
-          >
-            未配置 KNOWLEDGE_MCP_JWT_SECRET 或签发失败。脑图 MCP
-            配置仍可使用；知识库工具需配置密钥并确保 knowledge-mcp 容器运行。
-          </el-alert>
-        </section>
-
-        <section class="mcpPanel mcpAdvanced" aria-labelledby="advanced-title">
-          <button
-            id="advanced-title"
-            type="button"
-            class="mcpDisclosure"
-            :aria-expanded="advancedOpen"
-            aria-controls="mcp-advanced-content"
-            @click="
-              advancedOpen = !advancedOpen
-              showAuthorization = false
-            "
-          >
-            <span
-              ><strong>高级配置</strong
-              ><span class="mcpDisclosureHint"
-                >完整 JSON · 个人 Authorization</span
-              ></span
-            >
-            <span class="mcpDisclosureAction"
-              >{{ advancedOpen ? '收起' : '展开' }}
-              <i
-                :class="
-                  advancedOpen ? 'el-icon-arrow-up' : 'el-icon-arrow-down'
-                "
-                aria-hidden="true"
-              ></i
-            ></span>
-          </button>
-          <div
-            v-if="advancedOpen"
-            id="mcp-advanced-content"
-            class="mcpAdvancedContent"
-          >
-            <div class="mcpConfigToolbar">
-              <span>HTTP MCP 配置</span>
-              <div>
-                <el-button
-                  size="small"
-                  :aria-pressed="showAuthorization"
-                  @click="showAuthorization = !showAuthorization"
-                  >{{
-                    showAuthorization
-                      ? '隐藏 Authorization'
-                      : '显示 Authorization'
-                  }}</el-button
-                ><el-button
-                  size="small"
-                  :disabled="loading || !token"
-                  :icon="
-                    copied === 'config'
-                      ? 'el-icon-check'
-                      : 'el-icon-document-copy'
-                  "
-                  @click="copyText(configText, 'config')"
-                  >{{
-                    copied === 'config' ? '已复制' : '复制完整配置'
-                  }}</el-button
-                >
-              </div>
-            </div>
-            <pre
-              tabindex="0"
-              aria-label="完整 MCP JSON 配置"
-            ><code v-html="highlightedConfig"></code></pre>
-            <p class="mcpHint">
-              Authorization
-              默认遮挡；复制将包含完整密钥，与当前账号绑定，访问遵循你的脑图、团队与知识库权限。
-            </p>
-          </div>
-        </section>
-        <p class="mcpSecurityNote">
-          <i class="el-icon-lock" aria-hidden="true"></i> 请妥善保管
-          Authorization，不要发送给他人；系统密钥轮换后请重新复制配置。
-        </p>
-      </template>
-    </div>
+      <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
+      <div class="mcpSimpleAction"><el-button type="primary" icon="el-icon-document-copy" :loading="copying || loading" :disabled="!!error" @click="copyConfig">{{ copied === 'config' ? '已复制配置' : '复制配置' }}</el-button><el-button v-if="error" @click="loadConfig">重试</el-button></div>
+      <div class="mcpIncluded"><span><i class="el-icon-check" />脑图</span><span v-if="wikiConfigured"><i class="el-icon-check" />文档知识库</span><span v-if="kbVisible && kbAvailable"><i class="el-icon-check" />文件知识库</span></div>
+      <button class="mcpMoreToggle" type="button" :aria-expanded="advancedOpen" @click="advancedOpen = !advancedOpen">{{ advancedOpen ? '收起详情' : '查看连接详情' }}<i :class="advancedOpen ? 'el-icon-arrow-up' : 'el-icon-arrow-down'" /></button>
+      <div v-if="advancedOpen" class="mcpSimpleDetails"><p class="mcpHint">配置使用当前访问地址。文件知识库凭证可在知识库的接入设置中撤销。</p><code>{{ mcpUrl }}</code><pre class="mcpConfig" v-html="highlightedConfig" /><p class="mcpHint">预览已隐藏密钥，复制按钮会带上实际凭证。首次复制建立专用只读凭证，之后复用。</p></div>
+    </section>
   </section>
 </template>
 
@@ -343,7 +23,7 @@ import json from 'highlight.js/lib/languages/json'
 import { userMessageFromError } from '@/services/apiError'
 import productService from '@/services/productService'
 import { getRuntimeConfig } from '@/utils/runtimeConfig'
-import kbApi from '@/features/knowledge-base/services/kbApi'
+import { restoreFileKbAccess, ensureFileKbAccess } from '@/services/mcpCopyConfig'
 import {
   KB_TOKEN_ENV,
   KB_TOKEN_PLACEHOLDER,
@@ -351,7 +31,6 @@ import {
   kbEnabled,
   kbPageEnabled,
   mcpEndpoint,
-  usableKbTokenCount,
   withFileKbServer
 } from '@/features/knowledge-base/utils/format'
 
@@ -367,9 +46,10 @@ export default {
       wikiMcpPath: '/knowledge-mcp/mcp',
       wikiConfigured: false,
       loading: false,
+      copying: false,
       error: '',
       copied: '',
-      setupMethod: 'workbuddy',
+      setupMethod: 'generic',
       advancedOpen: false,
       showAuthorization: false,
       copyTimer: null,
@@ -430,7 +110,7 @@ export default {
     kbEnvTemplateText() {
       return fileKbAccessConfig(this.kbMcpUrl)
     },
-    // 只有服务开启、条目可见、且本页刚创建了令牌（明文在内存里）时才并入完整配置。
+    // Restore the managed credential into memory; never persist plaintext in the browser.
     kbIncluded() {
       return Boolean(this.kbVisible && this.kbAvailable && this.kbPlainToken)
     },
@@ -475,6 +155,19 @@ export default {
     this.clearKbIssued()
   },
   methods: {
+    async copyConfig() {
+      if (this.copying) return
+      this.copying = true
+      try {
+        if (this.kbVisible && this.kbAvailable) {
+          const access = await ensureFileKbAccess()
+          if (!access.token) throw new Error('无法获取文件知识库配置，请重试')
+          this.kbPlainToken = access.token
+        }
+        const config = this.setupMethod === 'cursor' ? JSON.stringify({ mcpServers: JSON.parse(this.configText) }, null, 2) : this.configText
+        await this.copyText(config, 'config')
+      } catch (error) { this.$message.error(error.message || '配置获取失败，请重试') } finally { this.copying = false }
+    },
     async loadConfig() {
       if (this.loading) return
       this.loading = true
@@ -499,41 +192,23 @@ export default {
         this.loading = false
       }
     },
-    // 只读取令牌列表判断是否已有可用令牌；页面加载和复制都不会签发令牌。
+    // Loading the page restores an existing credential without creating a new one.
     async loadKbTokens() {
       if (!this.kbVisible || !this.kbAvailable) return
+      const before = this.kbPlainToken
       this.kbTokenState = 'loading'
       this.kbTokenError = ''
       try {
-        const list = await kbApi.listMcpTokens()
-        this.kbTokenCount = usableKbTokenCount(list && list.items)
+        const access = await restoreFileKbAccess()
+        if (this._isDestroyed || this.kbPlainToken !== before || this.copying) return
+        this.kbPlainToken = access.token || ''
+        this.kbTokenCount = access.token ? 1 : 0
         this.kbTokenState = this.kbTokenCount > 0 ? 'ready' : 'none'
       } catch (error) {
         this.kbTokenCount = 0
         this.kbTokenState = 'error'
         this.kbTokenError = (error && error.message) || '请求失败'
       }
-    },
-    // 只有用户点击「创建访问令牌」才签发。明文只留在本组件内存里，用于生成可直接粘贴的配置；
-    // 不做本地持久化、不打日志；清除或离开页面即丢弃。
-    async createKbToken() {
-      if (this.kbIssuing || !this.kbAvailable) return
-      this.kbIssuing = true
-      try {
-        const created = await kbApi.createMcpToken({
-          name: 'MCP 接入页',
-          scopes: ['kb:read', 'geekcloud:read']
-        })
-        const token = String((created && created.token) || '')
-        if (!token) throw new Error('服务没有返回令牌')
-        this.kbIssuedPrefix = String(created.tokenPrefix || token.slice(0, 8))
-        this.kbPlainToken = token
-      } catch (error) {
-        this.$message.error((error && error.message) || '创建令牌失败')
-      } finally {
-        this.kbIssuing = false
-      }
-      if (this.kbPlainToken) await this.loadKbTokens()
     },
     clearKbIssued() {
       this.kbPlainToken = ''
@@ -584,6 +259,15 @@ export default {
 </script>
 
 <style lang="less" scoped>
+.mcpAccessPage .mcpSimplePanel { max-width: 740px; margin: 24px auto 0; padding: 36px 28px; text-align: center;
+  h2 { margin: 18px 0 10px; font-size: 23px; }
+  .mcpMethodSwitch { display: inline-flex; margin: 20px auto; }
+}
+.mcpSimpleIcon { display: inline-flex; align-items: center; justify-content: center; width: 58px; height: 58px; border-radius: 17px; background: var(--ui-primary-soft); color: var(--ui-primary); font-size: 29px; }
+.mcpSimpleAction { margin: 6px 0 20px; .el-button--primary { min-width: 160px; border-radius: 9px; padding: 13px 24px; } }
+.mcpIncluded { display: flex; flex-wrap: wrap; justify-content: center; gap: 16px; font-size: 12px; color: var(--ui-text-secondary); i { color: var(--ui-primary); margin-right: 5px; } }
+.mcpMoreToggle { display: inline-flex; align-items: center; gap: 8px; margin-top: 28px; background: none; border: 0; padding: 6px; color: var(--ui-text-secondary); cursor: pointer; font-size: 12px; }
+.mcpSimpleDetails { margin-top: 20px; border-top: 1px solid var(--ui-border); padding-top: 16px; text-align: left; code { overflow-wrap: anywhere; font-size: 12px; } pre { padding: 16px; border-radius: 10px; background: var(--ui-surface-muted); white-space: pre-wrap; overflow-wrap: anywhere; } }
 .productPage.mcpAccessPage {
   max-width: 1200px;
   margin: 0 auto;

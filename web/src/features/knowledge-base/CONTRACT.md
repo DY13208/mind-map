@@ -78,7 +78,9 @@
 
 权限界面：`KbPermissionDialog` 直接复用脑图的 `ShareFolderDialog`（`adapter` 属性，默认 `null` 时脑图行为不变），数据由 `services/kbAclAdapter.js` 转换。成员来自企业通讯录 `/api/wecom/contacts`，其 `id` 即主应用 `user_id`，直接作为 `subjectId`。部门只用于批量选人，保存时逐人 `PUT`（后续新成员不会自动获得）；「按部门/团队整体授权」显示为暂不可用（`kb.teams` 没有任何同步来源）。仅继承的授权只读，需到来源文件夹调整。没有 `grant` 能力时整页只读。角色：可查看=viewer、可编辑=editor、可管理=manager，所有者只能转移。
 
-外部客户端走 `/file-kb-mcp/mcp`，传输与脑图 MCP 相同：Streamable HTTP，`type: http`，`Authorization: Bearer`。调试器仍走登录会话的 `POST /mcp/call`，不把令牌放进调试参数。令牌管理页只在创建成功时显示一次明文，不写入 localStorage。复制用的长期模板使用环境变量 `FILE_KB_MCP_TOKEN`。
+外部客户端走 `/file-kb-mcp/mcp`，传输与脑图 MCP 相同：Streamable HTTP，`type: http`，`Authorization: Bearer`。调试器仍走登录会话的 `POST /mcp/call`，不把令牌放进调试参数。高级设置中手动创建的令牌仍只显示一次明文，不写入 localStorage。
+
+快捷复制配置使用主应用 `/api/mcp-config/file-kb`：GET 仅恢复已有专用凭证，不创建；POST 在明确点击复制时创建或复用当前账号的只读凭证。原始凭证由独立用途的 HMAC（用户 ID、随机凭证行 ID、主应用服务端密钥）生成，数据库仍只保存哈希；明文仅在认证会话响应和页面内存中使用。并发复制由按用户的事务锁串行化，不会重复建行。仅有 `kb:read`，读取范围继续由实时文件 ACL 决定。撤销/过期后 GET 不重建，下一次显式复制才生成替代凭证；沿用 `FILE_KB_MCP_TOKEN_DEFAULT_TTL_DAYS` / `FILE_KB_MCP_TOKEN_MAX_TTL_DAYS` 的有效期限制。旧令牌保留，既有客户端不受影响。
 
 筛选 `filters` 为 JSON 数组：`{field, op:'eq'|'contains'|'range', value?, min?, max?}`。字段若带 `column`（sku / price / stock / record_date），请求使用 `column`，以便打到类型化列。
 
