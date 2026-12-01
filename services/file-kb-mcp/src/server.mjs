@@ -13,6 +13,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod'
 import { createSessionAuth } from './auth.mjs'
+import { WRITE_TOOLS, callWriteTool } from './write.mjs'
 
 const require = createRequire(import.meta.url)
 const { TOOLS, callTool: callToolImpl } = require('../../file-kb/src/read.js')
@@ -20,6 +21,7 @@ const { smartQuery: smartQueryImpl, SMART_TOOL } = require('../../file-kb/src/ge
 const { createGeekcloud } = require('../../file-kb/src/geekcloud/index.js')
 
 const requestUser = new AsyncLocalStorage()
+const requestCredentials = new AsyncLocalStorage()
 const enabledFlag = v => /^(1|true|yes|on)$/i.test(String(v ?? '').trim())
 
 const TOOL_FIELDS = {
@@ -88,7 +90,7 @@ function toolFail(err) {
   return { isError: true, content: [{ type: 'text', text: JSON.stringify(body) }], structuredContent: body }
 }
 
-export function createFileKbMcpServer({ query, callTool = callToolImpl, geekcloud = null, smartQuery = smartQueryImpl, publicBaseUrl = process.env.FILE_KB_PUBLIC_BASE_URL } = {}) {
+export function createFileKbMcpServer({ writeEnabled = false, writeTool = callWriteTool, query, callTool = callToolImpl, geekcloud = null, smartQuery = smartQueryImpl, publicBaseUrl = process.env.FILE_KB_PUBLIC_BASE_URL } = {}) {
   const server = new McpServer({ name: 'file-kb', version: '0.1.0' })
   for (const tool of TOOLS) {
     const shape = TOOL_FIELDS[tool.name]
@@ -101,6 +103,11 @@ export function createFileKbMcpServer({ query, callTool = callToolImpl, geekclou
       } catch (err) {
         return toolFail(err)
       }
+    })
+  }
+  if (writeEnabled) for (const tool of WRITE_TOOLS) {
+    server.registerTool(tool.name, { description: tool.description, inputSchema: tool.fields, annotations: { readOnlyHint: false, destructiveHint: tool.destructive === true, idempotentHint: tool.name === 'create_knowledge_folder', openWorldHint: false } }, async args => {
+      try { return toolOk(await writeTool({ user: requestUser.getStore(), credentials: requestCredentials.getStore(), name: tool.name, args })) } catch (err) { return toolFail(err) }
     })
   }
   server.tool(SMART_TOOL.name, SMART_TOOL.description, SMART_FIELDS, async args => {
@@ -155,7 +162,7 @@ function readJson(req, limit = 1024 * 1024) {
   })
 }
 
-export function createMcpHttpServer({ enabled = true, authenticate, query, callTool, geekcloud = null, smartQuery, publicBaseUrl = process.env.FILE_KB_PUBLIC_BASE_URL } = {}) {
+export function createMcpHttpServer({ enabled = true, writeEnabled = false, writeTool, authenticate, query, callTool, geekcloud = null, smartQuery, publicBaseUrl = process.env.FILE_KB_PUBLIC_BASE_URL } = {}) {
   const sessions = new Map()
   return http.createServer(async (req, res) => {
     setCors(res)
@@ -166,7 +173,7 @@ export function createMcpHttpServer({ enabled = true, authenticate, query, callT
       return
     }
     if (url.pathname === '/health') {
-      return sendJson(res, 200, { ok: true, enabled, transport: 'streamable-http', tools: [...TOOLS.map(t => t.name), SMART_TOOL.name] })
+      return sendJson(res, 200, { ok: true, enabled, transport: 'streamable-http', writeEnabled, tools: [...TOOLS.map(t => t.name), SMART_TOOL.name, ...(writeEnabled ? WRITE_TOOLS.map(t => t.name) : [])] })
     }
     if (url.pathname !== '/mcp') return sendJson(res, 404, { error: 'not found', code: 'not_found' })
     if (!enabled) return sendJson(res, 404, { error: 'not found', code: 'kb_disabled' })
@@ -205,7 +212,7 @@ export function createMcpHttpServer({ enabled = true, authenticate, query, callT
           transport.onclose = () => {
             if (transport.sessionId) sessions.delete(transport.sessionId)
           }
-          const server = createFileKbMcpServer({ query, callTool, geekcloud, smartQuery, publicBaseUrl })
+          const server = createFileKbMcpServer({ query, callTool, geekcloud, smartQuery, publicBaseUrl, writeEnabled, writeTool })
           await server.connect(transport)
         }
         if (!entry) {
@@ -215,7 +222,7 @@ export function createMcpHttpServer({ enabled = true, authenticate, query, callT
             id: body && body.id != null ? body.id : null
           })
         }
-        await requestUser.run(user, () => entry.transport.handleRequest(req, res, body))
+        await requestCredentials.run({ authorization: req.headers.authorization }, () => requestUser.run(user, () => entry.transport.handleRequest(req, res, body)))
         return
       }
       const entry = sessionId ? sessions.get(sessionId) : undefined
@@ -255,7 +262,7 @@ async function main() {
   const geekcloud = enabled
     ? createGeekcloud({ query, sdk: { Client, StreamableHTTPClientTransport }, log: m => console.log(m.replace('[file-kb]', '[file-kb-mcp]')) }).adapter
     : null
-  const server = createMcpHttpServer({ enabled, authenticate, query, geekcloud })
+  const server = createMcpHttpServer({ enabled, authenticate, query, geekcloud, writeEnabled: enabledFlag(process.env.FILE_KB_MCP_WRITE_ENABLED) })
   server.listen(port, process.env.FILE_KB_MCP_HOST || '0.0.0.0', () =>
     console.log(`[file-kb-mcp] listening on ${port} enabled=${enabled} transport=streamable-http auth=${authenticate ? 'fresh' : 'off'}`))
   const stop = () => server.close(() => { if (pool) pool.end().finally(() => process.exit(0)); else process.exit(0) })

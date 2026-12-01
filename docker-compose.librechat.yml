@@ -15,6 +15,9 @@ services:
       NODE_OPTIONS: --require /app/mind-map-oidc-backchannel.cjs
       LIBRECHAT_OIDC_INTERNAL_BASE: http://librechat-sso:3090
       SEARCH: 'false'
+      USE_REDIS: 'true'
+      REDIS_URI: redis://librechat-redis:6379
+      USE_REDIS_STREAMS: 'true'
       ALLOW_EMAIL_LOGIN: 'false'
       ALLOW_REGISTRATION: 'false'
       ALLOW_SOCIAL_LOGIN: 'true'
@@ -53,6 +56,8 @@ services:
       - default
       - mind-map
     depends_on:
+      librechat-redis:
+        condition: service_healthy
       librechat-sso:
         condition: service_healthy
       librechat-mongodb:
@@ -74,6 +79,7 @@ services:
     environment:
       MONGO_URI: mongodb://librechat-mongodb:27017/LibreChat
       MIND_MAP_INTERNAL_URL: http://app:80
+      WCPD_SCHEDULE_BRIDGE_SECRET: ${MCP_TOKEN:-}
       TZ: Asia/Shanghai
     volumes:
       - ./.secrets/librechat-oidc-jwks.json:/run/secrets/oidc-jwks.json:ro
@@ -90,6 +96,17 @@ services:
       start_period: 30s
       retries: 12
     restart: unless-stopped
+  librechat-redis:
+    image: redis:7.4-alpine
+    command: ['redis-server', '--appendonly', 'yes']
+    volumes:
+      - librechat-redis:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
   librechat-mongodb:
     image: mongo:8.0.20
     volumes:
@@ -105,6 +122,7 @@ networks:
     external: true
     name: ${LIBRECHAT_APP_NETWORK:-mind-map_default}
 volumes:
+  librechat-redis:
   librechat-data:
   librechat-uploads:
   librechat-images:

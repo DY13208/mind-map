@@ -58,7 +58,8 @@ export default {
         this.state.unread +
         this.state.leaveUnread +
         this.state.mentionUnread +
-        this.state.announcementUnread
+        this.state.announcementUnread +
+        this.state.scheduleUnread
       )
     }
   },
@@ -75,6 +76,8 @@ export default {
           ? 'results'
           : this.state.announcementUnread
           ? 'announcements'
+          : this.state.scheduleUnread
+          ? 'schedules'
           : 'requests'
       )
     }

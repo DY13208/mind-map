@@ -198,6 +198,7 @@ function createApi({ pool, storage, queue, config, limiter, geekcloud = null }) 
         params.push(sanitizeName(body.name)); sets.push(`name = $${params.length}`)
       }
       if (Object.prototype.hasOwnProperty.call(body, 'folderId')) {
+        if (Array.isArray(user.scopeFolderIds) && !body.folderId) throw new HttpError(403, 'folder_required')
         if (body.folderId) await getFolder(c, user, body.folderId, 'editor')
         params.push(body.folderId || null); sets.push(`folder_id = $${params.length}`)
       }
@@ -486,6 +487,7 @@ function createApi({ pool, storage, queue, config, limiter, geekcloud = null }) 
     if (!body.name || !String(body.name).trim()) throw new HttpError(400, 'name_required')
     const name = sanitizeName(body.name)
     const parentId = body.parentId || body.parent_id || null
+    if (Array.isArray(user.scopeFolderIds) && !parentId) throw new HttpError(403, 'folder_required')
     let parentPath = '/'
     if (parentId) {
       const parent = await getFolder(pool, user, parentId, 'editor')
@@ -566,6 +568,7 @@ function createApi({ pool, storage, queue, config, limiter, geekcloud = null }) 
     if (stamp && new Date(stamp).getTime() !== new Date(f.updated_at).getTime()) throw new HttpError(409, 'stale_update')
     const parentId = Object.prototype.hasOwnProperty.call(body, 'parentId') ? (body.parentId || null) : undefined
     if (parentId !== undefined) {
+      if (Array.isArray(user.scopeFolderIds) && !parentId) throw new HttpError(403, 'folder_required')
       await getFolder(pool, user, id, 'manager')
       if (parentId) await getFolder(pool, user, parentId, 'editor')
       await access.assertNoCycle(pool, id, parentId)
@@ -750,8 +753,8 @@ function createApi({ pool, storage, queue, config, limiter, geekcloud = null }) 
     if (asked.some(s => !allowed.includes(s))) throw new HttpError(400, 'bad_scope')
     const callerScopes = user.via === 'token' ? (user.scopes || []) : allowed
     if (asked.some(s => !callerScopes.includes(s))) throw new HttpError(403, 'forbidden')
-    // New tokens are read-only: kb:read is required, geekcloud:read is the only optional extra.
-    if (!asked.includes('kb:read') || asked.some(s => s !== 'kb:read' && s !== 'geekcloud:read')) throw new HttpError(400, 'bad_scope')
+    // Read stays the default; write requires an explicit requested scope. Admin tokens remain unavailable.
+    if (!asked.includes('kb:read') || asked.some(s => s !== 'kb:read' && s !== 'kb:write' && s !== 'geekcloud:read')) throw new HttpError(400, 'bad_scope')
     const scope = Array.isArray(body.scopeFolderIds) && body.scopeFolderIds.length ? body.scopeFolderIds : null
     if (scope && scope.some(id => !UUID.test(id))) throw new HttpError(400, 'bad_folder_id')
     if (scope && asked.includes('geekcloud:read')) throw new HttpError(400, 'geekcloud_scope_folder_conflict')

@@ -111,6 +111,7 @@ const server = http.createServer(async (request, response) => {
   try {
     const pathname = new URL(request.url, 'http://127.0.0.1').pathname
     const tusRequest = isTusPath(pathname)
+    if (pathname === '/api/internal/ai-schedules/read' && await require('./aiScheduleRead').handle(request, response, { pool: getPool(), queryRoomNodes: require('./storage').queryRoomNodes })) return
     if (await handleMcpDeviceConfig(request, response)) return
     if (await handleMcpOAuth(request, response, {
       authenticateRequest,

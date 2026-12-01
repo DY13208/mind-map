@@ -77,8 +77,7 @@ export function createSessionAuth(queryable, options = {}) {
           try {
             await query('update kb.mcp_tokens set last_used_at = now() where token_hash = $1 and revoked_at is null', [tokenHash])
           } catch (_) { /* last-used is informational */ }
-          // File mutations stay unavailable. kb:read also permits short-lived
-          // original-file download links; write/admin scopes are dropped.
+          // Explicit write scope is retained; live folder ACL still governs mutations.
           return {
             id: String(tokenRow.user_id),
             corpId: tokenRow.corp_id || '',
@@ -86,7 +85,7 @@ export function createSessionAuth(queryable, options = {}) {
             via: 'token',
             tokenHash,
             tokenExpiresAt: tokenRow.expires_at || null,
-            scopes: scopes.filter(s => s === 'kb:read' || s === 'geekcloud:read'),
+            scopes: scopes.filter(s => s === 'kb:read' || s === 'kb:write' || s === 'geekcloud:read'),
             scopeFolderIds: tokenRow.scope_folder_ids || null
           }
         }

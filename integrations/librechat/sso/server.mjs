@@ -8,6 +8,7 @@ import { mongoAdapter } from './adapter.mjs'
 import { currentUser, identityClaims, nativeIdentityMatches } from './identity.mjs'
 import { resolveAccessToken } from './accessToken.mjs'
 import { canManageAgentRequest, syncAgentRolePolicy } from './agentPolicy.mjs'
+import { installSchedules } from './schedules.mjs'
 
 const env = process.env
 const issuer = env.OPENID_ISSUER
@@ -65,6 +66,7 @@ app.set('trust proxy', 1)
 app.disable('x-powered-by')
 app.use((_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next() })
 app.get('/health', (_req, res) => res.send('OK'))
+await installSchedules(app, { db, prefix, mainUrl, origin, env })
 
 // Docker-internal only. Nginx publishes /ai-identity/, not this path.
 // LibreChat's MCP connection presents the signed-in user's access token;

@@ -23,7 +23,9 @@ export async function syncAgentRolePolicy(db) {
     'permissions.AGENTS.USE': true,
     'permissions.AGENTS.CREATE': name === 'ADMIN',
     'permissions.AGENTS.SHARE': name === 'ADMIN',
-    'permissions.AGENTS.SHARE_PUBLIC': false
+    'permissions.AGENTS.SHARE_PUBLIC': false,
+    'permissions.SCHEDULES.USE': true,
+    'permissions.SCHEDULES.CREATE': true
   } })))
   return results.every(result => result.matchedCount === 1)
 }

@@ -42,6 +42,7 @@
             name="requests"
           />
           <el-tab-pane label="我已审批" name="history" />
+          <el-tab-pane :label="`定时报告${state.scheduleUnread ? ' ' + state.scheduleUnread : ''}`" name="schedules" />
           <el-tab-pane :label="`业务审批${state.leaveUnread ? ' ' + state.leaveUnread : ''}`" name="business" />
           <el-tab-pane
             :label="`我的申请${state.unread ? ' ' + state.unread : ''}`"
@@ -498,6 +499,7 @@
             {{ state.mentionError }}
           </p>
         </div>
+        <AiScheduleInbox v-else-if="state.activeTab === 'schedules'" @open="state.visible = false" />
         <div v-else ref="messageContent" class="messageContent">
           <article
             v-for="announcement in announcements"
@@ -518,7 +520,7 @@
         <footer
           v-if="
             state.activeTab !== 'announcements' && state.activeTab !== 'business' &&
-              state.activeTab !== 'mentions'
+              state.activeTab !== 'mentions' && state.activeTab !== 'schedules'
           "
           class="messageFooter"
         >
@@ -544,6 +546,7 @@
 </template>
 <script>
 import UserAvatar from './UserAvatar.vue'
+import AiScheduleInbox from './AiScheduleInbox.vue'
 import LeaveInbox from './LeaveInbox.vue'
 import announcements from '@/config/announcements'
 import service from '@/services/accessRequestService'
@@ -569,7 +572,7 @@ import {
 } from '@/utils/mentionFormat'
 export default {
   name: 'AccessNotifications',
-  components: { UserAvatar, LeaveInbox },
+  components: { UserAvatar, LeaveInbox, AiScheduleInbox },
   props: {
     userId: { type: String, required: true }
   },

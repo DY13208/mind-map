@@ -5,6 +5,23 @@ interface:
   customWelcome: '创建你的智能体，添加技能，连接业务工具。'
   # The stock landing line is "LibreChat v… - Every AI for Everyone."
   landingFooter: false
+  schedules:
+    use: true
+    create: true
+    maxPerUser: 10
+    minIntervalMinutes: 60
+    autoDisableAfterFailures: 5
+    fireConcurrency: 2
+    mcpConsent:
+      enabled: true
+      maxLifetimeHours: 720
+      resources:
+        wcpd-schedule:
+          url: http://librechat-sso:3090/scheduled-mcp
+          credentialMode: static
+          issuer: null
+          audience: null
+          scopes: [wcpd:nodes:read]
   agents:
     use: true
     # CREATE/SHARE are role-specific; the SSO bridge owns USER vs ADMIN policy.
@@ -48,7 +65,20 @@ mcpSettings:
     - 'app:80'
     - 'knowledge-mcp:18792'
     - 'file-kb-mcp:18801'
+    - 'librechat-sso:3090'
 mcpServers:
+  wcpd-schedule:
+    type: streamable-http
+    url: http://librechat-sso:3090/scheduled-mcp
+    title: 定时任务节点读取
+    startup: false
+    requiresOAuth: false
+    customUserVars:
+      WCPD_SCHEDULE_TOKEN:
+        title: 定时任务授权
+        description: 通过 WCPD 定时任务窗口自动配置
+    headers:
+      Authorization: 'Bearer {{WCPD_SCHEDULE_TOKEN}}'
   wcpd:
     type: streamable-http
     url: http://app:80/mcp

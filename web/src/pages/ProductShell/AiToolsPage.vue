@@ -17,18 +17,23 @@
       referrerpolicy="same-origin"
       @load="quietChrome"
     />
+    <AiSchedulesPanel class="aiToolsSchedules" :style="{ left: scheduleLeft + 'px' }" :visible.sync="showSchedules" />
   </section>
 </template>
 
 <script>
 import { ensureBuiltinApprovalAgent } from './builtinApprovalAgent'
+import AiSchedulesPanel from './components/AiSchedulesPanel.vue'
 const CHROME_STYLE_ID = 'mind-map-ai-chrome'
 
 export default {
   name: 'AiToolsPage',
+  components: { AiSchedulesPanel },
   data() {
     return {
       status: 'loading',
+      showSchedules: false,
+      scheduleLeft: 64,
       controller: null,
       failureReason: '',
       frameUrl: '/ai-workspace/c/new',
@@ -38,6 +43,7 @@ export default {
     }
   },
   mounted() { this.connect() },
+  watch: { '$route.query.conversation'() { this.connect() } },
   beforeDestroy() {
     this.stopChromeObserver()
     if (this.controller) this.controller.abort()
@@ -77,7 +83,8 @@ export default {
         if (this.controller !== controller) return
         // Skip the "使用当前账号" button. A missing LibreChat session starts
         // OpenID directly; the bridge finishes it from the main-app cookie.
-        let frameUrl = '/ai-workspace/c/new'
+        const conversation = String(this.$route.query?.conversation || '')
+        let frameUrl = /^[A-Za-z0-9_-]{1,128}$/.test(conversation) ? '/ai-workspace/c/' + encodeURIComponent(conversation) : '/ai-workspace/c/new'
         const userResponse = await fetch('/ai-workspace/api/user', {
           credentials: 'same-origin', cache: 'no-store', signal: controller.signal
         })
@@ -98,6 +105,10 @@ export default {
       let doc
       try { doc = frame && frame.contentDocument } catch (_) { doc = null }
       if (!doc || !doc.head || !doc.body) return
+      const conversation = String(this.$route.query?.conversation || '')
+      if (/^[A-Za-z0-9_-]{1,128}$/.test(conversation) && doc.location.pathname.endsWith('/c/new')) {
+        frame.contentWindow.location.replace('/ai-workspace/c/' + encodeURIComponent(conversation)); return
+      }
       if (!doc.getElementById(CHROME_STYLE_ID)) {
         const style = doc.createElement('style')
         style.id = CHROME_STYLE_ID
@@ -105,6 +116,29 @@ export default {
         doc.head.appendChild(style)
       }
       const hideStockLines = () => {
+        const scheduleNav = doc.querySelector('[data-testid="nav-panel-schedules"]')
+        if (scheduleNav && !scheduleNav.dataset.wcpdSchedules) {
+          scheduleNav.dataset.wcpdSchedules = 'true'
+          doc.querySelector('.mind-map-schedules-button')?.remove()
+          scheduleNav.setAttribute('aria-label', '定时任务'); scheduleNav.setAttribute('title', '定时任务')
+          scheduleNav.addEventListener('click', event => {
+            event.preventDefault(); event.stopImmediatePropagation()
+            this.scheduleLeft = Math.max(48, Math.min(96, scheduleNav.getBoundingClientRect().right + 12))
+            this.showSchedules = true
+          }, true)
+        }
+        if (!doc.__wcpdScheduleNavigation) {
+          doc.__wcpdScheduleNavigation = true
+          doc.addEventListener('click', event => {
+            const target = event.target.closest?.('[data-testid^="nav-panel-"], [data-testid="nav-user"], a[href*="/c/"]')
+            if (target && target.getAttribute('data-testid') !== 'nav-panel-schedules') this.showSchedules = false
+          }, true)
+        }
+
+        for (const text of doc.querySelectorAll('[data-testid="side-panel-nav"] span, [role="tooltip"], h1, h2')) {
+          if (text.textContent.trim() === 'Scheduled chats') text.textContent = '定时任务'
+        }
+
         // SSO's synthetic email is an identity key, not useful account copy.
         for (const note of doc.querySelectorAll('.popover-ui > [role="note"]')) {
           if (!/^[a-f\d]{24,}(?:@users\.mindmap\.invalid)?$/i.test((note.textContent || '').trim())) continue
@@ -127,6 +161,15 @@ export default {
         }
         for (const account of accounts) {
           const parent = account.parentElement
+          if (parent && !doc.querySelector('[data-testid="nav-panel-schedules"]') && !parent.querySelector('.mind-map-schedules-button')) {
+            const clock = doc.createElement('button')
+            clock.type = 'button'; clock.className = 'mind-map-ai-window mind-map-schedules-button'
+            clock.title = '定时任务'; clock.setAttribute('aria-label', '定时任务')
+            clock.style.cssText = 'border:0;background:transparent;cursor:pointer'
+            clock.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>'
+            clock.addEventListener('click', () => { this.showSchedules = true })
+            parent.insertBefore(clock, account)
+          }
           if (parent && this.builtinAgentId && !parent.querySelector('.mind-map-approval-agent')) {
             const builtin = doc.createElement('a')
             builtin.className = 'mind-map-ai-window mind-map-approval-agent'
@@ -147,7 +190,7 @@ export default {
             builtin.appendChild(icon)
             parent.insertBefore(builtin, parent.querySelector('.mind-map-ai-window') || account)
           }
-          if (!parent || parent.querySelector('.mind-map-ai-window:not(.mind-map-approval-agent)')) continue
+          if (!parent || parent.querySelector('.mind-map-ai-window:not(.mind-map-approval-agent):not(.mind-map-schedules-button)')) continue
           const link = doc.createElement('a')
           link.className = 'mind-map-ai-window'
           link.href = '/ai-workspace/c/new'
@@ -197,6 +240,7 @@ export default {
 
 <style lang="less" scoped>
 .aiToolsPage {
+  position: relative;
   height: 100vh;
   height: 100dvh;
   display: flex;
@@ -204,6 +248,8 @@ export default {
   background: var(--ui-surface, #fff);
   color: var(--ui-text, #202531);
 }
+.aiToolsSchedules { position: absolute; inset: 0 0 0 64px; z-index: 2; border-left: 1px solid var(--ui-border, #e7ece9); }
+@media(max-width:600px) { .aiToolsSchedules { left: 0 !important; } }
 .aiToolsFrame { flex: 1; min-height: 0; width: 100%; border: 0; }
 .aiToolsState {
   flex: 1;

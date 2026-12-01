@@ -6,6 +6,7 @@ import leaveService from './leaveService'
 import { getRuntimeConfig } from '@/utils/runtimeConfig'
 import announcements from '@/config/announcements'
 import { productRequest } from './productHttp'
+import { scheduleApi } from './aiSchedules'
 export const state = Vue.observable({
   visible: false,
   activeTab: 'requests',
@@ -23,6 +24,8 @@ export const state = Vue.observable({
   resultTotal: 0,
   unread: 0,
   announcementUnread: 0,
+  scheduleUnread: 0,
+  scheduleNotices: [],
   loading: false,
   error: '',
   connected: false,
@@ -77,6 +80,7 @@ function onAnnouncementStorage(event) {
   if (event.key === announcementKey(userId)) refreshAnnouncementUnread()
 }
 let mentionSequence = 0
+let scheduleSequence = 0
 let userId = '',
   stream = null,
   timer = null,
@@ -365,11 +369,32 @@ export async function markAllMentionsRead() {
   })
   state.mentionUnread = Number(data && data.unread) || 0
 }
+export async function refreshScheduleNotifications() {
+  const version = generation
+  const sequence = ++scheduleSequence
+  try {
+    const data = await scheduleApi('/notifications')
+    if (version !== generation || sequence !== scheduleSequence || !userId) return
+    state.scheduleNotices = data.items || []; state.scheduleUnread = Number(data.unread) || 0
+  } catch (_) { /* AI service availability must not block the regular inbox. */ }
+}
+export async function markScheduleNoticeSeen(item) {
+  if (item.seen) return
+  const version = generation
+  scheduleSequence++
+  await scheduleApi('/notifications/seen', { method: 'POST', body: { ids: [item.id] } })
+  if (version !== generation) return
+  scheduleSequence++
+  const current = state.scheduleNotices.find(n => n.id === item.id)
+  if (current && !current.seen) { current.seen = true; state.scheduleUnread = Math.max(0, state.scheduleUnread - 1) }
+  item.seen = true
+}
 function syncNotifications() {
   refreshAnnouncementUnread()
   refreshNotifications()
   refreshMentionUnread()
   refreshLeaveNotifications()
+  refreshScheduleNotifications()
   if (state.visible && state.activeTab === 'mentions') refreshMentions(true)
   if (state.visible && state.activeTab === 'history') refreshApprovalHistory()
 }
@@ -381,6 +406,7 @@ export function startNotifications(id) {
   stopNotifications()
   userId = String(id || '')
   if (!userId) return
+  refreshScheduleNotifications()
   announcementSeen = new Set(localAnnouncementIds())
   refreshAnnouncementUnread()
   window.addEventListener('storage', onAnnouncementStorage)
@@ -466,6 +492,8 @@ export function stopNotifications(expectedUserId) {
     resultTotal: 0,
     unread: 0,
     announcementUnread: 0,
+    scheduleUnread: 0,
+    scheduleNotices: [],
     loading: false,
     error: '',
     connected: false,
