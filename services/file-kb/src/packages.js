@@ -23,6 +23,11 @@ function safePath(value) {
 async function archiveEntries(buffer, name) {
   if (buffer.length>LIMIT) throw httpError(413,'package_too_large','技能包最大 50 MB')
   const entries=[], seen=new Set(); let total=0, count=0
+  function addDirectory(name) {
+    const path=safePath(name)
+    if (++count>MAX_FILES || seen.has(path)) throw httpError(400,'invalid_archive','压缩包项目过多或存在重复路径')
+    seen.add(path); entries.push({path,data:Buffer.alloc(0),directory:true})
+  }
   async function add(name, stream, size) {
     const path=safePath(name)
     if (++count>MAX_FILES || seen.has(path)) throw httpError(400,'invalid_archive','压缩包文件过多或存在重复路径')
@@ -41,7 +46,7 @@ async function archiveEntries(buffer, name) {
     try { zip=await JSZip.loadAsync(buffer,{createFolders:false}) } catch (_) { throw httpError(400,'invalid_archive','无法读取 ZIP / skill 压缩包') }
     for(const e of Object.values(zip.files)) {
       safePath(e.unsafeOriginalName || e.name)
-      if(e.dir) continue
+      if(e.dir) {addDirectory(e.name);continue}
       if(((Number(e.unixPermissions)||0)&0xf000)===0xa000)throw httpError(400,'archive_link','不支持压缩包中的符号链接')
       await add(e.name,new Readable().wrap(e.nodeStream('nodebuffer')),e._data?.uncompressedSize||0)
     }
@@ -50,7 +55,7 @@ async function archiveEntries(buffer, name) {
     extract.on('entry',(header,stream,next)=>{
       try {
         safePath(header.name)
-        if(header.type==='directory') {stream.resume();stream.on('end',next);return}
+        if(header.type==='directory') {addDirectory(header.name);stream.resume();stream.on('end',next);return}
         if(header.type!=='file')throw httpError(400,'archive_link','仅支持普通文件和目录，不支持链接或设备')
         add(header.name,stream,header.size).then(()=>next(),err=>extract.destroy(err))
       } catch(err) { extract.destroy(err) }
@@ -59,10 +64,12 @@ async function archiveEntries(buffer, name) {
     catch(err) {throw err.status?err:httpError(400,'invalid_archive','无法读取 tar 压缩包')}
   }
   // A file cannot also be an ancestor directory.
-  for(const e of entries) {const parts=e.path.split('/');parts.pop();while(parts.length){if(seen.has(parts.join('/')))throw httpError(400,'invalid_archive','文件与目录路径冲突');parts.pop()}}
+  const filePaths=new Set(entries.filter(e=>!e.directory).map(e=>e.path))
+  for(const e of entries) {const parts=e.path.split('/');parts.pop();while(parts.length){if(filePaths.has(parts.join('/')))throw httpError(400,'invalid_archive','文件与目录路径冲突');parts.pop()}}
   return entries
 }
 function manifest(entries) {
+  entries=entries.filter(e=>!e.directory)
   const skills=entries.filter(e=>e.path.split('/').pop()==='SKILL.md')
   let skill=null, skillError=null
   if(skills.length===1) {
@@ -108,7 +115,7 @@ function createPackages(pool,storage,queue,config) {
     const entries=await load(user,kind,id), info=manifest(entries)
     if(!info.skill)throw httpError(400,'invalid_skill',info.skillError)
     const zip=new JSZip()
-    for(const e of entries.filter(e=>e.path.startsWith(info.skill.root)))zip.file(e.path.slice(info.skill.root.length),e.data)
+    for(const e of entries.filter(e=>e.path.startsWith(info.skill.root))) { const path=e.path.slice(info.skill.root.length);if(e.directory)zip.folder(path);else zip.file(path,e.data) }
     return {name:info.skill.name+'.zip',buffer:await zip.generateAsync({type:'nodebuffer',compression:'DEFLATE'})}
   }
   async function expand(user,id) {
@@ -121,12 +128,13 @@ function createPackages(pool,storage,queue,config) {
       const root=(await c.query("insert into kb.folders(owner_id,parent_id,name,path) values($1,$2,$3,rtrim(coalesce((select path from kb.folders where id=$2),''),'/')||'/'||$3) returning id",[user.id,archive.folder_id,archive.name.replace(/\.(zip|skill|tar\.gz|tgz|tar)$/i,'').slice(0,245)+'-展开'])).rows[0].id
       const dirs=new Map([['',root]])
       for(const entry of entries) {
-        const parts=entry.path.split('/'), name=parts.pop();let parent=root,path=''
+        const parts=entry.path.split('/'), name=entry.directory?null:parts.pop();let parent=root,path=''
         for(const part of parts) {
           path=path?path+'/'+part:part
           if(!dirs.has(path)){dirs.set(path,(await c.query("insert into kb.folders(owner_id,parent_id,name,path) values($1,$2,$3,rtrim((select path from kb.folders where id=$2),'/')||'/'||$3) returning id",[user.id,parent,part])).rows[0].id)}
           parent=dirs.get(path)
         }
+        if(entry.directory)continue
         const sha=crypto.createHash('sha256').update(entry.data).digest('hex'),temp=storage.tmpPath()
         await fs.writeFile(temp,entry.data)
         const key=await storage.commitTemp(temp,sha),type=classify(name,entry.data.subarray(0,8192)), processable=['text','document'].includes(type.kind)&&entry.data.length>0
@@ -135,7 +143,7 @@ function createPackages(pool,storage,queue,config) {
         if(processable)await c.query('insert into kb.parse_runs(file_id,options) values($1,$2)',[file.id,{source:'upload'}])
       }
       await c.query("insert into kb.audit(actor,action,target,meta) values($1,'archive.expand',$2,$3)",[user.id,id,{folderId:root,files:entries.length}])
-      return {folderId:root,count:entries.length}
+      return {folderId:root,count:entries.filter(e=>!e.directory).length}
     })
     await require('./admission').admitUploads(pool,queue,config).catch(()=>{})
     return result

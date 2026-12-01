@@ -86,7 +86,7 @@ function toolOk(data) {
 }
 
 function toolFail(err) {
-  const body = { error: err.message || 'tool failed', code: err.code || 'error' }
+  const body = { error: err.message || 'tool failed', code: err.code || 'error', ...(err.fileId ? { fileId: err.fileId, archiveStored: true } : {}) }
   return { isError: true, content: [{ type: 'text', text: JSON.stringify(body) }], structuredContent: body }
 }
 
