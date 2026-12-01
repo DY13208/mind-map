@@ -195,3 +195,9 @@ output/*.py
 
 # 概要相关回归测试（放在末尾，覆盖上面 /web/tests/ 的忽略）
 !/web/tests/generalization-*.test.cjs
+
+# 本地构建新产物和一次性排查文件。已入库的 dist、tmp 文件不受影响。
+/dist/js/
+/dist/css/
+/dist/wcpd-logo.png
+/tmp/*
