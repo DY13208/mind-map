@@ -511,6 +511,11 @@ services:
       PGPASSWORD: ${KB_PGPASSWORD:-}
     expose:
       - "18801"
+    # Desktop clients on the Docker host can use HTTP over loopback without
+    # presenting a production-domain TLS certificate to a private IP address.
+    # Bearer authentication still applies; this port is never bound to the LAN.
+    ports:
+      - "127.0.0.1:18801:18801"
     read_only: true
     tmpfs:
       - /tmp
