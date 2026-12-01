@@ -12,7 +12,8 @@ services:
       PORT: '3080'
       MONGO_URI: mongodb://librechat-mongodb:27017/LibreChat
       CONFIG_PATH: /app/librechat.yaml
-      NODE_OPTIONS: --require /app/mind-map-oidc-backchannel.cjs
+      NODE_OPTIONS: --require /app/mind-map-oidc-backchannel.cjs --require /app/schedule-zh.cjs
+      LIBRECHAT_SCHEDULE_ZH: 'true'
       LIBRECHAT_OIDC_INTERNAL_BASE: http://librechat-sso:3090
       SEARCH: 'false'
       USE_REDIS: 'true'
@@ -45,6 +46,8 @@ services:
     volumes:
       - ./integrations/librechat/librechat.yaml:/app/librechat.yaml:ro
       - ./integrations/librechat/oidc-backchannel.cjs:/app/mind-map-oidc-backchannel.cjs:ro
+      - ./integrations/librechat/schedule-zh.cjs:/app/schedule-zh.cjs:ro
+      - ./integrations/librechat/schedule-zh.json:/app/schedule-zh.json:ro
       - librechat-data:/app/data
       - librechat-uploads:/app/uploads
       - librechat-images:/app/client/public/images

@@ -86,7 +86,7 @@ function toolOk(data) {
 }
 
 function toolFail(err) {
-  const body = { error: err.message || 'tool failed', code: err.code || 'error', ...(err.fileId ? { fileId: err.fileId, archiveStored: true } : {}) }
+  const body = { error: err.message || 'tool failed', code: err.code || 'error', ...(err.fileId ? { fileId: err.fileId, archiveStored: true } : {}), ...(err.batchId ? { batchId: err.batchId } : {}) }
   return { isError: true, content: [{ type: 'text', text: JSON.stringify(body) }], structuredContent: body }
 }
 
@@ -106,7 +106,7 @@ export function createFileKbMcpServer({ writeEnabled = false, writeTool = callWr
     })
   }
   if (writeEnabled) for (const tool of WRITE_TOOLS) {
-    server.registerTool(tool.name, { description: tool.description, inputSchema: tool.fields, annotations: { readOnlyHint: false, destructiveHint: tool.destructive === true, idempotentHint: tool.name === 'create_knowledge_folder', openWorldHint: false } }, async args => {
+    server.registerTool(tool.name, { description: tool.description, inputSchema: tool.fields, annotations: { readOnlyHint: tool.readOnly === true, destructiveHint: tool.destructive === true, idempotentHint: tool.readOnly === true || tool.name === 'create_knowledge_folder', openWorldHint: false } }, async args => {
       try { return toolOk(await writeTool({ user: requestUser.getStore(), credentials: requestCredentials.getStore(), name: tool.name, args })) } catch (err) { return toolFail(err) }
     })
   }

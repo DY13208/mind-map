@@ -25,8 +25,11 @@ async function listBrowser(pool, user, { folderId = '', q = '', status = '', cur
     const table = kind === 0 ? 'folders' : 'files'
     const where = [`${alias}.deleted_at is null`, visibleSql(user, type, alias, params)]
     if (folderId) where.push(`${alias}.${kind === 0 ? 'parent_id' : 'folder_id'} = ${bind(folderId)}::uuid`)
-    else if (kind === 0 && !search) {
-      where.push(`(d.parent_id is null or not exists (select 1 from kb.folders p where p.id = d.parent_id and p.deleted_at is null and ${visibleSql(user, 'folder', 'p', params)}))`)
+    else if (!search && !global) {
+      // Root browsing must not flatten descendants. Keep individually shared
+      // resources reachable when their containing folder is not visible.
+      const parent = `${alias}.${kind === 0 ? 'parent_id' : 'folder_id'}`
+      where.push(`(${parent} is null or not exists (select 1 from kb.folders p where p.id = ${parent} and p.deleted_at is null and ${visibleSql(user, 'folder', 'p', params)}))`)
     }
     if (search) where.push(`${alias}.name ilike ${bind('%' + search.replace(/[%_\\]/g, value => '\\' + value) + '%')}`)
     if (status && kind === 1) where.push(`f.status = ${bind(status)}`)
