@@ -33,6 +33,13 @@ services:
       OPENID_USERNAME_CLAIM: preferred_username
       # Keep the user's provider tokens for authenticated MCP calls and renewal.
       OPENID_REUSE_TOKENS: 'true'
+      # Match the main session: 7 active days, 30 days for the refresh cookie.
+      # Defaults are 15 minutes and 7 days, which sent the iframe back through
+      # OpenID often enough to trip the login limiter.
+      SESSION_EXPIRY: '604800000'
+      REFRESH_TOKEN_EXPIRY: '2592000000'
+      LOGIN_WINDOW: '60'
+      LOGIN_MAX: '40'
       OPENID_ADMIN_ROLE: mind-map-admin
       OPENID_ADMIN_ROLE_PARAMETER_PATH: roles
       OPENID_ADMIN_ROLE_TOKEN_KIND: userinfo

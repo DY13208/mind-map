@@ -22,6 +22,7 @@
 
 <script>
 import { ensureBuiltinApprovalAgent } from './builtinApprovalAgent'
+import { installScheduleNodePicker } from './scheduleNodePicker'
 const CHROME_STYLE_ID = 'mind-map-ai-chrome'
 
 export default {
@@ -34,7 +35,8 @@ export default {
       frameUrl: '/ai-workspace/c/new',
       chromeObserver: null,
       builtinAgentId: '',
-      builtinAttempted: false
+      builtinAttempted: false,
+      openidRedirected: false
     }
   },
   mounted() { this.connect() },
@@ -76,14 +78,12 @@ export default {
           }
         }
         if (this.controller !== controller) return
-        // Skip the "使用当前账号" button. A missing LibreChat session starts
-        // OpenID directly; the bridge finishes it from the main-app cookie.
+        // The LibreChat token lives in the iframe, not in this page's request.
+        // Probing /api/user from here is always unauthenticated and used to start
+        // a fresh OpenID login on every visit. Load the workspace directly; a
+        // genuinely missing session is sent to OpenID once from the login page.
         const conversation = String(this.$route.query?.conversation || '')
-        let frameUrl = /^[A-Za-z0-9_-]{1,128}$/.test(conversation) ? '/ai-workspace/c/' + encodeURIComponent(conversation) : '/ai-workspace/c/new'
-        const userResponse = await fetch('/ai-workspace/api/user', {
-          credentials: 'same-origin', cache: 'no-store', signal: controller.signal
-        })
-        if (userResponse.status === 401) frameUrl = '/ai-workspace/oauth/openid'
+        const frameUrl = /^[A-Za-z0-9_-]{1,128}$/.test(conversation) ? '/ai-workspace/c/' + encodeURIComponent(conversation) : '/ai-workspace/c/new'
         if (this.controller === controller) {
           this.frameUrl = frameUrl
           this.status = 'ready'
@@ -100,6 +100,15 @@ export default {
       let doc
       try { doc = frame && frame.contentDocument } catch (_) { doc = null }
       if (!doc || !doc.head || !doc.body) return
+      const path = doc.location.pathname || ''
+      if (/\/login\/?$/.test(path)) {
+        const oauthError = new URL(doc.location.href).searchParams.get('error')
+        if (!oauthError && !this.openidRedirected) {
+          this.openidRedirected = true
+          frame.contentWindow.location.replace('/ai-workspace/oauth/openid')
+        }
+        return
+      }
       const conversation = String(this.$route.query?.conversation || '')
       if (/^[A-Za-z0-9_-]{1,128}$/.test(conversation) && doc.location.pathname.endsWith('/c/new')) {
         frame.contentWindow.location.replace('/ai-workspace/c/' + encodeURIComponent(conversation)); return
@@ -186,6 +195,7 @@ export default {
             el.style.setProperty('display', 'none', 'important')
           }
         }
+        installScheduleNodePicker(doc)
       }
       hideStockLines()
       this.stopChromeObserver()

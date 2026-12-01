@@ -42,7 +42,7 @@ async function main() {
     : { ok: true, text: async () => 'OK', json: async () => ({ serverDomain: 'https://app.test/ai-workspace' }) }
   await state.connect()
   assert.equal(state.status, 'ready')
-  assert.equal(state.frameUrl, '/ai-workspace/oauth/openid', 'a missing AI session must open OpenID without a login button')
+  assert.equal(state.frameUrl, '/ai-workspace/c/new', 'an existing iframe session must not be sent through OpenID again')
   fetchImpl = async () => ({ ok: true, text: async () => 'OK', json: async () => ({ serverDomain: 'https://canonical.test/ai-workspace' }) })
   await state.connect()
   assert.equal(redirects.length, 0, 'a different backend origin must never redirect the browser into another deployment')
@@ -71,6 +71,8 @@ async function main() {
   assert.equal(compose.services.librechat.environment.ALLOW_EMAIL_LOGIN, 'false')
   assert.equal(compose.services.librechat.environment.OPENID_AUTO_REDIRECT, 'true')
   assert.equal(compose.services.librechat.environment.OPENID_REUSE_TOKENS, 'true')
+  assert.equal(compose.services.librechat.environment.SESSION_EXPIRY, '604800000')
+  assert.equal(compose.services.librechat.environment.REFRESH_TOKEN_EXPIRY, '2592000000')
   assert.equal(compose.services.librechat.environment.CUSTOM_FOOTER, '')
   assert.equal(config.interface.landingFooter, false)
   assert.deepEqual(config.endpoints.custom[0].models.default, ['deepseek-v4-pro', 'deepseek-flash'])

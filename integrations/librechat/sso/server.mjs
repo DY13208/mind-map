@@ -38,19 +38,21 @@ const provider = new Provider(issuer, {
   pkce: { required: () => true },
   // Access tokens stay opaque. LibreChat forwards the signed-in user's token to
   // MCP; the internal resolver below turns it back into that same person.
-  // Refresh tokens let a workday session renew without another login prompt.
+  // The main app session is the account. These tokens follow it: a week of
+  // active use, and thirty days before the provider session must be renewed.
+  // Nginx still rejects AI calls when the main session is gone.
   issueRefreshToken(_ctx, client) {
     return client.grantTypeAllowed('refresh_token')
   },
   rotateRefreshToken: false,
   ttl: {
     AuthorizationCode: 60,
-    AccessToken: 8 * 60 * 60,
-    IdToken: 600,
+    AccessToken: 7 * 24 * 60 * 60,
+    IdToken: 7 * 24 * 60 * 60,
     Interaction: 300,
-    Session: 14 * 24 * 60 * 60,
-    Grant: 14 * 24 * 60 * 60,
-    RefreshToken: 14 * 24 * 60 * 60
+    Session: 30 * 24 * 60 * 60,
+    Grant: 30 * 24 * 60 * 60,
+    RefreshToken: 30 * 24 * 60 * 60
   },
   interactions: { policy, url: (_ctx, interaction) => prefix + '/interaction/' + interaction.uid },
   findAccount: async (_ctx, id) => {
