@@ -23,7 +23,9 @@ async function transactional(db, fn) {
 function visibleSql(user, kind, alias, params) {
   if (kind !== 'file' && kind !== 'folder') throw new Error('bad kind')
   params.push(user.id)
-  const parts = [`kb.effective_role('${kind}', ${alias}.id, $${params.length}) is not null`]
+  // effective_role returns owner immediately too; avoid its per-row SQL lookup
+  // for owned resources. Folder scope remains outside this OR for both paths.
+  const parts = [`(${alias}.owner_id = $${params.length} or kb.effective_role('${kind}', ${alias}.id, $${params.length}) is not null)`]
   if (Array.isArray(user.scopeFolderIds)) {
     params.push(user.scopeFolderIds)
     const folderExpr = kind === 'file' ? `${alias}.folder_id` : `${alias}.id`

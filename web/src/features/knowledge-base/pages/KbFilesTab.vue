@@ -20,7 +20,7 @@
           <el-button size="mini" icon="el-icon-lock" @click="openBatchAcl('file', checkedFiles)">批量设置权限</el-button>
           <el-button size="mini" icon="el-icon-refresh-right" @click="reparse(checkedFiles.slice())">批量重新解析</el-button>
         </div>
-        <KbStateBlock :loading="loading && !loaded" :error="error" :empty="false" @retry="load">
+        <KbStateBlock :error="error" :empty="false" @retry="load">
           <KbFinderBrowser
             ref="finder"
             :folders="globalSearch.trim() ? [] : childFolders"
@@ -168,6 +168,7 @@ export default {
   deactivated() { this.pasteActive = false; this.dragDepth = 0; this.poller.stop() },
   beforeDestroy() {
     this.reqSeq++
+    if (this.browserController) this.browserController.abort()
     this.pasteActive = false
     document.removeEventListener('paste', this.onBrowserPaste)
     this.poller.stop()
@@ -297,7 +298,7 @@ export default {
     },
     browserParams(cursor = '') {
       const globalQuery = this.globalSearch.trim()
-      return { folderId: globalQuery ? '' : this.folderId, q: globalQuery || this.q, status: this.status, limit: this.limit, cursor, global: !!globalQuery }
+      return { folderId: globalQuery ? '' : this.folderId, q: globalQuery || this.q, status: this.status, limit: this.limit, cursor, global: !!globalQuery, signal: this.browserController && this.browserController.signal }
     },
     mergeEntries(result, append) {
       const folders = result.items.filter(e => e.kind === 'folder').map(e => e.resource)
@@ -316,6 +317,8 @@ export default {
       this.prefetch = { cursor, promise }
     },
     async load() {
+      if (this.browserController) this.browserController.abort()
+      this.browserController = new AbortController()
       const seq = ++this.reqSeq
       this.loading = true; this.loadingMore = false; this.prefetch = null
       this.nextCursor = null; this.moreError = ''
