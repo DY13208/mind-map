@@ -240,6 +240,21 @@ test('视图恢复标记：只对目标脑图生效、只生效一次', () => {
   assert.equal(nav.consumeMapNavViewRestore('../bad', storage), false)
 })
 
+test('新标签页记录来源，刷新保留，返回时不退到空白页', () => {
+  const history = createFakeHistory(), storage = createFakeStorage()
+  nav.ensureEntryNav('room-main', history)
+  assert.equal(nav.seedChildTabNavigation({ sessionStorage: storage }, 'room-main', 'room-child', history), true)
+  const childHistory = createFakeHistory()
+  const seeded = nav.consumeChildTabNavigation('room-child', childHistory, storage)
+  assert.equal(seeded.detached, true)
+  assert.equal(nav.getMapNavContext(childHistory.state, 'room-child').parent.room, 'room-main')
+  assert.equal(nav.consumeChildTabNavigation('room-child', childHistory, storage), null)
+  const parent = nav.getMapNavContext(childHistory.state, 'room-child').parent
+  const restored = nav.buildParentEntryNav(seeded.trail, parent, true)
+  assert.equal(restored.room, 'room-main'); assert.equal(restored.detached, true)
+  assert.equal(restored.trail.length, 0)
+})
+
 // ---- 2. Toolbar.vue ----
 const DIR = path.join(__dirname, '..', 'src/pages/Edit/components')
 const toolbarSrc = fs.readFileSync(path.join(DIR, 'Toolbar.vue'), 'utf8')
@@ -251,16 +266,16 @@ test('Toolbar.vue 模板编译无错误', () => {
   assert.deepEqual(compiled.errors, [])
 })
 
-test('返回按钮复用 ToolbarFileBtnList，排在「更多」之后（文件工具栏最右侧），无上下文时不渲染', () => {
-  const tpl = toolbarSfc.template.content
-  const moreIndex = tpl.indexOf('class="toolbarBtn fileMoreBtn"')
-  const backIndex = tpl.indexOf('class="mapNavBackList"')
-  const fileTreeIndex = tpl.indexOf('class="fileTreeBox"')
-  assert.ok(moreIndex > 0 && backIndex > moreIndex && backIndex < fileTreeIndex)
-  const block = tpl.slice(tpl.lastIndexOf('<ToolbarFileBtnList', backIndex), backIndex + 200)
-  assert.match(block, /v-if="mapNavBackActions\.length"/)
-  assert.match(block, /:list="mapNavBackActions"/)
-  assert.match(block, /@select="onFileToolbarAction"/)
+test('左上角返回复用保存与权限校验，首页独立且隐藏检查运行按钮', () => {
+  assert.match(toolbarSfc.template.content, /data-testid="back-to-my-maps"/)
+  assert.doesNotMatch(toolbarSfc.template.content, /class="mapNavBackList"/)
+  const back = toolbarScript.slice(toolbarScript.indexOf('async goToMyMaps()'), toolbarScript.indexOf('async openMapFromTree'))
+  assert.match(back, /this\.mapNavContext\) return this\.returnToParentMap\(\)/)
+  assert.match(back, /this\.saveBeforeMapNavLeave\(\)/)
+  assert.match(back, /path: '\/files'/)
+  const actions = toolbarScript.slice(toolbarScript.indexOf('fileToolbarActions()'), toolbarScript.indexOf('fileTitle()'))
+  assert.match(actions, /key: 'home'/)
+  assert.doesNotMatch(actions, /key: '(check|run)'/)
 })
 
 test('按钮文案按场景切换，使用线条图标，不进入「更多」收纳列表', () => {
@@ -297,7 +312,7 @@ test('路由变化 / popstate / 进入子脑图事件都会刷新返回上下文
 })
 
 test('原有文件工具栏按钮仍在', () => {
-  ;['maps', 'refresh', 'check', 'run', 'copyInvite', 'share', 'import', 'export', 'history', 'new', 'saveAs'].forEach(key => {
+  ;['maps', 'refresh', 'home', 'copyInvite', 'share', 'import', 'export', 'history', 'new', 'saveAs'].forEach(key => {
     assert.match(toolbarScript, new RegExp(`key: '${key}'`), key)
   })
 })
@@ -313,14 +328,11 @@ test('双击同时触发 node_dblclick 与 map_ref_click：navigateToMapRef 并�
   assert.match(fn, /finally \{\s*this\._mapRefNavigating = false/)
 })
 
-test('进入子脑图：await 之前读上级条目状态，push 成功且房间对得上才写子脑图路径', () => {
+test('新标签页打开子脑图前记录来源，不拦截原生新标签页行为', () => {
   const body = coopSrc.slice(coopSrc.indexOf('async openMapRefTarget(ref) {'))
-  const fn = body.slice(0, body.indexOf('\n    tryAutoJoin()'))
-  assert.ok(fn.indexOf('ensureEntryNav(current)') < fn.indexOf('await inspectMapRef(ref)'))
-  assert.ok(fn.indexOf('roomFromLocation(this.$route) !== current) return') < fn.indexOf('await this.$router.push({ query })'))
-  assert.match(fn, /roomFromLocation\(this\.\$route\) !== normalized\.mapId\) return/)
-  assert.match(fn, /writeChildEntryNav\(normalized\.mapId, childTrail\)/)
-  assert.match(fn, /\$emit\('map_nav_context_change'\)/)
+  assert.match(body, /seedChildTabNavigation\(tab, currentQuery\.room, normalized\.mapId\)/)
+  assert.ok(body.indexOf('seedChildTabNavigation(') < body.indexOf('tab.location.replace('))
+  assert.match(body, /window\.open\('about:blank', '_blank'\)/)
 })
 
 test('返回上级后优先恢复离开时的画布位置（先于 shallowExpand / focus 判断）', () => {

@@ -330,7 +330,7 @@ import {
 } from '@/utils/mapRefNav'
 import { MapRefMirrorSync } from '@/utils/mapRefMirror'
 import { MapTitleSync, resolveInitialMapRefTitles } from '@/utils/mapTitleSync'
-import { consumeMapNavViewRestore } from '@/utils/mapNavTrail'
+import { consumeMapNavViewRestore, seedChildTabNavigation } from '@/utils/mapNavTrail'
 import {
   applyPersonalExpandState,
   applyTreeExpandState,
@@ -1666,6 +1666,7 @@ export default {
       }
       delete query.focus
 
+      saveMapView(this.roomName, captureMapView(this.mindMap))
       // 在点击事件内预先打开标签页，避免异步权限检查触发弹窗拦截。
       const tab = window.open('about:blank', '_blank')
       if (!tab) {
@@ -1681,6 +1682,7 @@ export default {
           query.focus = normalized.nodeId
         }
         const { href } = this.$router.resolve({ path, query })
+        seedChildTabNavigation(tab, currentQuery.room, normalized.mapId)
         tab.location.replace(new URL(href, window.location.href).href)
         opened = true
       } catch (err) {

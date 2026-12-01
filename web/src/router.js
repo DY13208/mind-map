@@ -9,6 +9,7 @@ import {
 } from './utils/roomLocation'
 import { resolveNavigationShell } from './utils/shellMode'
 import { normalizeReturnTo, readReturnContext } from './utils/fileNavigation'
+import { ensureEntryNav, buildChildTrail, writeChildEntryNav, consumeChildTabNavigation, isValidRoomKey } from './utils/mapNavTrail'
 
 Vue.use(VueRouter)
 
@@ -409,6 +410,7 @@ const router = new VueRouter({
 })
 
 let historyNavigationPending = false
+let pendingMapNavigation = null
 if (typeof window !== 'undefined') {
   // Capture phase runs before VueRouter's popstate listener, so a Back/Forward
   // target keeps the mode encoded in that history entry instead of inheriting
@@ -424,7 +426,12 @@ if (typeof window !== 'undefined') {
     true
   )
 }
-router.afterEach(() => {
+router.afterEach(to => {
+  const room = to.path === '/' && to.query && to.query.room
+  if (!historyNavigationPending && pendingMapNavigation && pendingMapNavigation.room === room) {
+    writeChildEntryNav(room, buildChildTrail(pendingMapNavigation.parent, room))
+  } else if (room) consumeChildTabNavigation(room)
+  pendingMapNavigation = null
   historyNavigationPending = false
 })
 
@@ -451,6 +458,13 @@ router.beforeEach((to, from, next) => {
     }
   }
 
+  pendingMapNavigation = null
+  const previousRoom = from.path === '/' && from.query && from.query.room
+  const nextRoom = to.path === '/' && to.query && to.query.room
+  if (!historyNavigationPending && previousRoom !== nextRoom && isValidRoomKey(previousRoom) && isValidRoomKey(nextRoom)) {
+    const parent = ensureEntryNav(previousRoom)
+    if (parent) pendingMapNavigation = { parent, room: nextRoom }
+  }
   if (!isMyMapsRootPath(to.path)) {
     next()
     return

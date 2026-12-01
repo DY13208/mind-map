@@ -1,7 +1,7 @@
 <template>
   <div class="toolbarContainer" :class="{ isDark: isDark }">
     <header v-if="isTouchEditor" class="touchEditorHeader" aria-label="脑图工具栏">
-      <button v-if="$route.query.room" type="button" class="touchHeaderBack" data-testid="back-to-my-maps" :aria-label="fileListReturnLabel" :disabled="returningToList" @click="onFileToolbarAction('maps')"><i class="el-icon-arrow-left" aria-hidden="true"></i></button>
+      <button v-if="$route.query.room" type="button" class="touchHeaderBack" data-testid="back-to-my-maps" :aria-label="fileListReturnLabel" :disabled="returningToList || mapNavReturning" @click="onFileToolbarAction('maps')"><i class="el-icon-arrow-left" aria-hidden="true"></i></button>
       <div class="touchFileIdentity">
         <strong :title="fileTitle">{{ fileTitle }}</strong>
         <button v-if="displayedSaveChip === 'failed'" type="button" class="saveChip failed" data-testid="collab-sync-failed" @click="openMobileFileMenu">{{ collabSaveLabel }}</button>
@@ -53,18 +53,11 @@
             data-testid="back-to-my-maps"
             :aria-label="fileListReturnLabel"
             :title="fileListReturnLabel"
-            :disabled="returningToList"
+            :disabled="returningToList || mapNavReturning"
             @click="onFileToolbarAction('maps')"
           >
             <span class="el-icon-back"></span>
           </button>
-          <ToolbarFileBtnList
-            v-if="mapNavBackActions.length"
-            class="mapNavBackList"
-            :list="mapNavBackActions"
-            :is-dark="isDark"
-            @select="onFileToolbarAction"
-          />
           <div class="fileIdentity">
           <span class="fileName" :title="fileTitle">{{ fileTitle }}</span>
           <el-popover
@@ -591,8 +584,6 @@ import MapFileTree from './MapFileTree.vue'
 import { throttle, isMobile } from 'simple-mind-map/src/utils/index'
 import editorViewport from '@/utils/editorViewport'
 import { stringifyJsonOffMainThread } from '@/utils/importTree'
-import { returnFromEditor } from '@/utils/editorFileReturn'
-import { getReturnLabel } from '@/utils/fileNavigation'
 import roomService from '@/services/roomService'
 import { inspectMapRef } from '@/utils/mapRefNav'
 import {
@@ -1037,9 +1028,7 @@ export default {
   },
   computed: {
     fileListReturnLabel() {
-      const file = this.listReturnFile
-      return getReturnLabel(this.$route,
-        file && String(file.roomKey || file.id || '') === String(this.$route.query.room || '') ? file : null)
+      return this.mapNavContext ? '返回上一个脑图' : '返回首页'
     },
     ...mapState({
       isDark: state => state.localConfig.isDark,
@@ -1206,26 +1195,7 @@ export default {
         icon: this.refreshing ? 'el-icon-loading' : 'el-icon-refresh',
         disabled: this.refreshing, testId: 'refresh'
       })
-      if (this.cpdRoomKey) {
-        actions.push({
-          key: 'check', label: '检查', icon: 'el-icon-circle-check',
-          title: this.activeJobNode
-            ? `检查「${this.nodePlainTitle(this.activeJobNode) || '当前节点'}」对应的整条 CPD 链路`
-            : '请先选中一个节点',
-          testId: 'cpd-check-button'
-        })
-      }
-      if (!this.isReadonly) {
-        // 转圈只转 .icon 里的 <i class="runIcon">（ToolbarFileBtnList 负责套这层），
-        // 外层方块不动；派发中挂 busy：图标方块高亮 + 文字色拉回，不是纯灰掉。
-        actions.push({
-          key: 'run', label: '运行',
-          iconClass: 'runIcon',
-          icon: this.jobDispatching ? 'el-icon-loading' : 'el-icon-video-play',
-          disabled: this.jobDispatching, busy: this.jobDispatching,
-          title: this.runButtonTitle, testId: 'run-workbuddy-job'
-        })
-      }
+      actions.push({ key: 'home', label: '首页', icon: 'el-icon-house', title: '返回首页', disabled: this.returningToList || this.mapNavReturning, testId: 'editor-home' })
       if (this.$route.query.room) {
         actions.push({ key: 'copyInvite', label: this.$t('acl.copyLink'), icon: 'iconfont iconfuzhi', title: this.$t('cooperate.copyInvite'), testId: 'copy-invite' })
       }
@@ -1257,11 +1227,11 @@ export default {
     },
 
     leftQuickActions() {
-      return this.fileActionsByKey(['refresh', 'check', 'run'])
+      return this.fileActionsByKey(['refresh', 'home'])
     },
 
     touchQuickActions() {
-      return this.fileActionsByKey(['refresh', 'check', 'run'])
+      return this.fileActionsByKey(['refresh', 'home'])
     },
 
     rightFileActions() {
@@ -1281,8 +1251,7 @@ export default {
     overflowFileActions() {
       const shown = new Set([
         'refresh',
-        'check',
-        'run',
+        'home',
         'copyInvite',
         'share',
         'import',
@@ -5048,6 +5017,7 @@ export default {
         case 'history': return this.$emit('open-history')
         case 'unsavedContent': return this.$bus.$emit('open_conflict_draft_inbox')
         case 'maps': return this.goToMyMaps()
+        case 'home': return this.goHome()
         case 'refresh': return this.refreshPage()
         case 'check': return this.openCpdCheck()
         case 'run': return this.runWorkbuddyJob()
@@ -5084,7 +5054,9 @@ export default {
         // 等待期间用户可能已经切走了
         if (this.currentRoomKey() !== currentRoom) return
         markMapNavViewRestore(context.parent.room)
-        await this.traverseBackToParentMap(context.parent, currentRoom)
+        const nav = readEntryNav(window.history.state, currentRoom)
+        if (nav && nav.detached) await this.replaceWithParentMap(context.parent, nav)
+        else await this.traverseBackToParentMap(context.parent, currentRoom)
       } catch (err) {
         console.error('[mapNav] return to parent failed', err)
         this.$message.warning(this.$t('mapRef.openFailed'))
@@ -5209,7 +5181,7 @@ export default {
         return
       }
       if (this.currentRoomKey() !== parent.room) return
-      replaceEntryNav(buildParentEntryNav(childNav && childNav.trail, parent))
+      replaceEntryNav(buildParentEntryNav(childNav && childNav.trail, parent, childNav && childNav.detached))
     },
 
     // 两侧面板等宽；首次溢出时同时出现“更多”，之后各自按半区宽度收纳。
@@ -5298,15 +5270,20 @@ export default {
     },
 
     async goToMyMaps() {
-      if (this.returningToList) return
+      this.refreshMapNavContext()
+      if (this.mapNavContext) return this.returnToParentMap()
+      return this.goHome()
+    },
+
+    async goHome() {
+      if (this.returningToList || this.mapNavReturning) return
       this.returningToList = true
       try {
-        await returnFromEditor(this.$router, this.$route, this.listReturnFile)
+        if (!(await this.saveBeforeMapNavLeave())) return
+        await this.$router.push({ path: '/files', query: { shell: 'full' } })
       } catch (error) {
-        this.$message.error('返回目录失败，请稍后重试')
-      } finally {
-        this.returningToList = false
-      }
+        if (!error || error.name !== 'NavigationDuplicated') this.$message.error('返回首页失败，请稍后重试')
+      } finally { this.returningToList = false }
     },
 
     async openMapFromTree(node) {

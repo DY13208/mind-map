@@ -1,6 +1,6 @@
 // 子脑图返回路径：只记录本标签页里用户真实走过的「上级 → 子脑图」路径，不是脑图数据里的父子关系。
 // 存在 history.state 里：每条历史记录各存一份，刷新、前进后退自动取回对应那份；
-// 新标签页 / 直接打开链接没有这份状态，所以不会出现返回按钮。
+// 子脑图在新标签页打开时，通过同源 sessionStorage 传入来源；直接打开链接不虚构来源。
 // vue-router 3 的 replace 会保留 history.state 里的自定义字段；它自带的 key 在刷新后会变，不能拿来认条目。
 
 export const MAP_NAV_STATE_FIELD = 'mindMapNav'
@@ -11,6 +11,7 @@ const ROOM_KEY_PATTERN = /^[a-zA-Z0-9._-]{1,80}$/
 const NAV_ID_PATTERN = /^[a-zA-Z0-9-]{8,64}$/
 const VIEW_RESTORE_KEY = 'mind-map-nav-view-restore'
 const VIEW_RESTORE_TTL_MS = 60 * 1000
+const PENDING_NAV_KEY = 'mind-map-nav-pending'
 
 function defaultHistory() {
   return typeof window !== 'undefined' ? window.history : null
@@ -67,7 +68,7 @@ export function readEntryNav(state, currentRoom) {
   if (!trail) return null
   // 路径里出现当前脑图 = 状态被篡改或已过期，返回它会形成循环
   if (trail.some(item => item.room === currentRoom)) return null
-  return { version: MAP_NAV_VERSION, navId: nav.navId, room: nav.room, trail }
+  return { version: MAP_NAV_VERSION, navId: nav.navId, room: nav.room, trail, ...(nav.detached === true ? { detached: true } : {}) }
 }
 
 /**
@@ -126,14 +127,15 @@ export function buildChildTrail(parentNav, childRoom) {
 }
 
 /** 进入子脑图后（新历史条目已生成）调用 */
-export function writeChildEntryNav(childRoom, trail, historyApi = defaultHistory()) {
+export function writeChildEntryNav(childRoom, trail, historyApi = defaultHistory(), detached = false) {
   const safeTrail = sanitizeTrail(trail)
   if (!isValidRoomKey(childRoom) || !safeTrail) return null
   const nav = {
     version: MAP_NAV_VERSION,
     navId: createNavId(),
     room: childRoom,
-    trail: safeTrail
+    trail: safeTrail,
+    ...(detached ? { detached: true } : {})
   }
   return writeEntryNav(historyApi, nav) ? nav : null
 }
@@ -146,7 +148,7 @@ export function isParentEntry(state, parent) {
 }
 
 /** 后退没落到上级条目时，用 replace 落到上级后补写的状态（沿用上级原来的路径） */
-export function buildParentEntryNav(childTrail, parent) {
+export function buildParentEntryNav(childTrail, parent, detached = false) {
   const trail = sanitizeTrail(childTrail)
   if (!trail || !parent) return null
   const index = trail.findIndex(
@@ -157,8 +159,31 @@ export function buildParentEntryNav(childTrail, parent) {
     version: MAP_NAV_VERSION,
     navId: parent.navId,
     room: parent.room,
-    trail: trail.slice(0, index)
+    trail: trail.slice(0, index),
+    ...(detached ? { detached: true } : {})
   }
+}
+
+/** Same-origin child tabs receive only a validated map trail, never an arbitrary return URL. */
+export function seedChildTabNavigation(tab, currentRoom, childRoom, historyApi = defaultHistory()) {
+  const parent = ensureEntryNav(currentRoom, historyApi)
+  if (!parent || !isValidRoomKey(childRoom)) return false
+  try {
+    tab.sessionStorage.setItem(PENDING_NAV_KEY, JSON.stringify({ room: childRoom, trail: buildChildTrail(parent, childRoom), at: Date.now() }))
+    return true
+  } catch (_) { return false }
+}
+
+export function consumeChildTabNavigation(room, historyApi = defaultHistory(), storage = defaultStorage()) {
+  if (!storage || !isValidRoomKey(room)) return null
+  try {
+    const pending = JSON.parse(storage.getItem(PENDING_NAV_KEY) || 'null')
+    if (!pending) return null
+    if (Date.now() - Number(pending.at || 0) > 5 * 60 * 1000) { storage.removeItem(PENDING_NAV_KEY); return null }
+    if (pending.room !== room) return null
+    storage.removeItem(PENDING_NAV_KEY)
+    return writeChildEntryNav(room, pending.trail, historyApi, true)
+  } catch (_) { return null }
 }
 
 export function replaceEntryNav(nav, historyApi = defaultHistory()) {
