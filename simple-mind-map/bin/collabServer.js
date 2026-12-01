@@ -112,7 +112,13 @@ const server = http.createServer(async (request, response) => {
     const pathname = new URL(request.url, 'http://127.0.0.1').pathname
     const tusRequest = isTusPath(pathname)
     if (await handleMcpDeviceConfig(request, response)) return
-    if (await handleMcpOAuth(request, response, { authenticateRequest })) return
+    if (await handleMcpOAuth(request, response, {
+      authenticateRequest,
+      issueFileKbAccess: async userId => {
+        const result = await require('./fileKbMcpConfig').config(getPool(), { authUser: { id: userId } }, { create: true })
+        return result.token
+      }
+    })) return
     if (request.method === 'OPTIONS' && pathname.startsWith('/api/') && !tusRequest) {
       applyCorsHeaders(request, response)
       response.writeHead(isAllowedOrigin(request) ? 204 : 403)

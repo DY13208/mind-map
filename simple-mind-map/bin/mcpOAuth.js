@@ -66,6 +66,28 @@ function redirect(res, location) {
   res.end()
 }
 
+function targetResource(value, origin) {
+  if (!value) return { resource: null, scope: 'mind-map-wiki' }
+  try {
+    const url = new URL(value)
+    if (url.origin !== origin || url.username || url.password || url.search || url.hash) return null
+    const scope = { '/file-kb-mcp/mcp': 'kb:read', '/knowledge-mcp/mcp': 'mind-map-wiki' }[url.pathname]
+    return scope ? { resource: url.href, scope } : null
+  } catch (_) { return null }
+}
+
+function callbackPage(res, location) {
+  const escape = value => String(value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+  const nonce = crypto.randomBytes(18).toString('base64')
+  const body = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>连接 WorkBuddy</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f5f8f6;color:#17352b;font:16px system-ui}main{max-width:420px;margin:24px;padding:36px;border-radius:20px;background:white;box-shadow:0 12px 48px #153b2410;text-align:center}h1{font-size:24px}p{color:#61736b;line-height:1.7}a{display:inline-block;margin:12px 0;padding:12px 24px;border-radius:10px;background:#087f5b;color:white;text-decoration:none}</style>
+<main><h1>认证已完成</h1><p>正在返回 WorkBuddy。若浏览器没有自动打开应用，请点击下方按钮，并允许打开 WorkBuddy。</p><a id="callback" href="${escape(location)}">返回 WorkBuddy</a><p>返回后即可关闭此页面。</p></main>
+<script nonce="${nonce}">window.location.replace(document.getElementById('callback').href)</script></html>`
+  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; base-uri 'none'; frame-ancestors 'none'` })
+  res.end(body)
+}
+
 function allowedRedirectUri(value) {
   try {
     const url = new URL(String(value || ''))
@@ -134,7 +156,7 @@ async function handleMcpOAuth(req, res, dependencies = {}) {
       grant_types_supported: ['authorization_code'],
       code_challenge_methods_supported: ['S256'],
       token_endpoint_auth_methods_supported: ['none'],
-      scopes_supported: ['mind-map-wiki']
+      scopes_supported: ['mind-map-wiki', 'kb:read']
     })
     return true
   }
@@ -171,6 +193,10 @@ async function handleMcpOAuth(req, res, dependencies = {}) {
       !client || !client.redirect_uris.includes(redirectUri)
     ) return oauthError(res, 400, 'invalid_request', 'Invalid OAuth authorization request')
 
+    const target = targetResource(url.searchParams.get('resource'), origin)
+    if (!target) return oauthError(res, 400, 'invalid_target', 'MCP resource must match this server origin. Use the HTTPS MCP URL directly, not an HTTP redirect.')
+    if (!/^[A-Za-z0-9_-]{43}$/.test(challenge || '')) return oauthError(res, 400, 'invalid_request', 'A valid S256 code challenge is required')
+
     const user = await dependencies.authenticateRequest(req)
     if (!user) {
       const returnTo = `${pathname}${url.search}`
@@ -180,13 +206,15 @@ async function handleMcpOAuth(req, res, dependencies = {}) {
     const now = Math.floor(Date.now() / 1000)
     const code = signed('mcpa_v1', {
       uid: String(user.id), client_id: clientId, redirect_uri: redirectUri,
+      resource: target.resource, scope: target.scope,
       code_challenge: challenge, iat: now, exp: now + CODE_TTL_SECONDS,
       jti: crypto.randomUUID()
     }, secret)
     const callback = new URL(redirectUri)
     callback.searchParams.set('code', code)
     if (state) callback.searchParams.set('state', state)
-    redirect(res, callback.toString())
+    if (callback.protocol === 'workbuddy:') callbackPage(res, callback.toString())
+    else redirect(res, callback.toString())
     return true
   }
 
@@ -206,14 +234,24 @@ async function handleMcpOAuth(req, res, dependencies = {}) {
       payload.client_id !== body.client_id || payload.redirect_uri !== body.redirect_uri ||
       !pkceMatches(body.code_verifier, payload.code_challenge)
     ) return oauthError(res, 400, 'invalid_grant', 'Authorization code is invalid or expired')
-    const accessToken = issueKnowledgeMcpToken(payload.uid)
+    if (body.resource && body.resource !== payload.resource) return oauthError(res, 400, 'invalid_target', 'Token resource differs from the authorized MCP resource')
+    let accessToken
+    const scope = payload.scope || 'mind-map-wiki'
+    if (scope === 'kb:read') {
+      if (!dependencies.issueFileKbAccess) return oauthError(res, 503, 'server_error', 'File KB OAuth is not configured')
+      usedCodes.set(payload.jti, Number(payload.exp))
+      try { accessToken = await dependencies.issueFileKbAccess(payload.uid) } catch (_) {
+        usedCodes.delete(payload.jti)
+        return oauthError(res, 503, 'server_error', 'File KB credentials could not be issued; check the File KB service configuration')
+      }
+    } else accessToken = issueKnowledgeMcpToken(payload.uid)
     if (!accessToken) return oauthError(res, 503, 'server_error', 'Knowledge MCP is not configured')
     usedCodes.set(payload.jti, Number(payload.exp))
     for (const [id, exp] of usedCodes) if (exp < now) usedCodes.delete(id)
     sendJson(res, 200, {
       access_token: accessToken,
       token_type: 'Bearer',
-      scope: 'mind-map-wiki'
+      scope
     })
     return true
   }
