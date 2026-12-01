@@ -61,9 +61,9 @@
           <el-option v-for="f in folders" :key="f.id" :label="f.name" :value="f.id" />
         </el-select>
         <el-checkbox v-model="allowGeekcloud" :disabled="scopeFolderIds.length > 0" size="small">允许吉客云只读查询</el-checkbox>
-        <el-button size="small" type="primary" :loading="creating" @click="createToken">创建只读令牌</el-button>
+        <el-button size="small" type="primary" :loading="creating" @click="createToken">创建令牌</el-button>
       </div>
-      <p class="kb-hint">默认永久有效，可随时撤销。默认只有 kb:read。不选文件夹时，范围是这个账号当前能看的文件。勾选「允许吉客云只读查询」会加上 geekcloud:read，仍需管理员为你配置吉客云货主和仓库范围；限定文件夹的令牌不能勾选。明文只在创建后出现一次，不写入浏览器存储。</p>
+      <p class="kb-hint">默认永久有效，可随时撤销。默认包含 kb:read 和 kb:write，可以读写这个账号有权限的文件夹。不选文件夹时，范围是这个账号当前能看的文件。勾选「允许吉客云只读查询」会加上 geekcloud:read，仍需管理员为你配置吉客云货主和仓库范围；限定文件夹的令牌不能勾选。明文只在创建后出现一次，不写入浏览器存储。</p>
       <KbStateBlock :loading="tokensLoading" :error="tokensError" :empty="!tokensLoading && !tokens.length" empty-title="还没有令牌" @retry="loadTokens">
         <div v-for="item in tokens" :key="item.id" class="kb-token-row">
           <div>
@@ -196,7 +196,7 @@ export default {
         '请在当前这台电脑的 WorkBuddy 中新增名为 file-kb 的 MCP，直接完成配置。',
         '先确认 WorkBuddy 实际使用的 MCP 配置文件和格式，不要猜测路径，也不要修改其他客户端或其他 MCP。',
         'File KB 与脑图 MCP 使用同一种 Streamable HTTP。服务器条目是 type=http，url=' + this.endpoint + '，headers.Authorization 为 Bearer 令牌。',
-        '令牌只从我单独提供的配置或环境变量 FILE_KB_MCP_TOKEN 读取，默认权限是 kb:read。不要把令牌写进回复、日志、命令行参数或 Git。',
+        '令牌只从我单独提供的配置或环境变量 FILE_KB_MCP_TOKEN 读取，默认权限是 kb:read 和 kb:write。不要把令牌写进回复、日志、命令行参数或 Git。',
         '读取并备份现有文件，按它实际的格式合并 file-kb。若文件使用 mcpServers，就把条目放进该字段。已有 file-kb 时只更新这一项。',
         '写入后检查配置格式，并用 list_knowledge_files 做只读查询。七个工具都能被发现、而且返回了真实文件数据之后，才算接入成功。',
         '如果这个 WorkBuddy 版本只有本地 stdio、没有远程 HTTP 或请求头，请直接说明，不要改成别的协议。'
@@ -263,7 +263,7 @@ export default {
     },
     scopeLabel(item) {
       const scopes = Array.isArray(item.scopes) ? item.scopes : []
-      return scopes.includes('geekcloud:read') ? '文件只读 + 吉客云只读' : '文件只读'
+      return scopes.includes('geekcloud:read') ? '可读写 + 吉客云只读' : '可读写'
     },
     scopeText(item) {
       const ids = item.scopeFolderIds || []
@@ -283,7 +283,7 @@ export default {
           // 0 = 永久：不传 ttlDays，后端不设到期
           ttlDays: this.ttlDays || undefined,
           // 后端规定：限定文件夹的令牌不能带 geekcloud:read
-          scopes: this.allowGeekcloud && !this.scopeFolderIds.length ? ['kb:read', 'geekcloud:read'] : ['kb:read'],
+          scopes: this.allowGeekcloud && !this.scopeFolderIds.length ? ['kb:read', 'kb:write', 'geekcloud:read'] : ['kb:read', 'kb:write'],
           scopeFolderIds: this.scopeFolderIds
         })
         this.plainToken = String(created.token || '')

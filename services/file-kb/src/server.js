@@ -136,8 +136,10 @@ function createHandler(deps) {
       const scopes = req.kbUser.scopes || []
       const mutating = !['GET', 'HEAD', 'OPTIONS'].includes(method)
       const admin = mutating && (pathname.startsWith('/api/kb/acl/') || pathname.startsWith('/api/kb/mcp/tokens'))
-      const need = admin ? 'kb:admin' : mutating ? 'kb:write' : 'kb:read'
-      if (!scopes.includes(need)) return send(res, 403, { error: 'forbidden', code: 'forbidden' })
+      // kb:read is the default knowledge token and can read and write.
+      // Folder ACL still decides which folders. Admin routes stay on kb:admin.
+      const allowed = admin ? scopes.includes('kb:admin') : scopes.includes('kb:read') || scopes.includes('kb:write')
+      if (!allowed) return send(res, 403, { error: 'forbidden', code: 'forbidden' })
     }
     try {
       if (pathname === '/api/kb/health' && method === 'GET') {

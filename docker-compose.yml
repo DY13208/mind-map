@@ -12,6 +12,9 @@ x-file-kb-env: &file-kb-env
   PGPASSWORD: ${KB_PGPASSWORD:-}
   FILE_KB_PG_POOL_MAX: "10"
   FILE_KB_AUTH_CACHE_TTL_MS: ${FILE_KB_AUTH_CACHE_TTL_MS:-0}
+  # Same internal check file-kb-mcp uses, so a LibreChat OpenID access token
+  # forwarded on a write is the signed-in user. Folder ACL still applies.
+  OIDC_MCP_RESOLVE_URL: http://librechat-sso:3090/internal/access-token
   MIND_MAP_SUPER_ADMIN_IDS: ${MIND_MAP_SUPER_ADMIN_IDS:-}
   # Verified 2026-10-16 against GHCR manifest digest
   # sha256:6eda9c524992147c1b0b06a1a9be4894bd68b1f43c86d92c32f996c4c60d18a3
@@ -502,7 +505,7 @@ services:
       <<: *file-kb-geekcloud-env
       FILE_KB_ENABLED: ${FILE_KB_ENABLED:-false}
       FILE_KB_MCP_PORT: "18801"
-      FILE_KB_MCP_WRITE_ENABLED: ${FILE_KB_MCP_WRITE_ENABLED:-false}
+      FILE_KB_MCP_WRITE_ENABLED: ${FILE_KB_MCP_WRITE_ENABLED:-true}
       FILE_KB_PUBLIC_BASE_URL: ${FILE_KB_PUBLIC_BASE_URL:-}
       OIDC_MCP_RESOLVE_URL: http://librechat-sso:3090/internal/access-token
       PGHOST: postgres

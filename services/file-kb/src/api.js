@@ -749,11 +749,11 @@ function createApi({ pool, storage, queue, config, limiter, geekcloud = null }) 
     const body = await readJson(req)
     if (body.userId && body.userId !== user.id) throw new HttpError(403, 'forbidden')
     const allowed = ['kb:read', 'kb:write', 'kb:admin', 'geekcloud:read']
-    const asked = Array.isArray(body.scopes) && body.scopes.length ? [...new Set(body.scopes.map(String))] : ['kb:read']
+    const asked = Array.isArray(body.scopes) && body.scopes.length ? [...new Set(body.scopes.map(String))] : ['kb:read', 'kb:write']
     if (asked.some(s => !allowed.includes(s))) throw new HttpError(400, 'bad_scope')
     const callerScopes = user.via === 'token' ? (user.scopes || []) : allowed
     if (asked.some(s => !callerScopes.includes(s))) throw new HttpError(403, 'forbidden')
-    // Read stays the default; write requires an explicit requested scope. Admin tokens remain unavailable.
+    // Default tokens can read and write. Admin tokens remain unavailable. Folder ACL still applies.
     if (!asked.includes('kb:read') || asked.some(s => s !== 'kb:read' && s !== 'kb:write' && s !== 'geekcloud:read')) throw new HttpError(400, 'bad_scope')
     const scope = Array.isArray(body.scopeFolderIds) && body.scopeFolderIds.length ? body.scopeFolderIds : null
     if (scope && scope.some(id => !UUID.test(id))) throw new HttpError(400, 'bad_folder_id')

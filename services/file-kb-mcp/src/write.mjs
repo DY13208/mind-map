@@ -94,9 +94,20 @@ async function importBatch(options) {
   } catch (error) { error.batchId = batchId; throw error }
 }
 
+function connectionCanUseKnowledge(user) {
+  if (!user?.id) return false
+  // The signed-in person (website session or LibreChat OpenID) writes as themselves.
+  // A knowledge token is the same account: kb:read is the default and includes write.
+  // The file-kb API still applies the live folder ACL after this gate.
+  if (user.via === 'openid' || user.via === 'session') return true
+  if (user.via !== 'token') return false
+  const scopes = user.scopes || []
+  return scopes.includes('kb:read') || scopes.includes('kb:write')
+}
+
 export async function callWriteTool({ user, credentials, name: toolName, args, fetcher = fetch, baseUrl = 'http://file-kb:18800' }) {
   const readOnly = toolName === 'get_knowledge_import_batch'
-  if (user?.via !== 'token' || !user.scopes?.includes(readOnly ? 'kb:read' : 'kb:write')) throw Object.assign(new Error(readOnly ? '此连接没有知识库读取权限' : '此连接没有写入权限，请使用包含 kb:write 的知识库令牌'), { code: readOnly ? 'forbidden' : 'write_forbidden' })
+  if (!connectionCanUseKnowledge(user)) throw Object.assign(new Error(readOnly ? '此连接没有知识库读取权限' : '此连接没有写入权限，请使用包含 kb:write 的知识库令牌'), { code: readOnly ? 'forbidden' : 'write_forbidden' })
   if (!credentials?.authorization) throw Object.assign(new Error('缺少知识库写入令牌'), { code: 'unauthorized' })
   if (toolName === 'upload_knowledge_folder') return uploadFolder({ user, credentials, args, fetcher, baseUrl })
   if (toolName === 'batch_import_knowledge_files') return importBatch({ user, credentials, args, fetcher, baseUrl })

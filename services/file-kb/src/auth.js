@@ -28,6 +28,36 @@ const TOKEN_SQL = `select t.user_id, t.scopes, t.scope_folder_ids, t.expires_at,
 
 const TOKEN_SCOPES = ['kb:read', 'kb:write', 'kb:admin', 'geekcloud:read']
 
+const USER_BY_ID_SQL = `select user_id, corp_id, name
+  from public.wecom_users
+  where user_id = $1`
+
+async function defaultResolveOidc(token) {
+  const url = String(process.env.OIDC_MCP_RESOLVE_URL || '').trim()
+  const raw = String(token || '').trim()
+  if (!url || !raw || raw.length > 8192) return null
+  let response
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: raw }),
+      signal: AbortSignal.timeout(4000),
+      redirect: 'error'
+    })
+  } catch (err) {
+    const wrapped = new AuthError(503, 'auth_unavailable', 'auth backend unavailable')
+    wrapped.cause = err
+    throw wrapped
+  }
+  if (response.status === 401) return null
+  if (!response.ok) throw new AuthError(503, 'auth_unavailable', 'auth backend unavailable')
+  const data = await response.json().catch(() => null)
+  const userId = data && typeof data.userId === 'string' ? data.userId.trim() : ''
+  if (!userId || userId.length > 160) return null
+  return userId
+}
+
 function sha256(value) {
   return crypto.createHash('sha256').update(String(value)).digest('hex')
 }
@@ -53,7 +83,7 @@ class AuthError extends Error {
   }
 }
 
-function createAuthenticator({ query, ttlMs = 0, maxEntries = 5000, superAdminIds = [], now = () => Date.now() }) {
+function createAuthenticator({ query, ttlMs = 0, maxEntries = 5000, superAdminIds = [], now = () => Date.now(), resolveOidc = defaultResolveOidc }) {
   if (typeof query !== 'function') throw new Error('query function required')
   const ttl = Math.max(0, Math.min(Number(ttlMs) || 0, 30000)) // hard cap 30s
   const cache = new Map() // tokenHash -> { user, until }
@@ -65,8 +95,9 @@ function createAuthenticator({ query, ttlMs = 0, maxEntries = 5000, superAdminId
   }
 
   async function authenticate(req, options = {}) {
-    const bearer = /^Bearer\s+([A-Fa-f0-9]{32,128})$/.exec(String(req && req.headers && req.headers.authorization || ''))
-    if (bearer) return authenticateToken(bearer[1])
+    const presented = /^Bearer\s+(\S+)$/.exec(String(req && req.headers && req.headers.authorization || ''))
+    if (presented && /^[A-Fa-f0-9]{32,128}$/.test(presented[1])) return authenticateToken(presented[1])
+    if (presented) return authenticateOpenId(presented[1])
     const token = parseCookies(req && req.headers && req.headers.cookie)[SESSION_COOKIE]
     if (!token) throw new AuthError(401, 'unauthorized', 'login required')
     if (token.length > MAX_TOKEN_LENGTH) throw new AuthError(401, 'unauthorized', 'login required')
@@ -108,6 +139,37 @@ function createAuthenticator({ query, ttlMs = 0, maxEntries = 5000, superAdminId
     return user
   }
 
+  async function authenticateOpenId(raw) {
+    let userId
+    try {
+      userId = await resolveOidc(raw)
+    } catch (err) {
+      if (err instanceof AuthError) throw err
+      const wrapped = new AuthError(503, 'auth_unavailable', 'auth backend unavailable')
+      wrapped.cause = err
+      throw wrapped
+    }
+    if (!userId) throw new AuthError(401, 'unauthorized', 'login required')
+    let rows
+    try {
+      const result = await query(USER_BY_ID_SQL, [userId])
+      rows = result && result.rows ? result.rows : []
+    } catch (err) {
+      const e = new AuthError(503, 'auth_unavailable', 'auth backend unavailable')
+      e.cause = err
+      throw e
+    }
+    const row = rows[0]
+    if (!row) throw new AuthError(401, 'unauthorized', 'login required')
+    return {
+      id: String(row.user_id),
+      corpId: row.corp_id || '',
+      name: row.name || String(row.user_id),
+      superAdmin: admins.has(String(row.user_id)),
+      via: 'openid'
+    }
+  }
+
   async function authenticateToken(raw) {
     let rows
     try {
@@ -139,4 +201,4 @@ function createAuthenticator({ query, ttlMs = 0, maxEntries = 5000, superAdminId
   return { authenticate, invalidate, cacheSize: () => cache.size }
 }
 
-module.exports = { createAuthenticator, AuthError, parseCookies, sha256, SESSION_COOKIE, SESSION_SQL, TOKEN_SQL, TOKEN_SCOPES }
+module.exports = { createAuthenticator, AuthError, parseCookies, sha256, SESSION_COOKIE, SESSION_SQL, TOKEN_SQL, TOKEN_SCOPES, USER_BY_ID_SQL }
