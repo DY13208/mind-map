@@ -9,7 +9,7 @@
       @keydown.enter="pick"
       @dragover.prevent="dragging = true"
       @dragleave.prevent="dragging = false"
-      @drop.prevent="onDrop"
+      @drop.prevent.stop="onDrop"
     >
       <i class="el-icon-upload2 kb-drop-icon" aria-hidden="true" />
       <div class="kb-drop-title"><strong>拖拽文件或文件夹到这里</strong></div>

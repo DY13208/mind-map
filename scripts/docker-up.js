@@ -725,6 +725,19 @@ async function up() {
   )
   child.on('exit', async code => {
     if (code) process.exit(code)
+    // The AI workspace is a separate Compose project and must start after the
+    // main application has created its shared network and become healthy.
+    console.log('  正在创建并启动 AI 工作台（LibreChat、单点登录、MongoDB）...')
+    try {
+      execFileSync(process.execPath, [path.join(ROOT, 'integrations/librechat/manage.cjs'), 'up'], {
+        cwd: ROOT, env: process.env, stdio: 'inherit', windowsHide: true
+      })
+    } catch (_) {
+      console.error('  AI 工作台启动失败，请检查上方错误。主站已启动，但 AI 工具尚未就绪。')
+      console.error('  修复后重试：node integrations/librechat/manage.cjs up')
+      process.exitCode = 1
+      return
+    }
     const runtimeBuild = compose(['build', 'openwiki-runtime'])
     runtimeBuild.on('exit', runtimeCode => {
       if (runtimeCode) console.error('[Wiki] OpenWiki build failed; retry docker compose -f docker-compose.yml -f docker-compose.wiki.yml build openwiki-runtime')

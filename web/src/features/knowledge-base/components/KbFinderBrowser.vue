@@ -4,6 +4,7 @@
     tabindex="-1"
     data-slot="file-system"
     @keydown="onKeydown"
+    @scroll.capture="onBrowserScroll"
   >
     <div class="finderBar">
       <div class="finderNav">
@@ -83,7 +84,7 @@
       <button type="button" class="finderClear" @click="typeFilters = []">清除</button>
     </div>
 
-    <div v-loading="loading" class="finderBody" element-loading-background="transparent">
+    <div class="finderBody" :aria-busy="loading ? 'true' : 'false'">
       <div v-if="!shown.length" class="finderEmpty">{{ emptyLabel }}</div>
 
       <div v-else-if="view === 'icons'" class="finderIcons" role="listbox" aria-label="文件" @click.self="select(null)">
@@ -224,7 +225,10 @@
     </div>
 
     <div class="finderFoot" aria-live="polite">
-      <span>{{ shown.length }} {{ query ? '个结果' : '项' }}</span>
+      <span>已加载 {{ shown.length }} {{ query ? '个结果' : '项' }}</span>
+      <span v-if="loading"><i class="el-icon-loading" /> 正在加载…</span>
+      <button v-else-if="hasMore" class="finderLoadMore" type="button" @click="$emit('load-more')">{{ loadError || '向下滚动加载更多' }}</button>
+      <span v-else> · 已全部加载</span>
       <span v-if="selected"> · 已选「{{ selected.name }}」</span>
       <span v-if="checked.length"> · 已勾选 {{ checked.length }} 个文件</span>
       <el-button v-if="selected" type="text" size="mini" aria-label="更多文件操作" @click="showContext($event, selected)">更多操作</el-button>
@@ -344,6 +348,8 @@ export default {
     status: { type: String, default: '' },
     searchLocked: { type: Boolean, default: false },
     loading: { type: Boolean, default: false },
+    hasMore: { type: Boolean, default: false },
+    loadError: { type: String, default: '' },
     canBack: { type: Boolean, default: false },
     canForward: { type: Boolean, default: false },
     fetchColumn: { type: Function, default: null }
@@ -430,6 +436,7 @@ export default {
     }
   },
   watch: {
+    loading(value) { if (!value) this.$nextTick(this.fillViewport) },
     files() { this.pruneChecks() },
     selectedKey(key) {
       const entry = this.entries.find(item => item.key === key)
@@ -443,6 +450,7 @@ export default {
   },
   mounted() {
     this.measure()
+    this.$nextTick(this.fillViewport)
     if (typeof ResizeObserver !== 'undefined') {
       this.observer = new ResizeObserver(() => this.measure())
       this.observer.observe(this.$el)
@@ -452,6 +460,26 @@ export default {
     if (this.observer) this.observer.disconnect()
   },
   methods: {
+    scrollToStart() {
+      this.$el.querySelectorAll('.finderIcons, .finderList, .finderColumn, .finderStrip').forEach(el => { el.scrollTop = 0; el.scrollLeft = 0 })
+    },
+    primaryScroller() {
+      return this.$el.querySelector('.finderIcons, .finderList, .finderColumn, .finderStrip')
+    },
+    fillViewport() {
+      if (this.loading || !this.hasMore || this.loadError) return
+      const el = this.primaryScroller()
+      if (!el || !el.clientHeight) return
+      const short = el.classList.contains('finderStrip') ? el.scrollWidth <= el.clientWidth + 1 : el.scrollHeight <= el.clientHeight + 1
+      if (short) this.$emit('load-more')
+    },
+    onBrowserScroll(event) {
+      if (this.loading || !this.hasMore || this.loadError) return
+      const el = event.target
+      if (el !== this.primaryScroller()) return
+      const remaining = el.classList.contains('finderStrip') ? el.scrollWidth - el.scrollLeft - el.clientWidth : el.scrollHeight - el.scrollTop - el.clientHeight
+      if (remaining < 320) this.$emit('load-more')
+    },
     showContext(event, entry) {
       this.select(entry)
       const rect = event.currentTarget.getBoundingClientRect()
@@ -579,8 +607,10 @@ export default {
 .finder {
   display: flex;
   flex-direction: column;
-  min-height: 560px;
-  height: calc(100vh - 196px);
+  min-height: 0;
+  flex: 1;
+  height: 100%;
+  box-sizing: border-box;
   border: 1px solid var(--ui-border);
   border-radius: 16px;
   background: var(--ui-surface);
@@ -640,6 +670,7 @@ export default {
 }
 .finderClear { border: 0; background: transparent; color: var(--ui-text-secondary); cursor: pointer; }
 .finderBody { position: relative; flex: 1; min-height: 0; }
+.finderLoadMore { border: 0; background: transparent; color: var(--ui-primary); cursor: pointer; font: inherit; }
 .finderEmpty {
   height: 100%; display: flex; align-items: center; justify-content: center;
   color: var(--ui-text-secondary); font-size: 13px;
@@ -743,7 +774,7 @@ export default {
 }
 @media (max-width: 860px) {
   .finderBar { grid-template-columns: 1fr; height: auto; padding: 8px; }
-  .finder { height: auto; min-height: 480px; }
+  .finder { height: 100%; min-height: 0; }
   .finderCols, .finderRow { grid-template-columns: minmax(0, 1fr) 72px; }
   .finderCols button:nth-child(2), .finderCols span, .finderRow > span:nth-child(2), .finderRow > span:nth-child(4) { display: none; }
   .finderGallery { grid-template-columns: 1fr; }

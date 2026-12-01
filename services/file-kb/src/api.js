@@ -620,6 +620,15 @@ function createApi({ pool, storage, queue, config, limiter, geekcloud = null }) 
     }
     if (pathname === '/api/kb/files' && method === 'POST') return measureUpload(()=>upload(req, res, user, url))
     if (pathname === '/api/kb/files' && method === 'GET') return listFiles(res, user, url)
+    if (pathname === '/api/kb/browser' && method === 'GET') {
+      return require('./browser').listBrowser(pool, user, {
+        folderId: url.searchParams.get('folder_id') || '', q: url.searchParams.get('q') || '',
+        status: url.searchParams.get('status') || '', cursor: url.searchParams.get('cursor') || '',
+        limit: url.searchParams.get('limit'), global: url.searchParams.get('global') === '1'
+      }).then(result => send(res, 200, { items: result.rows.map(row => ({ kind: row.kind === 0 ? 'folder' : 'file', resource: row.kind === 0
+        ? { id: row.resource.id, name: row.resource.name, parentId: row.resource.parent_id, createdAt: row.resource.created_at, updatedAt: row.resource.updated_at }
+        : fileView(row.resource) })), nextCursor: result.nextCursor }))
+    }
     if ((m = /^\/api\/kb\/files\/([^/]+)$/.exec(pathname))) {
       if (method === 'GET') return fileDetail(res, user, m[1])
       if (method === 'PATCH') return updateFile(req, res, user, m[1])

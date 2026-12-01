@@ -147,8 +147,12 @@ export default {
 </script>
 <style scoped lang="less">
 .kb-page {
-  padding: 24px 28px 40px;
-  min-height: 100%;
+  padding: 10px;
+  height: 100dvh;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   color: var(--ui-text);
   background: var(--ui-bg);
   box-sizing: border-box;

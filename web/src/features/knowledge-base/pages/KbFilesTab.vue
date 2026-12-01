@@ -1,8 +1,8 @@
 <template>
-  <div class="kb-files">
+  <div class="kb-files" :class="{ 'is-dragging': dragDepth > 0 }" @dragenter="onDragEnter" @dragover="onDragOver" @dragleave="onDragLeave" @drop="onBrowserDrop">
+    <div v-if="dragDepth > 0" class="kb-browser-drop"><i class="el-icon-upload2" /><strong>松开以上传到{{ finderTitle }}</strong><span>支持文件和文件夹</span></div>
     <section class="kb-files-main">
       <div class="kb-files-surface">
-        <div v-if="isMobileViewport" class="kb-section-heading"><h2>{{ folderId ? '分类文档' : '文档动态' }}</h2><button @click="mobileShowAll = !mobileShowAll">{{ mobileShowAll ? '收起列表' : '查看全部' }}<i class="el-icon-arrow-right" /></button></div>
         <BatchActionBar
           v-if="checkedFiles.length"
           :count="checkedFiles.length"
@@ -16,7 +16,7 @@
           @delete="remove(checkedFiles.slice())"
         />
         <div v-if="checkedFiles.length" class="kb-finder-batch">
-          <span>仅限当前页</span>
+          <span>已加载的文件</span>
           <el-button size="mini" icon="el-icon-lock" @click="openBatchAcl('file', checkedFiles)">批量设置权限</el-button>
           <el-button size="mini" icon="el-icon-refresh-right" @click="reparse(checkedFiles.slice())">批量重新解析</el-button>
         </div>
@@ -24,12 +24,15 @@
           <KbFinderBrowser
             ref="finder"
             :folders="globalSearch.trim() ? [] : childFolders"
-            :files="isMobileViewport && !mobileShowAll ? files.slice(0, 5) : files"
+            :files="files"
             :title="finderTitle"
             :query="globalSearch.trim() || q"
             :status="status"
             :search-locked="!!globalSearch.trim()"
-            :loading="loading && loaded"
+            :loading="loading || loadingMore"
+            :has-more="!!nextCursor"
+            :load-error="moreError"
+            @load-more="loadMore"
             :can-back="navIndex > 0"
             :can-forward="navIndex < navStack.length - 1"
             :fetch-column="fetchColumn"
@@ -58,21 +61,6 @@
               <button type="button" class="kb-finder-tool kb-finder-tool--primary" @click="showUpload = true"><span>上传</span></button>
             </template>
           </KbFinderBrowser>
-          <div v-if="folderNextCursor && !globalSearch.trim()" class="kb-folder-pages">
-            <span>已加载 {{ childFolders.length }} 个文件夹</span>
-            <el-button size="mini" :loading="foldersLoading" @click="loadMoreFolders">加载更多文件夹</el-button>
-          </div>
-          <KbCursorPager
-            v-if="loaded && (!isMobileViewport || mobileShowAll)"
-            :page="cursor.index + 1"
-            :count="files.length"
-            :total="total"
-            :has-prev="cursor.index > 0"
-            :has-next="!!cursor.nextCursor"
-            :loading="loading"
-            @prev="prev"
-            @next="next"
-          />
         </KbStateBlock>
       </div>
     </section>
@@ -114,12 +102,11 @@
 <script>
 import kbApi, { DEFAULT_LIMIT } from '../services/kbApi'
 import { createPoller } from '../services/kbPolling'
-import { createCursorState, currentCursor, goNext, goPrev, resetCursor } from '../services/kbCursor'
+import { collectDropped, hasDirectoryEntry } from '../utils/folderUpload'
 import { FILE_STATUS, ACTIVE_STATUSES } from '../constants/status'
 import KbUploadPanel from '../components/KbUploadPanel.vue'
 import KbFinderBrowser from '../components/KbFinderBrowser.vue'
 import KbStateBlock from '../components/KbStateBlock.vue'
-import KbCursorPager from '../components/KbCursorPager.vue'
 import KbPermissionDialog from '../components/KbPermissionDialog.vue'
 import KbBatchPermissionDialog from '../components/KbBatchPermissionDialog.vue'
 import KbBatchDrawer from '../components/KbBatchDrawer.vue'
@@ -129,20 +116,20 @@ import mobileViewport from '@/utils/mobileViewport'
 import KbPackageDialog from '../components/KbPackageDialog.vue'
 import KbQuickLook from '../components/KbQuickLook.vue'
 import KbFolderNameDialog from '../components/KbFolderNameDialog.vue'
-// 大数据量策略：服务端 keyset 分页（每页固定 50 条，DOM 只渲染当前页）；
+// 文件夹和文件共用游标，每次追加 50 项；预取一批，滚动时再展示。
 // 搜索 300ms 防抖后走服务端；轮询只针对当前页中处于进行中状态的行（ids=...）。
 export default {
   name: 'KbFilesTab',
   mixins: [mobileViewport],
-  components: { KbFolderNameDialog, KbQuickLook, KbPackageDialog, KbUploadPanel, KbFinderBrowser, KbStateBlock, KbCursorPager, KbPermissionDialog, KbBatchPermissionDialog, KbBatchDrawer, KbDirectLinkDialog, BatchActionBar },
+  components: { KbFolderNameDialog, KbQuickLook, KbPackageDialog, KbUploadPanel, KbFinderBrowser, KbStateBlock, KbPermissionDialog, KbBatchPermissionDialog, KbBatchDrawer, KbDirectLinkDialog, BatchActionBar },
   data() {
     const folderId = typeof this.$route.query.folder === 'string' ? this.$route.query.folder : ''
     return {
-      folderId, folderPath: [], childFolders: [], folderNextCursor: null, foldersLoading: false, files: [], total: null, limit: DEFAULT_LIMIT, q: '', globalSearch: '', status: '',
-      cursor: createCursorState(), loading: false, loaded: false, error: null, showUpload: false, uploadTheme: {},
+      folderId, folderPath: [], childFolders: [], files: [], total: null, limit: DEFAULT_LIMIT, q: '', globalSearch: '', status: '',
+      nextCursor: null, loadingMore: false, moreError: '', dragDepth: 0, loading: false, loaded: false, error: null, showUpload: false, uploadTheme: {},
       aclVisible: false, aclTarget: null, statuses: FILE_STATUS, reqSeq: 0, localActiveBatches: [],
       batchAclVisible: false, batchAclTargets: [],
-      mobileShowAll: false, checkedFiles: [],
+      checkedFiles: [],
       linkVisible: false, linkFile: null,
       packageVisible: false, packageTarget: null,
       previewVisible: false, previewFile: null, previewFiles: [], nameVisible: false, nameTarget: null,
@@ -170,13 +157,19 @@ export default {
     hasActive(v) { if (v) this.poller.start(); else this.poller.stop() }
   },
   created() {
+    this.prefetch = null
+    this.pasteActive = true
     this.poller = createPoller(() => this.refreshActive())
     this.loadLinkedFolderPath()
     this.load()
   },
-  activated() { if (this.hasActive) this.poller.start() },
-  deactivated() { this.poller.stop() },
+  mounted() { document.addEventListener('paste', this.onBrowserPaste) },
+  activated() { this.pasteActive = true; if (this.hasActive) this.poller.start() },
+  deactivated() { this.pasteActive = false; this.dragDepth = 0; this.poller.stop() },
   beforeDestroy() {
+    this.reqSeq++
+    this.pasteActive = false
+    document.removeEventListener('paste', this.onBrowserPaste)
     this.poller.stop()
     clearTimeout(this.timer)
   },
@@ -299,58 +292,97 @@ export default {
       this.timer = setTimeout(this.reload, 300)
     },
     reload() {
-      resetCursor(this.cursor)
+      this.files = []; this.childFolders = []; this.loaded = false
       this.load()
     },
-    next() { if (goNext(this.cursor)) this.load() },
-    prev() { if (goPrev(this.cursor)) this.load() },
+    browserParams(cursor = '') {
+      const globalQuery = this.globalSearch.trim()
+      return { folderId: globalQuery ? '' : this.folderId, q: globalQuery || this.q, status: this.status, limit: this.limit, cursor, global: !!globalQuery }
+    },
+    mergeEntries(result, append) {
+      const folders = result.items.filter(e => e.kind === 'folder').map(e => e.resource)
+      const files = result.items.filter(e => e.kind === 'file').map(e => e.resource)
+      const merge = (old, rows) => { const ids = new Set(old.map(r => r.id)); return old.concat(rows.filter(r => !ids.has(r.id))) }
+      this.childFolders = append ? merge(this.childFolders, folders) : folders
+      this.files = append ? merge(this.files, files) : files
+      this.nextCursor = result.nextCursor
+      this.moreError = ''
+    },
+    prefetchNext() {
+      if (!this.nextCursor) { this.prefetch = null; return }
+      const cursor = this.nextCursor
+      // One bounded speculative request, never recursively fetch the library.
+      const promise = kbApi.listBrowser(this.browserParams(cursor)).catch(() => null)
+      this.prefetch = { cursor, promise }
+    },
     async load() {
       const seq = ++this.reqSeq
-      this.loading = true
+      this.loading = true; this.loadingMore = false; this.prefetch = null
+      this.nextCursor = null; this.moreError = ''
       try {
-        const globalQuery = this.globalSearch.trim()
-        const res = await kbApi.listFiles({ folderId: globalQuery ? '' : this.folderId, q: globalQuery || this.q, status: this.status, limit: this.limit, cursor: currentCursor(this.cursor) })
+        const result = await kbApi.listBrowser(this.browserParams())
         if (seq !== this.reqSeq) return
-        this.files = res.items
-        this.total = res.total
-        this.cursor.nextCursor = res.nextCursor
-        this.error = null
-        this.checkedFiles = []
-        if (this.$refs.finder) this.$refs.finder.clearSelection()
-        if (!globalQuery) {
-          try {
-            const folders = await kbApi.listFolders({ parentId: this.folderId, limit: 100, q: this.q })
-            if (seq === this.reqSeq) { this.childFolders = folders.items || []; this.folderNextCursor = folders.nextCursor }
-          } catch (_) {
-            if (seq === this.reqSeq) { this.childFolders = []; this.folderNextCursor = null }
-          }
-        } else if (seq === this.reqSeq) { this.childFolders = []; this.folderNextCursor = null }
+        this.mergeEntries(result, false)
+        this.error = null; this.checkedFiles = []
+        if (this.$refs.finder) { this.$refs.finder.clearSelection(); this.$refs.finder.scrollToStart() }
+        this.prefetchNext()
       } catch (e) {
         if (seq !== this.reqSeq) return
         this.error = e
-        this.files = []
       } finally {
-        if (seq === this.reqSeq) {
-          this.loading = false
-          this.loaded = true
-        }
+        if (seq === this.reqSeq) { this.loading = false; this.loaded = true }
       }
     },
-    async loadMoreFolders() {
-      if (!this.folderNextCursor || this.foldersLoading) return
-      const seq = this.reqSeq, folderId = this.folderId, cursor = this.folderNextCursor
-      this.foldersLoading = true
+    async loadMore() {
+      if (!this.nextCursor || this.loading || this.loadingMore) return
+      const seq = this.reqSeq, cursor = this.nextCursor
+      this.loadingMore = true; this.moreError = ''
       try {
-        const result = await kbApi.listFolders({ parentId: folderId, limit: 100, cursor, q: this.q })
-        if (seq !== this.reqSeq || folderId !== this.folderId) return
-        const ids = new Set(this.childFolders.map(f => f.id))
-        this.childFolders = this.childFolders.concat(result.items.filter(f => !ids.has(f.id)))
-        this.folderNextCursor = result.nextCursor
-      } catch (e) { this.$message.error(e.message || '加载文件夹失败') } finally { this.foldersLoading = false }
+        let result = this.prefetch && this.prefetch.cursor === cursor ? await this.prefetch.promise : null
+        if (seq !== this.reqSeq) return
+        if (!result) result = await kbApi.listBrowser(this.browserParams(cursor))
+        if (seq !== this.reqSeq) return
+        this.mergeEntries(result, true)
+        this.prefetchNext()
+      } catch (e) {
+        if (seq === this.reqSeq) this.moreError = e.message || '加载失败，请重试'
+      } finally { if (seq === this.reqSeq) this.loadingMore = false }
     },
-    // 只刷新当前页进行中的行，按 id 合并，不重排、不清空选择
+    isFileDrag(event) { return Array.from((event.dataTransfer && event.dataTransfer.types) || []).includes('Files') },
+    onDragEnter(event) { if (this.isFileDrag(event)) { event.preventDefault(); this.dragDepth++ } },
+    onDragOver(event) { if (this.isFileDrag(event)) { event.preventDefault(); event.dataTransfer.dropEffect = 'copy' } },
+    onDragLeave() { this.dragDepth = Math.max(0, this.dragDepth - 1) },
+    async receiveUpload({ files, scan }) {
+      const folderId = this.folderId
+      this.showUpload = true
+      await this.$nextTick()
+      const upload = this.$refs.upload
+      if (!upload || this.folderId !== folderId) return
+      if (scan) return upload.uploadFolder({ scan })
+      return upload.add(files)
+    },
+    onBrowserDrop(event) {
+      this.dragDepth = 0
+      if (!this.isFileDrag(event)) return
+      event.preventDefault(); event.stopPropagation()
+      // Capture directory entries synchronously, before the drop event expires.
+      const dt = event.dataTransfer
+      const scan = hasDirectoryEntry(dt) ? collectDropped(dt) : null
+      const files = Array.from(dt.files || [])
+      this.receiveUpload({ files, scan }).catch(e => this.$message.error(e.message || '上传失败'))
+    },
+    onBrowserPaste(event) {
+      if (!this.pasteActive || this.previewVisible || this.aclVisible || this.nameVisible || this.packageVisible || this.batchAclVisible || this.linkVisible) return
+      const target = event.target
+      if (target && target.closest && target.closest('input, textarea, [contenteditable="true"], [role="textbox"]')) return
+      const files = Array.from((event.clipboardData && event.clipboardData.files) || [])
+      if (!files.length) return
+      event.preventDefault()
+      this.receiveUpload({ files }).catch(e => this.$message.error(e.message || '上传失败'))
+    },
+    // 每次最多刷新 50 个进行中的文件，避免滚动加载后超出 API 的 ids 上限。
     async refreshActive() {
-      const ids = this.activeIds
+      const ids = this.activeIds.slice(0, 50)
       if (!ids.length) return false
       const { items } = await kbApi.listFiles({ ids, limit: ids.length })
       let changed = false
@@ -405,7 +437,7 @@ export default {
     },
     async remove(list) {
       try {
-        await this.$confirm(`确定删除当前页选中的 ${list.length} 个文件？`, '删除文件', { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' })
+        await this.$confirm(`确定删除选中的 ${list.length} 个文件？`, '删除文件', { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' })
       } catch (_) {
         return
       }
@@ -422,7 +454,9 @@ export default {
 }
 </script>
 <style scoped lang="less">
-.kb-files { min-width: 0; }
+.kb-files { position: relative; min-width: 0; min-height: 0; flex: 1; display: flex; flex-direction: column; }
+.kb-files-surface, .kb-files-main, .kb-files ::v-deep .kb-state { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.kb-browser-drop { position: absolute; inset: 6px; z-index: 20; pointer-events: none; border: 2px dashed var(--ui-primary); border-radius: 12px; background: var(--ui-surface); opacity: .96; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: var(--ui-primary); i { font-size: 44px; } span { font-size: 13px; } }
 .kb-files-main {
   flex: 1;
   min-width: 0;

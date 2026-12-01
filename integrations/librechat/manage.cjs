@@ -125,7 +125,7 @@ function main() {
     return
   }
   const commands = {
-    up: ['up', '-d', '--wait', '--wait-timeout', '240'],
+    up: ['up', '-d', '--build', '--wait', '--wait-timeout', '240'],
     stop: ['stop'],
     status: ['ps'],
     'create-user': ['exec', 'librechat', 'npm', 'run', 'create-user'],

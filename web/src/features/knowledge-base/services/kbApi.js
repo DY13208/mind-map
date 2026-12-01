@@ -43,6 +43,8 @@ function query(obj) {
 export default {
   http,
   health: () => http.get('/health'),
+  listBrowser: ({ folderId, q, status, cursor, limit = DEFAULT_LIMIT, global = false } = {}) =>
+    http.get('/browser', { params: query({ folder_id: folderId, q, status, cursor, limit, global: global ? '1' : undefined }) }).then(d => pickList(d)),
   inspectPackage: (kind, id) => http.get(`/${kind === 'folder' ? 'folders' : 'files'}/${enc(id)}/package`, { timeout: 60000 }),
   expandPackage: id => http.post(`/files/${enc(id)}/package/expand`, {}, { timeout: 120000 }),
   packageZip: (kind, id) => http.get(`/${kind === 'folder' ? 'folders' : 'files'}/${enc(id)}/package/zip`, { responseType: 'arraybuffer', timeout: 60000 }),
