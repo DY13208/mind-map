@@ -331,6 +331,7 @@ import {
 import { MapRefMirrorSync } from '@/utils/mapRefMirror'
 import { MapTitleSync, resolveInitialMapRefTitles } from '@/utils/mapTitleSync'
 import { consumeMapNavViewRestore, seedChildTabNavigation } from '@/utils/mapNavTrail'
+import { isWorkBuddyContainer } from '@/utils/externalHyperlink'
 import {
   applyPersonalExpandState,
   applyTreeExpandState,
@@ -1667,6 +1668,31 @@ export default {
       delete query.focus
 
       saveMapView(this.roomName, captureMapView(this.mindMap))
+      if (isWorkBuddyContainer()) {
+        // WorkBuddy may block popups or replace its app WebView. Internal maps
+        // use the router; its navigation trail already supports returning here.
+        try {
+          const info = await this.inspectMapRefTarget(normalized)
+          if (!info || this.$route.query.room !== currentQuery.room) return
+          const saved = await new Promise(resolve => {
+            const timer = setTimeout(() => resolve(false), 5000)
+            this.$bus.$emit('prepare_reload', result => {
+              clearTimeout(timer)
+              resolve(!!result && result.ok === true && !result.timeout)
+            }, { retryPending: true })
+          })
+          if (!saved) {
+            this.$message.warning(this.$t('toolbar.mapNavSaveFailedTip'))
+            return
+          }
+          if (this.$route.query.room !== currentQuery.room) return
+          if (normalized.nodeId && info.nodeExists !== false) query.focus = normalized.nodeId
+          await this.$router.push({ path, query })
+        } catch (err) {
+          if (!err || err.name !== 'NavigationDuplicated') this.$message.warning(this.$t('mapRef.openFailed'))
+        }
+        return
+      }
       // 在点击事件内预先打开标签页，避免异步权限检查触发弹窗拦截。
       const tab = window.open('about:blank', '_blank')
       if (!tab) {
