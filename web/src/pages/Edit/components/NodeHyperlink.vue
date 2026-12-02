@@ -40,6 +40,13 @@
         :placeholder="$t('nodeHyperlink.namePlaceholder')"
         autocomplete="off"
       />
+      <label for="node-hyperlink-mode">打开方式</label>
+      <el-select id="node-hyperlink-mode" v-model="openMode" size="small">
+        <el-option label="自动选择" value="auto" />
+        <el-option label="普通网页弹窗" value="popup" />
+        <el-option label="独立浏览器" value="browser" />
+        <el-option v-if="externalSupported" label="外部系统浏览器" value="external" />
+      </el-select>
       <div class="linkPreview" v-if="resolvedLink" aria-live="polite">
         <i class="el-icon-top-right" aria-hidden="true"></i>
         <div>
@@ -81,6 +88,7 @@
 
 <script>
 import ConflictDraftPanel from './ConflictDraftPanel.vue'
+import { supportsExternalBrowser } from '@/utils/externalHyperlink'
 import {
   currentEditPrincipal,
   discardEditSession,
@@ -106,6 +114,8 @@ export default {
       dialogVisible: false,
       link: '',
       linkTitle: '',
+      openMode: 'auto',
+      externalSupported: supportsExternalBrowser(),
       activeNodes: [],
       targetUids: [],
       mindMap: null,
@@ -141,6 +151,9 @@ export default {
     },
     linkTitle(value) {
       this.updateSessionDraft({ hyperlinkTitle: value })
+    },
+    openMode(value) {
+      this.updateSessionDraft({ hyperlinkOpenMode: value })
     }
   },
   methods: {
@@ -216,6 +229,7 @@ export default {
       const data = (snapshot && snapshot.data) || (first && first.getData()) || {}
       this.link = data.hyperlink || ''
       this.linkTitle = data.hyperlinkTitle || ''
+      this.openMode = ['popup', 'browser', 'external'].includes(data.hyperlinkOpenMode) ? data.hyperlinkOpenMode : 'auto'
       this.hasExistingLink = targets.some(target => !!target.getData('hyperlink'))
       this.sessions = []
       this.conflictEntries = []
@@ -238,9 +252,9 @@ export default {
         this.targetUids.forEach(uid => {
           const session = cooperate.beginEditSession({
             uid,
-            fields: ['hyperlink', 'hyperlinkTitle'],
+            fields: ['hyperlink', 'hyperlinkTitle', 'hyperlinkOpenMode'],
             kind: 'hyperlink',
-            initialDraft: { hyperlink: this.link, hyperlinkTitle: this.linkTitle }
+            initialDraft: { hyperlink: this.link, hyperlinkTitle: this.linkTitle, hyperlinkOpenMode: this.openMode }
           })
           if (!session) throw new Error('编辑节点已不可用')
           opened.push({ uid, id: session.id, session, conflict: false, persisted: false, storageError: '' })
@@ -315,7 +329,7 @@ export default {
     },
     async saveLink(link, linkTitle) {
       this.saveError = ''
-      const patch = { hyperlink: link, hyperlinkTitle: linkTitle }
+      const patch = { hyperlink: link, hyperlinkTitle: linkTitle, hyperlinkOpenMode: link ? this.openMode : 'auto' }
       if (isCollaborativeRoom(this.$route)) {
         const cooperate = getEditCooperate(this.mindMap)
         if (!this.sessions.length || !cooperate || typeof cooperate.commitEditSession !== 'function') {
@@ -388,7 +402,7 @@ export default {
           this.saveError = this.$t('editConflict.saveFailed')
           return
         }
-        nodes.forEach(node => node.setHyperlink(link, linkTitle))
+        nodes.forEach(node => node.setHyperlink(link, linkTitle, patch.hyperlinkOpenMode))
         this.dialogVisible = false
       } catch (_) {
         this.saveError = this.$t('editConflict.saveFailed')

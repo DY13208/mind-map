@@ -46,24 +46,38 @@ function hasWorkBuddyQueryFlag(win) {
   }
 }
 
-// 检测当前页面是否被嵌套在宿主 iframe/WebView 中
-function isEmbeddedFrame(win) {
-  try {
-    return Boolean(win.self && win.top && win.self !== win.top)
-  } catch (_) {
-    // 跨域访问 window.top 被拒说明当前必然处于内嵌帧中
-    return true
-  }
-}
-
 // 检测当前页面是否运行在 WorkBuddy 客户端内置容器中
 export function isWorkBuddyContainer(win = window) {
+  // Prefer the deployment's explicit host marker; set container=workbuddy in
+  // the self-built application's URL. Do not classify all iframes/Electron
+  // clients as WorkBuddy. Host detection is UX only, never authentication.
+  const runtime = win.__MIND_MAP_RUNTIME__ || {}
+  if (runtime.hostEnvironment === 'browser') return false
+  if (runtime.hostEnvironment === 'workbuddy' || hasWorkBuddyQueryFlag(win)) return true
+  if (win.__WCPD_HOST_BRIDGE__ && win.__WCPD_HOST_BRIDGE__.host === 'workbuddy') return true
   const ua = String(win.navigator && win.navigator.userAgent ? win.navigator.userAgent : '')
-  if (/workbuddy|electron/i.test(ua)) return true
-  if (win.workbuddy) return true
-  if (isEmbeddedFrame(win)) return true
-  if (hasWorkBuddyQueryFlag(win)) return true
-  return false
+  return /workbuddy/i.test(ua)
+}
+
+export function resolveLinkMode(mode, win = window) {
+  if (['popup', 'browser', 'external'].includes(mode)) return mode
+  return isWorkBuddyContainer(win) ? 'browser' : 'external'
+}
+
+export function supportsExternalBrowser(win = window) {
+  return !isWorkBuddyContainer(win) || !!(win.__WCPD_HOST_BRIDGE__ && typeof win.__WCPD_HOST_BRIDGE__.openExternal === 'function')
+}
+
+export function openExternalBrowser(href, win = window) {
+  if (isWorkBuddyContainer(win)) {
+    const bridge = win.__WCPD_HOST_BRIDGE__
+    if (bridge && typeof bridge.openExternal === 'function') {
+      const result = bridge.openExternal(href)
+      return result === undefined ? true : result
+    }
+    return false
+  }
+  return tryOpenInNewWindow(href, win)
 }
 
 // 尝试在普通浏览器中通过新标签页打开外链，并断开 opener 引用

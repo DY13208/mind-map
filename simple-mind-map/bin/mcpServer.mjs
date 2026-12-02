@@ -2398,6 +2398,25 @@ function readJson(req) {
   })
 }
 
+function sendSessionError(res, sessionId, id = null) {
+  // Authentication has already succeeded. A lost transport is not an expired
+  // credential: 401 would incorrectly send OAuth clients back to authorization.
+  res.writeHead(sessionId ? 404 : 400, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store'
+  })
+  res.end(JSON.stringify({
+    jsonrpc: '2.0',
+    error: {
+      code: -32001,
+      message: sessionId
+        ? 'Session expired, please reinitialize'
+        : 'MCP-Session-Id is required, please initialize first'
+    },
+    id
+  }))
+}
+
 // 一次性直传票据的 HTTP 入口：POST/PUT /mcp-upload/<id>，body 为原始字节。
 // 票据在 create_upload_ticket 签发、upload_attachment 消费，成功落盘后
 // 通知 agent 下一步带 upload_id 调 upload_attachment。
@@ -2551,19 +2570,7 @@ async function startHttp() {
           await server.connect(transport)
         }
         if (!transport) {
-          res.writeHead(404, {
-            'Content-Type': 'application/json; charset=utf-8'
-          })
-          res.end(
-            JSON.stringify({
-              jsonrpc: '2.0',
-              error: {
-                code: -32001,
-                message: 'Session expired, please reinitialize'
-              },
-              id: body && body.id != null ? body.id : null
-            })
-          )
+          sendSessionError(res, sessionId, body && body.id != null ? body.id : null)
           return
         }
         httpLifecycle?.markTransportDispatched()
@@ -2573,10 +2580,7 @@ async function startHttp() {
 
       const transport = dropForeignSession(transports, sessionId, userId)
       if (!transport) {
-        res.writeHead(401, {
-          'Content-Type': 'application/json; charset=utf-8'
-        })
-        res.end(JSON.stringify({ error: 'unauthorized' }))
+        sendSessionError(res, sessionId)
         return
       }
       httpLifecycle?.markTransportDispatched()

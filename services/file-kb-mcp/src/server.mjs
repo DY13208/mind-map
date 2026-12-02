@@ -216,7 +216,7 @@ export function createMcpHttpServer({ enabled = true, writeEnabled = false, writ
           await server.connect(transport)
         }
         if (!entry) {
-          return sendJson(res, 404, {
+          return sendJson(res, sessionId ? 404 : 400, {
             jsonrpc: '2.0',
             error: { code: -32001, message: 'Session expired, please reinitialize' },
             id: body && body.id != null ? body.id : null
@@ -227,7 +227,8 @@ export function createMcpHttpServer({ enabled = true, writeEnabled = false, writ
       }
       const entry = sessionId ? sessions.get(sessionId) : undefined
       if (!entry || entry.userId !== user.id) {
-        return sendJson(res, 400, { error: 'invalid session', code: 'invalid_session' })
+        // A stale session needs reinitialization, not a new credential.
+        return sendJson(res, sessionId ? 404 : 400, { error: 'invalid session', code: 'invalid_session' })
       }
       await requestUser.run(user, () => entry.transport.handleRequest(req, res))
     } catch (err) {

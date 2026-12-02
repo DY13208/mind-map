@@ -201,3 +201,6 @@ output/*.py
 /dist/css/
 /dist/wcpd-logo.png
 /tmp/*
+
+# Browser module delivery and focused regressions.
+!/docs/browser-workspace.md

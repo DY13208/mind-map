@@ -19,8 +19,8 @@ function setIcon(icons) {
 }
 
 //  设置超链接
-function setHyperlink(link, title) {
-  this.mindMap.execCommand('SET_NODE_HYPERLINK', this, link, title)
+function setHyperlink(link, title, openMode) {
+  this.mindMap.execCommand('SET_NODE_HYPERLINK', this, link, title, openMode)
 }
 
 function setMapRef(mapRef) {

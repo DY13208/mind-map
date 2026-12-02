@@ -79,6 +79,8 @@ function loadRootEnv() {
 }
 
 loadRootEnv()
+const { prepareBrowserEnv, browserEnabled, browserComposeArgs, browserServices } = require('../services/browser-service/launcher.cjs')
+prepareBrowserEnv(ROOT)
 
 // File KB (docs/file-kb): services live in compose profile "kb" and only start when FILE_KB_ENABLED=true.
 function fileKbEnabled() {
@@ -224,7 +226,7 @@ function compose(args, extraEnv) {
   // 不传 shell：docker 是可执行文件（docker.exe），spawn 直接能起。
   // 传 args 数组 + shell:true 会触发 DEP0190（参数不转义，有注入风险），
   // 而且 Windows 下参数里的 & | ^ 会被 cmd 截断。
-  return spawn('docker', ['compose', '-f', 'docker-compose.yml', '-f', 'docker-compose.wiki.yml', ...args], {
+  return spawn('docker', ['compose', '-f', 'docker-compose.yml', '-f', 'docker-compose.wiki.yml', ...browserComposeArgs(), ...args], {
     cwd: ROOT,
     stdio: 'inherit',
     env: {
@@ -682,6 +684,12 @@ async function up() {
   const kbBuild = fileKbEnabled() ? ' --profile kb' : ''
   const kbTargets = fileKbEnabled() ? ' file-kb file-kb-mcp' : ''
   const graphTarget = wikiCompilerEnabled() ? ' wiki-graph' : ''
+  if (browserEnabled()) {
+    console.log('  正在构建持久化浏览器和会话服务（浏览器实例按需启动）...')
+    execFileSync('docker', ['compose', '-f', 'docker-compose.yml', '-f', 'docker-compose.wiki.yml', ...browserComposeArgs(), '--profile', 'browser-build', 'build', 'browser-runtime', 'browser-service'], {
+      cwd: getBuildRoot(), env: process.env, stdio: 'inherit', windowsHide: true
+    })
+  }
   if (!docmostEnabled()) {
     execFileSync('docker', ['compose', '-f', 'docker-compose.yml', '-f', 'docker-compose.wiki.yml', 'stop', 'wiki-gateway', 'docmost', 'docmost-redis', 'docmost-db'], { cwd: ROOT, env: process.env, stdio: 'inherit', windowsHide: true })
   }
@@ -709,6 +717,7 @@ async function up() {
       'redis',
       'app',
       'tls',
+      ...browserServices(),
       ...(docmostEnabled() ? ['docmost-db', 'docmost-redis', 'docmost', 'wiki-gateway'] : []),
       'knowledge-mcp',
       ...(wikiCompilerEnabled() ? ['wiki-graph'] : []),

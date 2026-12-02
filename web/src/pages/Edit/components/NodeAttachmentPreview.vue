@@ -1,9 +1,15 @@
 <template>
   <div class="nodeAttachmentPreviewRoot">
   <el-dialog :visible.sync="visible" :title="title" width="92vw" top="5vh" append-to-body
-    :custom-class="isMaximized ? 'attachmentViewer is-maximized' : 'attachmentViewer'"
+    :custom-class="'attachmentViewer' + (isMaximized ? ' is-maximized' : '') + (previewMode === 'browser' ? ' is-browser' : '')"
     :show-close="false" :close-on-click-modal="true" :close-on-press-escape="true" @closed="onClosed">
-    <header slot="title" class="attachmentViewerHeader">
+    <header slot="title" :class="previewMode === 'browser' ? 'browserWindowControls' : 'attachmentViewerHeader'">
+      <template v-if="previewMode === 'browser'">
+        <button type="button" :title="isMaximized ? '还原窗口' : '最大化窗口'" :aria-label="isMaximized ? '还原浏览器窗口' : '最大化浏览器窗口'" @click="toggleMaximize"><i class="el-icon-full-screen" aria-hidden="true"></i></button>
+        <button type="button" title="最小化" aria-label="最小化浏览器" @click="browserMinimized = true; visible = false"><i class="el-icon-minus" aria-hidden="true"></i></button>
+        <button type="button" class="browserWindowClose" title="关闭" aria-label="关闭浏览器窗口" @click="visible = false"><i class="el-icon-close" aria-hidden="true"></i></button>
+      </template>
+      <template v-else>
       <div class="attachmentFileIcon"><span class="attachmentFileIconSvg" aria-hidden="true" v-html="fileIconSvg"></span></div>
       <div class="attachmentFileInfo">
         <h2 :title="title">{{ title }}</h2>
@@ -24,9 +30,11 @@
         </el-button>
         <el-button class="attachmentCloseButton" size="small" icon="el-icon-close" aria-label="关闭附件预览" @click="visible = false"></el-button>
       </div>
+      </template>
     </header>
     <main v-if="visible" class="attachmentViewerMain" :class="{ 'has-extraction-warning': extractionWarning }">
-      <div v-if="loading" class="attachmentViewerState" role="status"><i class="el-icon-loading"></i><strong>正在加载文件…</strong></div>
+      <BrowserWorkspace v-if="previewMode === 'browser'" :url="externalUrl" :resume="browserResume" :open-id="browserOpenId" />
+      <div v-else-if="loading" class="attachmentViewerState" role="status"><i class="el-icon-loading"></i><strong>正在加载文件…</strong></div>
       <div v-else-if="error" class="attachmentViewerState" role="alert">
         <i class="el-icon-warning-outline"></i><strong>{{ error }}</strong><el-button size="small" @click="retry">重新加载</el-button>
       </div>
@@ -45,6 +53,7 @@
       </template>
     </main>
   </el-dialog>
+  <el-button v-if="browserMinimized" class="browserRestoreButton" size="small" icon="el-icon-monitor" @click="browserMinimized = false; browserResume = true; visible = true">恢复浏览器</el-button>
   <el-dialog :visible.sync="errorDialog.visible" title="附件处理失败" width="440px" append-to-body
     custom-class="attachmentErrorDialog" :close-on-click-modal="true" @closed="onErrorDialogClosed">
     <div class="attachmentErrorHead">
@@ -88,11 +97,15 @@ const PREVIEW_MODULE_LOAD_TIMEOUT_MS = 20000
 
 export default {
   name: 'NodeAttachmentPreview',
+  components: { BrowserWorkspace: () => import('./BrowserWorkspace.vue') },
   data: () => ({
     visible: false, loading: false, title: '附件预览', attachmentId: '', attachment: null,
     kind: 'unsupported', source: null, previewComponent: null, previewLoadAttempt: 0, previewLoadFailed: false,
     externalUrl: '', error: '', requestId: 0,
     isMaximized: false, selectedData: null, previewMode: 'attachment',
+    browserMinimized: false,
+    browserResume: false,
+    browserOpenId: '',
     errorDialog: { visible: false, node: null, data: null, editable: false }
   }),
   computed: {
@@ -116,6 +129,7 @@ export default {
         : '原文件可以打开，但文字提取失败。'
     },
     typeLabel() {
+      if (this.previewMode === 'browser') return '浏览器'
       if (this.previewMode === 'hyperlink') return '网页'
       const ext = this.title.includes('.') ? this.title.split('.').pop().toUpperCase() : ''
       return ext || '文件'
@@ -141,6 +155,9 @@ export default {
     },
   },
   watch: {
+    visible(value) {
+      if (!value && !this.browserMinimized) this.closeBrowserTab()
+    },
     $route(to, from) {
       if (roomFromLocation(to) !== roomFromLocation(from)) { this.visible = false; this.resetPreview() }
     }
@@ -157,6 +174,15 @@ export default {
     this.resetPreview()
   },
   methods: {
+    closeBrowserTab() {
+      const openId = this.browserOpenId
+      this.browserOpenId = ''
+      if (!openId) return
+      fetch('/api/browser/tabs/close', {
+        method: 'POST', credentials: 'same-origin', keepalive: true,
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ openId })
+      }).catch(() => { /* A transient network error must not block closing the window. */ })
+    },
     isNodeEditable(node) {
       const mindMap = node && node.mindMap
       return !(mindMap && mindMap.opt && mindMap.opt.readonly)
@@ -243,7 +269,9 @@ export default {
         return
       }
       this.resetPreview()
-      this.previewMode = 'hyperlink'
+      this.previewMode = payload.browser === true ? 'browser' : 'hyperlink'
+      if (payload.browser === true) this.browserOpenId = window.crypto && window.crypto.randomUUID
+        ? window.crypto.randomUUID() : `wcpd-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`
       this.selectedData = null
       this.externalUrl = url.href
       this.title = String(payload.title || '').trim() || url.hostname || '网页预览'
@@ -257,6 +285,10 @@ export default {
       this.openUrlInNewPage(nodeAttachmentContentUrl(room, data.attachmentId || data.id))
     },
     resetPreview() {
+      if (!this.browserMinimized) this.closeBrowserTab()
+      this.browserOpenId = ''
+      this.browserMinimized = false
+      this.browserResume = false
       this.requestId++
       this.previewLoadAttempt++
       this.previewComponent = null
@@ -380,7 +412,7 @@ export default {
       link.remove()
     },
     openExternal() { this.openUrlInNewPage(this.externalUrl) },
-    onClosed() { if (!this.visible) this.resetPreview() }
+    onClosed() { if (!this.visible && !this.browserMinimized) this.resetPreview() }
   }
 }
 </script>

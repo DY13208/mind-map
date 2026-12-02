@@ -2,7 +2,7 @@ const FIELD_GROUPS = {
   text: ['text', 'richText'],
   textMentions: ['textMentions'],
   note: ['note'],
-  hyperlink: ['hyperlink', 'hyperlinkTitle']
+  hyperlink: ['hyperlink', 'hyperlinkTitle', 'hyperlinkOpenMode']
 }
 
 function cloneObject(value) {

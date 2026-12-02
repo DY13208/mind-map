@@ -39,6 +39,7 @@ const componentModule = { exports: {} }
 new Function('require', 'module', 'exports', code)(
   id => {
     if (id === 'simple-mind-map/src/utils/localFileLink') return require('../../simple-mind-map/src/utils/localFileLink.js')
+    if (id === '@/utils/externalHyperlink') return { supportsExternalBrowser: () => true }
     if (id === './ConflictDraftPanel.vue') return { default: {} }
     if (id === '@/utils/conflictEdit') {
       return {
@@ -110,7 +111,7 @@ async function main() {
   form.link = 'docs.example.com'
   form.linkTitle = '  项目资料  '
   await form.confirm()
-  assert.deepStrictEqual(writes, [['a', 'https://docs.example.com', '项目资料']])
+  assert.deepStrictEqual(writes, [['a', 'https://docs.example.com', '项目资料', 'auto']])
   assert.strictEqual(replacement.getData('hyperlink'), 'https://docs.example.com')
   assert.strictEqual(first.getData('hyperlink'), 'https://a.example.com')
 
@@ -125,7 +126,7 @@ async function main() {
 
   form.handleShowNodeLink(replacement)
   await form.removeLink()
-  assert.deepStrictEqual(writes[1], ['a', '', ''])
+  assert.deepStrictEqual(writes[1], ['a', '', '', 'auto'])
 
   const keyboard = make()
   let confirmed = 0

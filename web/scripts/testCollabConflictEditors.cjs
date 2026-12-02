@@ -150,6 +150,7 @@ const mockModules = {
   '@toast-ui/editor': FakeEditor,
   'vuex': { mapState: () => ({}) },
   'simple-mind-map/src/utils/index': { isMobile: () => false },
+  '@/utils/externalHyperlink': { supportsExternalBrowser: () => true },
   './ConflictDraftPanel.vue': { default: {} },
   '@/utils/roomLocation': { roomFromLocation: route => route.query.room || '' },
   '@/utils/conflictDraftStore': {
@@ -308,7 +309,8 @@ async function main() {
   assert.strictEqual(linkAttempt.expected['__fv.hyperlink'], 4)
   assert.deepStrictEqual(linkAttempt.patch, {
     hyperlink: 'https://new.example.com',
-    hyperlinkTitle: '新标题'
+    hyperlinkTitle: '新标题',
+    hyperlinkOpenMode: 'auto'
   })
   assert.strictEqual(link.dialogVisible, true)
   assert.strictEqual(link.conflictEntries[0].persisted, true)

@@ -152,6 +152,7 @@ const NULLABLE_PATCH_KEYS = [
   'tag',
   'hyperlink',
   'hyperlinkTitle',
+  'hyperlinkOpenMode',
   'outerFrame',
   'generalization',
   'mapRef',
@@ -765,7 +766,7 @@ class Cooperate {
     if (!uid) return null
     const patch = payload.patch || payload.data || {}
     const fields = Object.keys(patch).filter(field =>
-      ['text', 'richText', 'note', 'hyperlink', 'hyperlinkTitle'].includes(field)
+      ['text', 'richText', 'note', 'hyperlink', 'hyperlinkTitle', 'hyperlinkOpenMode'].includes(field)
     )
     if (!fields.length) return null
     const roomKey = String((op && op.roomKey) || this.httpRoomKey || '')
@@ -1328,7 +1329,7 @@ class Cooperate {
     }
     if (type === 'node.update') {
       const patch = payload.patch || payload.data || payload
-      const fields = Object.keys(patch).filter(field => ['text', 'richText', 'note', 'hyperlink', 'hyperlinkTitle'].includes(field))
+      const fields = Object.keys(patch).filter(field => ['text', 'richText', 'note', 'hyperlink', 'hyperlinkTitle', 'hyperlinkOpenMode'].includes(field))
       return fields.length ? { ...payload, expected: { ...this.expectedFieldVersions(payload.uid, fields), ...(payload.expected || {}) } } : payload
     }
     if (type === 'node.delete') return { ...payload, expected: { ...(this._preparedDeleteGuards && this._preparedDeleteGuards.get(payload.uid)), ...(payload.expected || {}) } }
@@ -3264,7 +3265,7 @@ class Cooperate {
     }
     if (type === 'node.update' && payload) {
       const guardedFields = Object.keys(payload.patch || {}).filter(field =>
-        ['text', 'richText', 'note', 'hyperlink', 'hyperlinkTitle'].includes(field)
+        ['text', 'richText', 'note', 'hyperlink', 'hyperlinkTitle', 'hyperlinkOpenMode'].includes(field)
       )
       if (payload.uid && guardedFields.length) {
         payload = {
@@ -6336,6 +6337,7 @@ class Cooperate {
       tag: next.tag,
       hyperlink: next.hyperlink,
       hyperlinkTitle: next.hyperlinkTitle,
+      hyperlinkOpenMode: next.hyperlinkOpenMode,
       outerFrame: next.outerFrame,
       mapRef: next.mapRef,
       associativeLineTargets: next.associativeLineTargets,
@@ -10248,6 +10250,7 @@ class Cooperate {
                     tag: next.tag,
                     hyperlink: next.hyperlink,
                     hyperlinkTitle: next.hyperlinkTitle,
+      hyperlinkOpenMode: next.hyperlinkOpenMode,
                     outerFrame: next.outerFrame,
                     mapRef: next.mapRef,
                     generalization: node.getData

@@ -23,8 +23,9 @@ COPY simple-mind-map ./simple-mind-map
 # The frontend bundle needs that file at build time; it is not copied into the runtime image.
 COPY services/file-kb/src/shared ./services/file-kb/src/shared
 RUN rm -rf /src/web/node_modules/simple-mind-map \
-  && cp -R /src/simple-mind-map /src/web/node_modules/simple-mind-map \
-  && rm -rf /src/web/node_modules/simple-mind-map/node_modules
+  && mkdir -p /src/web/node_modules/simple-mind-map \
+  && tar -C /src/simple-mind-map --exclude=./node_modules -cf - . \
+    | tar -C /src/web/node_modules/simple-mind-map -xf -
 WORKDIR /src/web
 ENV NODE_ENV=production
 ENV PUBLIC_PATH=/

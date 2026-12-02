@@ -1,0 +1,11 @@
+/* Product branding; upstream licenses and source notices remain in the image. */
+.sidebar-header > a > svg { display: none !important; }
+.sidebar-header > a::before {
+  content: ''; display: inline-block; width: 30px; height: 30px; flex: 0 0 30px;
+  background: #fff url('./wcpd-logo.png') center / 24px 24px no-repeat;
+  border-radius: 6px;
+}
+.sidebar-header h2 { font-size: 0 !important; }
+.sidebar-header h2::after { content: 'WCPD'; font-size: 20px; }
+.cite-link, .sidebar-footer { display: none !important; }
+.video-container { background: #f7f9fc; }

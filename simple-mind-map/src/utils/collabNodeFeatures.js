@@ -50,7 +50,7 @@ const NODE_FEATURE_MATRIX = [
     feature: 'Hyperlink',
     uiEntry: 'Toolbar showNodeLink / NodeHyperlink',
     command: 'SET_NODE_HYPERLINK',
-    fields: ['hyperlink', 'hyperlinkTitle'],
+    fields: ['hyperlink', 'hyperlinkTitle', 'hyperlinkOpenMode'],
     operation: 'node.update',
     pgField: 'room_nodes.data.hyperlink + data.hyperlinkTitle',
     remoteApply: 'applyHttpRemoteNodeFields patch-only',
@@ -228,7 +228,7 @@ function collabImagePayloadRisk(image) {
 
 const NULLABLE_FEATURE_GROUPS = {
   image: ['image', 'imageTitle', 'imageSize'],
-  hyperlink: ['hyperlink', 'hyperlinkTitle'],
+  hyperlink: ['hyperlink', 'hyperlinkTitle', 'hyperlinkOpenMode'],
   tag: ['tag'],
   icon: ['icon'],
   mapRef: ['mapRef'],

@@ -2225,6 +2225,7 @@ function logoutRedirectUrl(req, returnTo) {
 }
 
 async function performLogout(req, res) {
+  require('./browserGateway').revoke(req)
   await deleteRequestSession(req)
   clearCookie(res, req, SESSION_COOKIE)
   clearCookie(res, req, OAUTH_BROWSER_COOKIE)

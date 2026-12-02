@@ -1,0 +1,63 @@
+# Optional browser module. Build browser-runtime once; instances are created on
+# demand by browser-service and do not inherit Compose default network access.
+services:
+  app:
+    environment:
+      BROWSER_ENABLED: ${BROWSER_ENABLED:-false}
+      BROWSER_GATEWAY_SECRET: ${BROWSER_GATEWAY_SECRET:-}
+    networks: [default, browser-management]
+  browser-runtime:
+    profiles: [browser-build]
+    image: ${BROWSER_IMAGE:-wcpd-browser:1}
+    build:
+      context: .
+      dockerfile: docker/browser/Dockerfile
+    entrypoint: ['true']
+    networks: [browser-management]
+  browser-service:
+    profiles: [browser]
+    container_name: wcpd-browser-service
+    build:
+      context: .
+      dockerfile: services/browser-service/Dockerfile
+    environment:
+      BROWSER_GATEWAY_SECRET: ${BROWSER_GATEWAY_SECRET:?Set BROWSER_GATEWAY_SECRET}
+      BROWSER_PROFILE_SECRET: ${BROWSER_PROFILE_SECRET:?Set a different BROWSER_PROFILE_SECRET}
+      BROWSER_PUBLIC_ORIGIN: ${BROWSER_PUBLIC_ORIGIN:?Set HTTPS WCPD origin}
+      BROWSER_FRAME_ANCESTORS: ${BROWSER_FRAME_ANCESTORS:-'self'}
+      BROWSER_IMAGE: ${BROWSER_IMAGE:-wcpd-browser:1}
+      BROWSER_NAMESPACE: ${BROWSER_NAMESPACE:-wcpd-browser}
+      BROWSER_ALLOWED_DOMAINS: ${BROWSER_ALLOWED_DOMAINS:-workbuddy.link,workbuddy.cn,qq.com}
+      BROWSER_IDLE_MINUTES: ${BROWSER_IDLE_MINUTES:-120}
+      BROWSER_MAX_INSTANCES: ${BROWSER_MAX_INSTANCES:-4}
+      BROWSER_MEMORY_MB: ${BROWSER_MEMORY_MB:-1536}
+      BROWSER_CPUS: ${BROWSER_CPUS:-2}
+    volumes:
+      # Only this isolated orchestration service gets Docker management access.
+      # No published ports; neither WCPD nor browser containers mount the socket.
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks: [browser-management]
+    depends_on: [browser-egress]
+    mem_limit: 256m
+    cpus: '0.5'
+    stop_grace_period: 90s
+    restart: unless-stopped
+    healthcheck:
+      test: ['CMD', 'node', '-e', "fetch('http://127.0.0.1:3020/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+  browser-egress:
+    profiles: [browser]
+    container_name: wcpd-browser-egress
+    image: ubuntu/squid@sha256:6a097f68bae708cedbabd6188d68c7e2e7a38cedd05a176e1cc0ba29e3bbe029
+    volumes:
+      - ./docker/browser/squid.conf:/etc/squid/squid.conf:ro
+    networks: [browser-management, browser-egress]
+    mem_limit: 256m
+    cpus: '0.25'
+    restart: unless-stopped
+networks:
+  browser-management:
+    internal: true
+  browser-egress: {}

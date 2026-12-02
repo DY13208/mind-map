@@ -204,8 +204,9 @@ import {
 } from '@/utils/jobResultWriter'
 import { roomFromLocation } from '@/utils/roomLocation'
 import {
-  isThirdPartyAuthUrl,
-  openThirdPartyAuthLink
+  resolveLinkMode,
+  openExternalBrowser,
+  isWorkBuddyContainer
 } from '@/utils/externalHyperlink'
 
 // 注册插件
@@ -614,11 +615,18 @@ export default {
         this.$message.warning('仅支持 HTTP 或 HTTPS 链接')
         return
       }
-      // 命中第三方登录类域名时跳出 iframe，避免跨站 Cookie 导致扫码死循环
-      if (isThirdPartyAuthUrl(url)) {
-        const result = openThirdPartyAuthLink(url.href)
-        if (!result.opened) {
-          this.showManualCopyLinkDialog(url.href, result.inWorkBuddy)
+      const mode = resolveLinkMode(node && node.getData && node.getData('hyperlinkOpenMode'))
+      if (mode === 'browser') {
+        this.$bus.$emit('node_hyperlinkPreview', { url: url.href, title: '浏览器', browser: true })
+        return
+      }
+      if (mode === 'external') {
+        try {
+          const result = openExternalBrowser(url.href)
+          if (result && typeof result.then === 'function') result.then(opened => { if (opened === false) this.showManualCopyLinkDialog(url.href, true) }).catch(() => this.showManualCopyLinkDialog(url.href, true))
+          else if (!result) this.showManualCopyLinkDialog(url.href, isWorkBuddyContainer())
+        } catch (_) {
+          this.showManualCopyLinkDialog(url.href, isWorkBuddyContainer())
         }
         return
       }

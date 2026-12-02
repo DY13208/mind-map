@@ -52,6 +52,9 @@ const { isCollabV2Enabled } = require('./collabV2/flag')
 
 const host = process.env.HOST || '0.0.0.0'
 const port = Number(process.env.PORT || 1234)
+const browserGateway = require('./browserGateway').createBrowserGateway({
+  authenticateRequest, isAuthEnabled, isAllowedOrigin, isSuperAdminUser: roomAcl.isSuperAdminUser
+})
 const performanceDiagnostics = require('./performanceDiagnostics')
 performanceDiagnostics.start()
 let diagnosticsRuntime = () => ({ ready: false })
@@ -110,6 +113,7 @@ const server = http.createServer(async (request, response) => {
   performanceDiagnostics.observeHttp(request, response)
   try {
     const pathname = new URL(request.url, 'http://127.0.0.1').pathname
+    if (await browserGateway.handleHttp(request, response, pathname)) return
     const tusRequest = isTusPath(pathname)
     if (pathname === '/api/internal/ai-schedules/read' && await require('./aiScheduleRead').handle(request, response, { pool: getPool(), queryRoomNodes: require('./storage').queryRoomNodes })) return
     if (await handleMcpDeviceConfig(request, response)) return
@@ -277,6 +281,7 @@ function rejectUpgrade(socket, status, message) {
 
 server.on('upgrade', async (request, socket, head) => {
   try {
+    if (await browserGateway.handleUpgrade(request, socket, head)) return
     if (shouldHandleUpgrade(request.url || '')) {
       return
     }

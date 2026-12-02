@@ -5,7 +5,7 @@ const FIELD_GROUPS = {
   image: ['image', 'imageTitle', 'imageSize', 'imageOcrText', 'imageKnowledgeStatus', 'imageKnowledgeError'],
   icon: ['icon'],
   tag: ['tag'],
-  hyperlink: ['hyperlink', 'hyperlinkTitle'],
+  hyperlink: ['hyperlink', 'hyperlinkTitle', 'hyperlinkOpenMode'],
   mapRef: ['mapRef'],
   knowledgeFiles: ['knowledgeFiles'],
   textMentions: ['textMentions'],

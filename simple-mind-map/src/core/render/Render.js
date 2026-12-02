@@ -3574,7 +3574,7 @@ class Render {
   }
 
   //  设置节点超链接
-  setNodeHyperlink(node, link, title = '') {
+  setNodeHyperlink(node, link, title = '', openMode) {
     // 本地 file:// / 盘符路径不能跨端打开，禁止写入超链接（应走附件）
     if (link && isLocalFileReference(link)) {
       if (typeof console !== 'undefined' && console.warn) {
@@ -3590,7 +3590,8 @@ class Render {
     }
     this.setNodeDataRender(node, {
       hyperlink: link,
-      hyperlinkTitle: title
+      hyperlinkTitle: title,
+      ...(openMode === undefined ? {} : { hyperlinkOpenMode: ['auto', 'popup', 'browser', 'external'].includes(openMode) ? openMode : 'auto' })
     })
   }
 
