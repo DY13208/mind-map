@@ -1,105 +1,121 @@
 <template>
-  <main class="usagePage">
-    <header><div><p class="eyebrow">管理员</p><h1>使用统计</h1><p>了解谁在使用脑图，以及人工操作与 MCP 调用各自的情况。</p></div>
-      <el-button :loading="loading" icon="el-icon-refresh" @click="load">刷新</el-button></header>
-    <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
-    <template v-if="allowed">
-      <section class="filters" aria-label="统计筛选">
-        <label>时间范围 <el-select v-model="days" @change="resetAndLoad"><el-option v-for="n in [7,30,90]" :key="n" :label="'最近 '+n+' 天'" :value="n" /></el-select></label>
-        <label>操作来源 <el-select v-model="source" @change="resetAndLoad"><el-option label="全部来源" value="" /><el-option label="人工操作" value="human" /><el-option label="MCP" value="mcp" /><el-option label="来源不明" value="unknown" /></el-select></label>
-        <label>用户 ID <el-input v-model="user" clearable placeholder="留空查看全部用户" @keyup.enter.native="resetAndLoad" @clear="resetAndLoad" /></label>
-        <el-button type="primary" @click="resetAndLoad">查询</el-button>
-      </section>
-      <p class="note">按北京时间统计，明细保留 90 天。记录从 {{ time(data.startedAt) }} 开始采集，不补算过去的访问和调用。页面打开算一次访问，MCP 调用不计入人工活跃天数。</p>
-      <section class="cards" aria-label="使用概况"><div v-for="card in cards" :key="card.key" class="card"><span>{{ card.label }}</span><strong>{{ number(summary[card.key]) }}</strong></div></section>
-      <section class="panel"><h2>每日使用趋势</h2>
-        <el-table :data="data.daily || []" max-height="300" empty-text="所选范围暂无使用记录" size="small">
-          <el-table-column prop="day" label="日期" min-width="130" /><el-table-column prop="visits" label="人工访问" /><el-table-column prop="human_edits" label="人工编辑" /><el-table-column prop="mcp_calls" label="MCP 调用" />
-        </el-table>
-      </section>
-      <section class="panel"><div class="panelHeading"><h2>用户使用频率</h2><el-button v-if="user" size="mini" @click="user=''; resetAndLoad()">查看全部用户</el-button></div>
-        <el-table :data="data.users || []" size="small" empty-text="暂无用户" :default-sort="{prop:'last_active', order:'descending'}">
-          <el-table-column label="用户" min-width="160"><template slot-scope="s"><strong>{{ s.row.name }}</strong><small class="userId">{{ s.row.user_id }}</small></template></el-table-column>
-          <el-table-column label="人工活跃天数" min-width="115"><template slot-scope="s">{{ number(s.row.active_days) }}</template></el-table-column>
-          <el-table-column label="访问 / 人工编辑" min-width="130"><template slot-scope="s">{{ number(s.row.visits) }} / {{ number(s.row.human_edits) }}</template></el-table-column>
-          <el-table-column label="MCP 调用 / 编辑" min-width="140"><template slot-scope="s">{{ number(s.row.mcp_calls) }} / {{ number(s.row.mcp_edits) }}</template></el-table-column>
-          <el-table-column label="最后活动" min-width="175"><template slot-scope="s">{{ time(s.row.last_active) }}</template></el-table-column>
-          <el-table-column label="操作" width="90"><template slot-scope="s"><el-button type="text" @click="user=s.row.user_id; resetAndLoad()">查看记录</el-button></template></el-table-column>
-        </el-table>
-        <div class="paging"><el-button size="mini" :disabled="!userOffset || loading" @click="userOffset-=100; loadReport()">上一页</el-button><span>第 {{ userOffset/100+1 }} 页</span><el-button size="mini" :disabled="(data.users || []).length < 100 || loading" @click="userOffset+=100; loadReport()">下一页</el-button></div>
-      </section>
-      <section class="panel"><h2>做了什么</h2><p class="note">MCP 调用次数与其产生的编辑操作分开统计；一次工具调用可能修改多个节点。编辑次数代表提交成功的操作数。</p>
-        <el-table :data="data.actions || []" max-height="330" size="small" empty-text="暂无操作">
-          <el-table-column label="来源" width="110"><template slot-scope="s"><span class="source" :class="s.row.source">{{ sourceName(s.row.source) }}</span></template></el-table-column>
-          <el-table-column label="操作 / 工具" min-width="210"><template slot-scope="s">{{ action(s.row.action) }}</template></el-table-column>
-          <el-table-column prop="count" label="次数" /><el-table-column prop="errors" label="错误次数" /><el-table-column label="平均调用耗时"><template slot-scope="s">{{ s.row.average_ms == null ? '—' : number(s.row.average_ms)+' ms' }}</template></el-table-column>
-        </el-table>
-      </section>
-      <section class="panel"><h2>操作时间线{{ user ? ' · '+user : '' }}</h2><p class="note">仅展示账号、操作类型、目标脑图与结果，不采集节点正文、工具参数或附件内容。</p>
-        <el-table :data="events" size="small" empty-text="暂无记录">
-          <el-table-column label="时间" min-width="175"><template slot-scope="s">{{ time(s.row.created_at) }}</template></el-table-column>
-          <el-table-column prop="user_name" label="用户" min-width="110" /><el-table-column label="来源" width="110"><template slot-scope="s"><span class="source" :class="s.row.source">{{ sourceName(s.row.source) }}</span></template></el-table-column>
-          <el-table-column label="操作" min-width="160"><template slot-scope="s">{{ action(s.row.action) }}</template></el-table-column>
-          <el-table-column label="目标脑图" min-width="170"><template slot-scope="s">{{ s.row.map_title || s.row.room_key || '—' }}</template></el-table-column>
-          <el-table-column label="结果" width="90"><template slot-scope="s"><span :class="{failed:s.row.outcome==='error'}">{{ s.row.outcome==='error' ? '错误' : '成功' }}</span></template></el-table-column>
-        </el-table>
-        <div class="paging"><el-button size="mini" :disabled="!eventOffset || loading" @click="eventOffset-=50; loadEvents()">上一页</el-button><span>第 {{ eventOffset/50+1 }} 页</span><el-button size="mini" :disabled="!hasMore || loading" @click="eventOffset+=50; loadEvents()">下一页</el-button></div>
-      </section>
-    </template>
+  <main class="cb usageDashboard" :data-palette="palette" :data-theme="theme" :aria-busy="loading" @keydown.esc="filtersOpen && closeFilters()">
+    <div class="dashboardMesh" aria-hidden="true" />
+    <nav class="usageDock" :style="{left:dockCenter}" aria-label="统计页面导航">
+      <button v-for="item in views" :key="item.id" :aria-label="item.label" :title="item.label" :aria-current="view===item.id ? 'page' : null" @click="view=item.id"><i :class="item.icon" aria-hidden="true" /><span>{{ item.label }}</span></button>
+      <span class="dockDivider" /><button :title="theme==='dark'?'切换浅色':'切换深色'" aria-label="切换明暗主题" @click="toggleTheme"><i :class="theme==='dark'?'el-icon-sunny':'el-icon-moon'" /></button>
+      <button title="返回脑图列表" aria-label="返回脑图列表" @click="goHome"><i class="el-icon-back" /></button>
+    </nav>
+    <div class="usageCanvas">
+      <header class="dashboardHeader">
+        <button class="dashboardBrand" @click="view='overview'" aria-label="WCPD 使用统计首页"><span><WcpdLogoMark /></span><div><strong>WCPD</strong><small>使用分析工作台</small></div></button>
+        <div v-if="allowed && showDataControls" class="sourceTabs headerSources" role="group" aria-label="操作来源"><button v-for="item in sourceOptions" :key="item.id" :aria-pressed="source===item.id" @click="setSource(item.id)">{{ item.label }}</button></div>
+        <div class="dashboardUtilities"><el-popover placement="bottom-end" width="290" trigger="click"><div class="usageNotices"><h3>数据说明</h3><p>采集开始：{{ time(data.startedAt) }}</p><p>人工与 MCP 按已认证的调用入口分别计数。共享 MCP 凭证归入服务账号。</p><p v-if="value('tool_errors')">当前范围有 {{ number(value('tool_errors')) }} 次 MCP 工具错误，可在工具分析中查看。</p><p v-if="value('unknown_edits')">有 {{ number(value('unknown_edits')) }} 条来源不明的编辑，未归入人工或 MCP。</p></div><button slot="reference" class="roundButton" aria-label="数据说明" title="数据说明"><i class="el-icon-bell" /><b v-if="value('tool_errors') || value('unknown_edits')" /></button></el-popover><UserAvatar v-if="owner" :person="owner" :size="34" fallback="管" /></div>
+      </header>
+      <div class="pageHeading"><h1>{{ title }}</h1><span class="adminPill"><i />管理员视图</span><span v-if="showDataControls" class="updateStamp">{{ updatedAt ? '更新于 '+clock(updatedAt) : '等待加载' }}</span></div>
+      <div v-if="error" class="dashboardAlert" role="alert"><i class="el-icon-warning-outline" />{{ error }}<button v-if="allowed" @click="load">重试</button></div>
+      <template v-if="allowed">
+        <section v-if="showDataControls" class="dashboardToolbar" aria-label="统计筛选">
+          <span class="filterSummary">最近 {{ days }} 天 · {{ user || '全部用户' }}</span>
+          <span class="periodLabel"><i class="el-icon-time" />{{ model.start }} — {{ model.today }}</span>
+          <div class="toolbarActions"><button ref="filterButton" type="button" class="cb-btn cb-btn-sm usageFilterToggle" :aria-expanded="filtersOpen?'true':'false'" aria-controls="usage-filter-panel" @click="toggleFilters"><i class="el-icon-s-operation" />筛选<span v-if="filterCount" class="filterCount">{{ filterCount }}</span><i :class="filtersOpen?'el-icon-arrow-up':'el-icon-arrow-down'" /></button><button v-if="view!=='activity'" class="cb-btn cb-btn-sm" @click="view='activity'"><i class="el-icon-tickets" />查看记录</button><button class="cb-btn cb-btn-sm" :disabled="loading" aria-label="刷新数据" @click="load"><i class="el-icon-refresh" :class="{'is-loading':loading}" /></button><button class="cb-btn cb-btn-ink cb-btn-sm" :disabled="!loaded || loading" @click="prepareExport"><i class="el-icon-download" />导出{{ view==='users'?'当前页':'' }}</button></div>
+        </section>
+        <form v-if="showDataControls && filtersOpen" id="usage-filter-panel" class="queryBar usageFilterPanel" aria-label="统计筛选条件" @submit.prevent="applyFilters" @keydown.esc.stop.prevent="closeFilters"><label>时间范围<span class="usagePeriodSelect"><select ref="filterPeriod" v-model.number="draftDays"><option v-for="n in [7,30,90]" :key="n" :value="n">最近 {{ n }} 天</option></select><i class="el-icon-arrow-down" aria-hidden="true" /></span></label><label class="userFilter">用户账号<div><i class="el-icon-search" /><input v-model="draftUser" placeholder="全部用户，或输入用户 ID" aria-label="按用户 ID 筛选" /><button v-if="draftUser" type="button" aria-label="清除用户筛选" @click="draftUser=''"><i class="el-icon-close" /></button></div></label><div class="filterPanelActions"><button type="button" class="cb-btn cb-btn-sm" @click="resetFilters">重置</button><button type="button" class="cb-btn cb-btn-sm" @click="closeFilters">取消</button><button type="submit" class="cb-btn cb-btn-ink cb-btn-sm">应用筛选</button></div><small class="subtle">北京时间 · 明细保留 90 天</small></form>
+        <div v-if="showDataControls && loading && !loaded" class="dashboardSkeleton" role="status"><div v-for="n in 4" :key="n" /><p>正在加载真实统计数据…</p></div>
+        <div v-else-if="showDataControls && !loaded" class="chartEmpty">统计数据尚未加载，请重试。</div>
+        <template v-else>
+          <section v-if="view==='overview'" aria-label="统计总览">
+            <UsageOverview :model="model" :summary="summary" @navigate="view=$event" @source="setSource" />
+            <div class="secondaryMetrics"><span>MCP 使用账号 <b>{{ number(value('mcp_users')) }}</b></span><span>MCP 编辑 <b>{{ number(value('mcp_edits')) }}</b></span><span>MCP 工具错误 <b>{{ number(value('tool_errors')) }}</b></span><span>来源不明的编辑 <b>{{ number(value('unknown_edits')) }}</b></span></div>
+            <div class="analysisHeading"><div><span class="eyebrow">ANALYTICS BENTO</span><h2>深入分析</h2></div><p>从编辑增长、每小时活动、操作分类和一周节律看使用情况。</p></div>
+            <UsageBento :model="model" :summary="summary" @inspect="inspectAction" />
+          </section>
+          <section v-if="view==='users'" class="cb-pane dataPanel cb-enter">
+            <div class="sectionHead"><div><h2>用户使用频率</h2><p class="subtle">仅 MCP 调用不会增加人工活跃天数，未活跃账号也保留在列表中。</p></div><label class="tableSearch"><i class="el-icon-search" /><input v-model="userSearch" placeholder="搜索当前页姓名或账号" aria-label="搜索当前页用户" /></label></div>
+            <UsageUserPagination :total="usersTotal" :page="userOffset/userPageSize+1" :page-size="userPageSize" :loading="loading" @page="pageUsers" @size="resizeUsers" />
+            <div class="tableScroll usageUsersTable"><table class="usageTable"><thead><tr><th>用户</th><th>人工活跃天数</th><th>访问 / 人工编辑</th><th>MCP 调用 / 编辑</th><th>最后活动</th><th /></tr></thead><tbody><tr v-for="row in shownUsers" :key="row.user_id" tabindex="0" @click="inspectUser(row)" @keydown.enter="inspectUser(row)"><td><span class="tablePerson"><UserAvatar :person="{name:row.name,avatar:row.avatar}" :size="30" /><span><strong>{{ userName(row) }}</strong><small>{{ row.user_id }}</small></span></span></td><td>{{ number(row.active_days) }} 天</td><td>{{ number(row.visits) }} / {{ number(row.human_edits) }}</td><td>{{ number(row.mcp_calls) }} / {{ number(row.mcp_edits) }}</td><td>{{ time(row.last_active) }}</td><td><button class="rowAction" @click.stop="inspectUser(row)" :aria-label="'查看 '+row.name+' 的详情'"><i class="el-icon-right" /></button></td></tr><tr v-if="!shownUsers.length"><td colspan="6" class="tableEmpty">当前页没有匹配的用户</td></tr></tbody></table></div>
+            <UsageUserPagination :total="usersTotal" :page="userOffset/userPageSize+1" :page-size="userPageSize" :loading="loading" @page="pageUsers" @size="resizeUsers" />
+          </section>
+          <section v-if="view==='tools'" class="cb-pane dataPanel cb-enter">
+            <div class="sectionHead"><div><h2>操作与工具表现</h2><p class="subtle">一次 MCP 工具调用可产生多次编辑，调用事件与编辑事件分开记录。</p></div><span class="metricBadge">前 50 类操作</span></div>
+            <div class="tableScroll"><table class="usageTable"><thead><tr><th>操作 / 工具</th><th>来源</th><th>事件类型</th><th>次数</th><th>错误次数</th><th>平均耗时</th><th /></tr></thead><tbody><tr v-for="row in model.actions" :key="row.key" tabindex="0" @click="inspectAction(row)" @keydown.enter="inspectAction(row)"><td><strong>{{ row.name }}</strong></td><td><span class="sourceBadge" :class="row.source">{{ sourceName(row.source) }}</span></td><td>{{ kindName(row.kind) }}</td><td>{{ number(row.count) }}</td><td :class="{failed:row.errors}">{{ number(row.errors) }}</td><td>{{ row.average_ms==null?'—':number(row.average_ms)+' ms' }}</td><td><i class="el-icon-right" /></td></tr><tr v-if="!model.actions.length"><td colspan="7" class="tableEmpty">当前范围暂无操作记录</td></tr></tbody></table></div>
+          </section>
+          <section v-if="view==='activity'" class="cb-pane dataPanel cb-enter">
+            <div class="sectionHead"><div><h2>操作时间线</h2><p class="subtle">查看谁在什么时候访问或编辑了哪个脑图，以及执行了哪些 MCP 工具。</p></div><span class="metricBadge">{{ sourceName(source) }}</span></div>
+            <div class="tableScroll"><table class="usageTable"><thead><tr><th>时间</th><th>用户</th><th>来源</th><th>操作</th><th>目标脑图</th><th>结果</th></tr></thead><tbody><tr v-for="(row,i) in events" :key="i" tabindex="0" @click="inspectEvent(row)" @keydown.enter="inspectEvent(row)"><td>{{ time(row.created_at) }}</td><td><strong>{{ row.user_name }}</strong><small class="blockMuted">{{ row.user_id }}</small></td><td><span class="sourceBadge" :class="row.source">{{ sourceName(row.source) }}</span></td><td>{{ action(row.action) }}</td><td class="mapCell" :title="row.room_key">{{ row.map_title || row.room_key || '—' }}</td><td><span class="outcome" :class="row.outcome"><i />{{ row.outcome==='error'?'错误':'成功' }}</span></td></tr><tr v-if="!events.length"><td colspan="6" class="tableEmpty">当前范围暂无记录</td></tr></tbody></table></div>
+            <div class="tableFooter"><span>每页最多 50 条记录</span><div class="paging"><button :disabled="!eventOffset || loading" @click="pageEvents(-1)"><i class="el-icon-arrow-left" /></button><span>第 {{ eventOffset/50+1 }} 页</span><button :disabled="!hasMore || loading" @click="pageEvents(1)"><i class="el-icon-arrow-right" /></button></div></div>
+          </section>
+          <section v-if="view==='settings'" class="usageSettings cb-enter">
+            <article class="cb-pane settingsCard"><h2>外观</h2><p>保留模板的四种配色，与 WCPD 明暗主题联动。</p><div class="themeOptions"><button :aria-pressed="theme==='light'" @click="setTheme('light')"><i class="el-icon-sunny" />浅色</button><button :aria-pressed="theme==='dark'" @click="setTheme('dark')"><i class="el-icon-moon" />深色</button></div><div class="paletteOptions"><button v-for="item in palettes" :key="item.id" :aria-pressed="palette===item.id" @click="setPalette(item.id)"><span><i v-for="color in item.colors" :key="color" :style="{background:color}" /></span><strong>{{ item.label }}</strong><i v-if="palette===item.id" class="el-icon-check" /></button></div></article>
+            <article class="cb-pane settingsCard"><h2>账号与权限</h2><div class="settingsIdentity"><UserAvatar :person="owner || {}" :size="48" /><div><strong>{{ owner && owner.name }}</strong><p>{{ owner && owner.id }}</p></div><span class="adminPill">管理员</span></div><p>只有已配置的管理员可以查看全员统计。MCP 凭证不能读取此看板。</p></article>
+            <article class="cb-pane settingsCard"><h2>统计口径</h2><dl class="settingsDefinitions"><div><dt>采集开始</dt><dd>{{ time(data.startedAt) }}</dd></div><div><dt>人工活跃天</dt><dd>发生页面访问或人工编辑的自然日</dd></div><div><dt>编辑次数</dt><dd>提交成功的操作数，不是修改的节点数</dd></div><div><dt>MCP 调用</dt><dd>实际执行的工具调用，单独记录返回错误</dd></div><div><dt>时间与保留</dt><dd>北京时间，明细保留 90 天</dd></div><div><dt>不采集的内容</dt><dd>节点正文、工具参数、附件正文</dd></div></dl></article>
+          </section>
+        </template>
+        <footer v-if="showDataControls" class="dashboardFootnote"><i class="el-icon-info" />自 {{ time(data.startedAt) }} 开始采集。暂无完整历史对比时，不展示虚构的增长率或预测。</footer>
+      </template>
+    </div>
+    <el-drawer :visible.sync="drawerOpen" :append-to-body="true" :size="'min(480px, 100vw)'" :title="drawerTitle" custom-class="usageDetailsDrawer">
+      <div class="cb drawerContent" :data-theme="theme" :data-palette="palette">
+        <p v-if="drawerError" class="failed" role="alert">{{ drawerError }}</p><p v-if="drawerLoading" role="status">正在加载记录…</p>
+        <template v-if="drawerRow"><dl class="detailDefinitions"><div v-for="(value,key) in drawerFacts" :key="key"><dt>{{ key }}</dt><dd>{{ value }}</dd></div></dl></template>
+        <h3 v-if="drawerKind!=='event'">相关活动</h3><ol class="detailTimeline"><li v-for="(row,i) in drawerEvents" :key="i"><span class="timelineDot" :class="row.source" /><div><strong>{{ action(row.action) }}</strong><small>{{ time(row.created_at) }} · {{ sourceName(row.source) }}</small><p>{{ row.map_title || row.room_key || '未关联具体脑图' }}</p><span class="outcome" :class="row.outcome">{{ row.outcome==='error'?'错误':'成功' }}</span></div></li></ol><p v-if="!drawerLoading && !drawerEvents.length && drawerKind!=='event'" class="subtle">当前范围暂无记录</p><div v-if="drawerKind!=='event'" class="paging"><button :disabled="!drawerOffset || drawerLoading" @click="loadDrawer(drawerOffset-50)">上一页</button><button :disabled="!drawerMore || drawerLoading" @click="loadDrawer(drawerOffset+50)">下一页</button></div>
+      </div>
+    </el-drawer>
+    <el-dialog :visible.sync="exportOpen" top="5vh" title="导出统计数据" width="min(720px, 94vw)" :append-to-body="true" custom-class="usageExportDialog"><p>已生成当前视图的 CSV。若 WorkBuddy 未触发下载，可复制下方内容保存。</p><textarea v-model="exportCsv" readonly aria-label="CSV 统计数据" /><span slot="footer"><el-button @click="copyExport">复制 CSV</el-button><el-button type="primary" @click="downloadExport">下载 CSV</el-button></span></el-dialog>
   </main>
 </template>
 <script>
 import { productRequest } from '@/services/productHttp'
 import { getCurrentUser } from '@/utils/auth'
-const LABELS = { 'map.open':'打开脑图', 'map.replace':'导入或替换脑图', 'map.update':'更新脑图信息', 'node.insert':'新增节点', 'node.update':'修改节点', 'node.delete':'删除节点', 'node.move':'移动节点', 'node.batch':'批量修改节点', 'operation.undo':'撤销操作', 'operation.redo':'重做操作' }
+import { shellTheme, setShellThemeMode, toggleShellTheme } from '@/utils/shellTheme'
+import { withShell } from '@/utils/shellMode'
+import { dashboardData, actionLabel, sourceLabel, numberValue } from '@/utils/usageDashboard'
+import UserAvatar from '@/components/UserAvatar.vue'
+import WcpdLogoMark from '@/components/WcpdLogoMark.vue'
+import UsageOverview from './components/usage/UsageOverview.vue'
+import UsageBento from './components/usage/UsageBento.vue'
+import UsageUserPagination from './components/usage/UsageUserPagination.vue'
+import './components/usage/corbel.css'
+import './components/usage/dashboard.css'
+const PALETTES=[{id:'mono',label:'黑白',colors:['#121212','#b4b4af','#fcfcfb']},{id:'pastel',label:'柔彩',colors:['#a9d2f1','#a7e1ca','#f6b4a3']},{id:'ocean',label:'海洋',colors:['#173f5f','#9fcbef','#9fdce0']},{id:'sage',label:'鼠尾草',colors:['#2f6b4f','#bfe0c4','#ece2a8']}]
+function initialPalette(){try{const p=localStorage.getItem('wcpd-usage-palette');return PALETTES.some(x=>x.id===p)?p:'mono'}catch(_){return 'mono'}}
 export default {
-  name: 'UsagePage',
-  data: () => ({ allowed:false, loading:false, error:'', days:30, source:'', user:'', userOffset:0, eventOffset:0, data:{}, events:[], hasMore:false }),
-  computed: {
-    summary() { return this.data.summary || {} },
-    cards() { return [{key:'human_users',label:'人工活跃用户'},{key:'visits',label:'人工访问次数'},{key:'human_edits',label:'人工编辑次数'},{key:'mcp_users',label:'MCP 使用账号'},{key:'mcp_calls',label:'MCP 调用次数'},{key:'mcp_edits',label:'MCP 编辑次数'},{key:'tool_errors',label:'MCP 错误次数'},{key:'unknown_edits',label:'来源不明的编辑'}] }
+  name:'UsagePage',components:{UserAvatar,WcpdLogoMark,UsageOverview,UsageBento,UsageUserPagination},
+  data:()=>({dockCenter:'50%',allowed:false,owner:null,loaded:false,loading:false,error:'',view:'overview',days:30,draftDays:30,filtersOpen:false,source:'',user:'',draftUser:'',userSearch:'',userOffset:0,userPageSize:20,eventOffset:0,data:{},events:[],hasMore:false,updatedAt:null,palette:initialPalette(),palettes:PALETTES,
+    sourceOptions:[{id:'',label:'全部'},{id:'human',label:'人工操作'},{id:'mcp',label:'MCP'},{id:'unknown',label:'来源不明'}],
+    views:[{id:'overview',label:'总览',icon:'el-icon-data-analysis'},{id:'users',label:'用户',icon:'el-icon-user'},{id:'activity',label:'活动',icon:'el-icon-time'},{id:'tools',label:'工具',icon:'el-icon-connection'},{id:'settings',label:'设置',icon:'el-icon-setting'}],
+    drawerOpen:false,drawerLoading:false,drawerError:'',drawerKind:'',drawerRow:null,drawerEvents:[],drawerOffset:0,drawerMore:false,exportOpen:false,exportCsv:''}),
+  computed:{
+    filterCount(){return (this.days!==30?1:0)+(this.user?1:0)},
+    showDataControls(){return ['overview','users','activity','tools'].includes(this.view)},
+    summary(){return this.data.summary || {}},model(){return dashboardData(this.data,this.days)},theme(){return shellTheme.theme},
+    title(){return {overview:'使用统计',users:'用户分析',activity:'操作记录',tools:'工具分析',settings:'工作台设置'}[this.view]},
+    usersTotal(){return Number(this.data.usersTotal)||0},
+    shownUsers(){const q=this.userSearch.trim().toLowerCase();return (this.data.users||[]).filter(row=>!q||(row.name+' '+row.user_id).toLowerCase().includes(q))},
+    drawerTitle(){if(this.drawerKind==='user')return this.userName(this.drawerRow);if(this.drawerKind==='action')return this.action(this.drawerRow.action);return '操作详情'},
+    drawerFacts(){const r=this.drawerRow || {};if(this.drawerKind==='user')return {'账号':r.user_id,'人工活跃天数':this.number(r.active_days),'人工访问 / 编辑':this.number(r.visits)+' / '+this.number(r.human_edits),'MCP 调用 / 编辑':this.number(r.mcp_calls)+' / '+this.number(r.mcp_edits),'最后活动':this.time(r.last_active)};if(this.drawerKind==='action')return {'操作':this.action(r.action),'来源':this.sourceName(r.source),'事件类型':this.kindName(r.kind),'次数':this.number(r.count),'错误次数':this.number(r.errors),'平均调用耗时':r.average_ms==null?'—':this.number(r.average_ms)+' ms'};return {'用户':r.user_name,'账号':r.user_id,'时间':this.time(r.created_at),'来源':this.sourceName(r.source),'操作':this.action(r.action),'脑图':r.map_title||r.room_key||'—','结果':r.outcome==='error'?'错误':'成功','耗时':r.duration_ms==null?'—':this.number(r.duration_ms)+' ms'} }
   },
-  created() {
-    this.allowed = getCurrentUser()?.superAdmin === true
-    if (this.allowed) this.load()
-    else this.error = '仅管理员可以查看全部用户的使用统计'
-  },
-  beforeDestroy() { this._generation = (this._generation || 0) + 1 },
-  methods: {
-    query(offset) { return new URLSearchParams({days:String(this.days),source:this.source,user:this.user.trim(),offset:String(offset)}).toString() },
-    resetAndLoad() { this.userOffset=0; this.eventOffset=0; this.load() },
-    async load() {
-      const generation = this._generation = (this._generation || 0) + 1
-      this.loading=true; this.error=''
-      try {
-        const [data, events] = await Promise.all([productRequest('/api/admin/usage?'+this.query(this.userOffset)), productRequest('/api/admin/usage/events?'+this.query(this.eventOffset))])
-        if (generation !== this._generation) return
-        this.data=data; this.events=events.items; this.hasMore=events.hasMore
-      } catch (err) { if (generation===this._generation) this.error = err.statusCode===403 ? '仅管理员可以查看使用统计' : (err.message || '统计加载失败，请重试') }
-      finally { if (generation===this._generation) this.loading=false }
-    },
-    loadReport() { return this.load() },
-    loadEvents() { return this.load() },
-    number(n) { return Number(n || 0).toLocaleString('zh-CN') },
-    time(value) { return value ? new Date(value).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}) : '—' },
-    sourceName(value) { return {human:'人工',mcp:'MCP',unknown:'来源不明'}[value] || '来源不明' },
-    action(value) { return LABELS[value] || value }
+  watch:{drawerOpen(value){if(!value && this._drawerRequest)this._drawerRequest.abort()},view(){this.filtersOpen=false;this.userSearch='';this.$nextTick(()=>{if(this.$el.getBoundingClientRect().top<0)this.$el.scrollIntoView({block:'start'})})}},
+  created(){this.owner=getCurrentUser();this.allowed=this.owner?.superAdmin===true;if(this.allowed)this.load();else this.error='仅管理员可以查看全部用户的使用统计'},
+  mounted(){this._dockObserver=typeof ResizeObserver!=='undefined'?new ResizeObserver(this.updateDockPosition):null;this._dockObserver?.observe(this.$el);if(this.$el.parentElement)this._dockObserver?.observe(this.$el.parentElement);window.addEventListener('resize',this.updateDockPosition);this.updateDockPosition()},
+  beforeDestroy(){this._dockObserver?.disconnect();window.removeEventListener('resize',this.updateDockPosition);this._generation=(this._generation||0)+1;if(this._request)this._request.abort();if(this._drawerRequest)this._drawerRequest.abort();if(this._downloadUrl)URL.revokeObjectURL(this._downloadUrl)},
+  methods:{
+    updateDockPosition(){const rect=this.$el.getBoundingClientRect();this.dockCenter=(Math.max(0,rect.left)+Math.min(window.innerWidth,rect.right))/2+'px'},
+    value(key){return numberValue(this.summary[key])},number(n){return Number(n||0).toLocaleString('zh-CN')},action:actionLabel,sourceName(source){return source===''?'全部来源':sourceLabel(source)},
+    kindName(kind){return {visit:'页面访问',edit:'编辑操作',tool:'工具调用'}[kind] || kind},time(v){return v?new Date(v).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'—'},clock(v){return new Date(v).toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})},userName(r){return r?.user_id==='mcp-service'?'MCP 服务账号':r?.name||r?.user_id||'用户'},
+    query(offset,extra={}){return new URLSearchParams({days:String(this.days),source:this.source,user:this.user,offset:String(offset),pageSize:String(this.userPageSize),...extra}).toString()},
+    toggleFilters(){if(!this.filtersOpen){this.draftDays=this.days;this.draftUser=this.user}this.filtersOpen=!this.filtersOpen;if(this.filtersOpen)this.$nextTick(()=>this.$refs.filterPeriod?.focus())},
+    closeFilters(){this.filtersOpen=false;this.$nextTick(()=>this.$refs.filterButton?.focus())},
+    resetFilters(){this.draftDays=30;this.draftUser='';this.applyFilters()},
+    applyFilters(){this.days=this.draftDays;this.user=this.draftUser.trim();this.userOffset=0;this.eventOffset=0;this.closeFilters();this.load()},setSource(source){this.filtersOpen=false;this.source=source;this.userOffset=0;this.eventOffset=0;this.load()},
+    async load(userOffset){const targetOffset=Number.isInteger(userOffset)?userOffset:this.userOffset;const generation=this._generation=(this._generation||0)+1;if(this._request)this._request.abort();const request=this._request=new AbortController();this.loading=true;this.error='';try{const [data,events]=await Promise.all([productRequest('/api/admin/usage?'+this.query(targetOffset),{signal:request.signal}),productRequest('/api/admin/usage/events?'+this.query(this.eventOffset),{signal:request.signal})]);if(generation!==this._generation)return;this.userOffset=targetOffset;this.data=data;this.events=events.items||[];this.hasMore=!!events.hasMore;this.updatedAt=new Date().toISOString();this.loaded=true}catch(err){if(generation===this._generation && err.name!=='AbortError')this.error=err.statusCode===403?'仅管理员可以查看使用统计':err.message||'统计加载失败'}finally{if(generation===this._generation)this.loading=false}},
+    pageUsers(page){if(this.loading)return;const last=Math.max(1,Math.ceil(this.usersTotal/this.userPageSize));this.load((Math.max(1,Math.min(last,page))-1)*this.userPageSize)},resizeUsers(size){if(this.loading||size===this.userPageSize)return;this.userPageSize=size;this.userOffset=0;this.load()},pageEvents(step){this.eventOffset=Math.max(0,this.eventOffset+step*50);this.load()},
+    toggleTheme:toggleShellTheme,setTheme:setShellThemeMode,setPalette(value){this.palette=value;try{localStorage.setItem('wcpd-usage-palette',value)}catch(_){this.$message.info('配色已应用，当前环境无法保存偏好')}},goHome(){this.$router.push(withShell('/files',this.$route))},
+    inspectUser(row){this.drawerKind='user';this.drawerRow=row;this.drawerOpen=true;this.loadDrawer(0)},inspectAction(row){this.drawerKind='action';this.drawerRow=row;this.drawerOpen=true;this.loadDrawer(0)},inspectEvent(row){if(this._drawerRequest)this._drawerRequest.abort();this.drawerKind='event';this.drawerRow=row;this.drawerEvents=[];this.drawerLoading=false;this.drawerError='';this.drawerOpen=true},
+    async loadDrawer(offset){if(this._drawerRequest)this._drawerRequest.abort();const request=this._drawerRequest=new AbortController();this.drawerOffset=offset;this.drawerLoading=true;this.drawerEvents=[];this.drawerError='';const extra=this.drawerKind==='user'?{user:this.drawerRow.user_id}:{action:this.drawerRow.action,source:this.drawerRow.source};try{const data=await productRequest('/api/admin/usage/events?'+this.query(offset,extra),{signal:request.signal});if(request!==this._drawerRequest||!this.drawerOpen)return;this.drawerEvents=data.items||[];this.drawerMore=!!data.hasMore}catch(err){if(request===this._drawerRequest&&err.name!=='AbortError')this.drawerError='记录加载失败，请稍后重试'}finally{if(request===this._drawerRequest)this.drawerLoading=false}},
+    prepareExport(){const rows=[['WCPD 使用统计',this.title],['日期范围',this.model.start,this.model.today],['来源',this.sourceName(this.source)],['用户',this.user||'全部用户'],[]];if(this.view==='users'){rows.push(['当前页用户','账号','人工活跃天数','人工访问','人工编辑','MCP 调用','MCP 编辑','最后活动']);for(const r of this.shownUsers)rows.push([r.name,r.user_id,r.active_days||0,r.visits||0,r.human_edits||0,r.mcp_calls||0,r.mcp_edits||0,this.time(r.last_active)])}else if(this.view==='activity'){rows.push(['当前页时间','用户','账号','来源','操作','脑图','结果']);for(const r of this.events)rows.push([this.time(r.created_at),r.user_name,r.user_id,this.sourceName(r.source),this.action(r.action),r.map_title||r.room_key,r.outcome])}else{rows.push(['指标','数值']);for(const [key,label] of [['human_users','人工活跃用户'],['visits','人工访问'],['human_edits','人工编辑'],['mcp_users','MCP 使用账号'],['mcp_calls','MCP 调用'],['mcp_edits','MCP 编辑'],['tool_errors','MCP 错误'],['unknown_edits','来源不明编辑']])rows.push([label,this.value(key)]);rows.push([],['日期','人工访问','人工编辑','MCP 编辑','MCP 调用']);for(const r of this.model.daily)rows.push([r.day,r.visits,r.human_edits,r.mcp_edits,r.mcp_calls]);rows.push([],['操作','来源','类型','次数','错误次数','平均耗时 ms']);for(const r of this.model.actions)rows.push([r.name,this.sourceName(r.source),this.kindName(r.kind),r.count,r.errors,r.average_ms??''])}this.exportCsv=rows.map(row=>row.map(v=>'"'+String(v??'').replace(/^\s*[=+@-]/,"'$&").replace(/"/g,'""')+'"').join(',')).join('\r\n');this.exportOpen=true},
+    downloadExport(){try{if(this._downloadUrl)URL.revokeObjectURL(this._downloadUrl);const url=this._downloadUrl=URL.createObjectURL(new Blob(['\ufeff'+this.exportCsv],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='wcpd-usage-'+this.model.today+'.csv';document.body.appendChild(a);a.click();a.remove()}catch(_){this.$message.warning('下载未能启动，请复制 CSV 内容保存')}},
+    async copyExport(){try{await navigator.clipboard.writeText(this.exportCsv);this.$message.success('CSV 已复制')}catch(_){this.$message.info('请选中上方 CSV 手动复制')}}
   }
 }
 </script>
-<style scoped>
-.usagePage { max-width:1280px; margin:auto; padding:28px; color:#24352e; }
-header,.panelHeading { display:flex; justify-content:space-between; align-items:center; gap:16px; }
-h1 { font-size:26px; margin:4px 0 10px; } header p { color:#66766d; margin:0; font-size:14px; }
-.eyebrow { color:#087854; font-weight:600; } .filters { display:flex; flex-wrap:wrap; align-items:flex-end; gap:16px; margin-top:26px; }
-.filters label { display:flex; flex-direction:column; gap:7px; font-size:13px; } .filters .el-select { width:150px; }
-.note { color:#738078; font-size:12px; line-height:1.8; margin:14px 0; }
-.cards { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px; margin:20px 0; }
-.card,.panel { border:1px solid #e2e8e4; border-radius:12px; background:#fff; padding:20px; }
-.card span { color:#63756b; font-size:13px; } .card strong { display:block; margin-top:12px; font-size:28px; color:#087854; }
-.panel { margin-top:20px; } h2 { margin:0 0 14px; font-size:17px; } .panelHeading h2 { margin:0; }.panelHeading { margin-bottom:14px; }
-.userId { display:block; color:#87928b; font-size:11px; } .source { padding:3px 8px; border-radius:5px; font-size:12px; background:#f2f3f5; }
-.source.human { color:#087854; background:#e8f5ee; } .source.mcp { color:#7255a4; background:#f0eafa; } .failed { color:#c34343; }
-.paging { display:flex; align-items:center; justify-content:flex-end; gap:12px; margin-top:16px; font-size:12px; color:#738078; }
-@media(max-width:760px) { .usagePage { padding:16px; } .cards { grid-template-columns:repeat(2,minmax(0,1fr)); }.panel { padding:12px; } }
-</style>

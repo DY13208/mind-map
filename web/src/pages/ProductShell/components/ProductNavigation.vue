@@ -28,6 +28,9 @@
     <router-link v-if="isAdmin" :to="navigationTarget('/admin/usage')" title="使用统计" aria-label="使用统计" @click.native="notifyNavigation">
       <i class="el-icon-data-analysis" aria-hidden="true"></i><span>使用统计</span>
     </router-link>
+    <router-link v-if="isAdmin" :to="navigationTarget('/admin/workbuddy')" title="WB 信息" aria-label="WB 信息" data-testid="nav-workbuddy" @click.native="notifyNavigation">
+      <i class="el-icon-connection" aria-hidden="true"></i><span>WB 信息</span>
+    </router-link>
     <router-link :to="navigationTarget('/ai-tools')" title="AI 工具" aria-label="AI 工具" data-testid="nav-ai-tools" @click.native="notifyNavigation">
       <i class="el-icon-magic-stick" aria-hidden="true"></i><span>AI 工具</span>
     </router-link>

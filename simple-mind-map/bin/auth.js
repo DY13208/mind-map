@@ -20,6 +20,8 @@ const OAUTH_PROVIDER_WECOM = 'wecom'
 const OAUTH_PROVIDER_ONEID = 'oneid'
 const OAUTH_PROVIDER_WORKBUDDY = 'workbuddy'
 const OAUTH_PROVIDER_WORKBUDDY_LINK = 'workbuddy-link'
+const OAUTH_PROVIDER_WORKBUDDY_TOOL = 'workbuddy-tool'
+const codeBuddyGrants = new Map()
 
 let authPool = null
 let authInitialization = null
@@ -815,6 +817,13 @@ function appRedirectUrl(returnTo = '/', error = '') {
   return url.toString()
 }
 
+function codeBuddyToolReturnUrl(returnTo, error) {
+  const url = new URL(safeReturnTo(returnTo || '/admin/workbuddy'), config.appOrigin)
+  if (error) url.searchParams.set('codebuddy_error', error)
+  else url.searchParams.set('codebuddy', '1')
+  return url.toString()
+}
+
 function buildWecomLoginUrl(state, options = {}) {
   if (!config.wecomEnabled) {
     throw new AuthError('wecom_disabled', '企业微信登录未启用', 404)
@@ -880,6 +889,46 @@ function shouldAutoLoginWorkBuddy() {
   )
 }
 
+function readWorkBuddyOAuthClient() {
+  const env = process.env
+  const clientId = String(env.WORKBUDDY_CLIENT_ID || '').trim()
+  const clientSecret = String(env.WORKBUDDY_CLIENT_SECRET || '').trim()
+  const redirectUri = String(env.WORKBUDDY_REDIRECT_URI || '').trim()
+  if (!clientId || !clientSecret || !redirectUri) return null
+  let redirect
+  try {
+    redirect = new URL(redirectUri)
+  } catch (err) {
+    return null
+  }
+  if (redirect.pathname !== '/oauth/callback' || redirect.search || redirect.hash) return null
+  const scopes = String(env.WORKBUDDY_SCOPES || 'openid')
+    .split(/\s+/)
+    .map(value => value.trim())
+    .filter(Boolean)
+  if (!scopes.includes('openid')) scopes.unshift('openid')
+  return {
+    clientId,
+    clientSecret,
+    redirectUri: redirect.toString(),
+    authorizationEndpoint: String(env.WORKBUDDY_AUTHORIZATION_ENDPOINT || 'https://www.workbuddy.cn/oauth2').trim(),
+    tokenEndpoint: String(env.WORKBUDDY_TOKEN_ENDPOINT || 'https://www.workbuddy.cn/oauth2/token').trim(),
+    userinfoEndpoint: String(env.WORKBUDDY_USERINFO_ENDPOINT || 'https://www.workbuddy.cn/oauth2/userinfo').trim(),
+    scopes: Array.from(new Set(scopes))
+  }
+}
+
+function buildWorkBuddyAuthorizeUrl(client, state) {
+  const url = new URL(client.authorizationEndpoint)
+  url.searchParams.set('client_id', client.clientId)
+  url.searchParams.set('response_type', 'code')
+  url.searchParams.set('redirect_uri', client.redirectUri)
+  url.searchParams.set('scope', client.scopes.join(' '))
+  url.searchParams.set('state', state)
+  url.searchParams.set('response_mode', 'query')
+  return url.toString()
+}
+
 function buildWorkBuddyLoginUrl(state) {
   if (!config.workbuddyEnabled || !config.workbuddy) {
     throw new AuthError(
@@ -888,14 +937,7 @@ function buildWorkBuddyLoginUrl(state) {
       404
     )
   }
-  const url = new URL(config.workbuddy.authorizationEndpoint)
-  url.searchParams.set('client_id', config.workbuddy.clientId)
-  url.searchParams.set('response_type', 'code')
-  url.searchParams.set('redirect_uri', config.workbuddy.redirectUri)
-  url.searchParams.set('scope', config.workbuddy.scopes.join(' '))
-  url.searchParams.set('state', state)
-  url.searchParams.set('response_mode', 'query')
-  return url.toString()
+  return buildWorkBuddyAuthorizeUrl(config.workbuddy, state)
 }
 
 function delay(milliseconds) {
@@ -1483,8 +1525,9 @@ function workBuddySubject(claims) {
   ).trim()
 }
 
-async function fetchWorkBuddyIdentity(code) {
-  if (!config.workbuddyEnabled || !config.workbuddy) {
+async function fetchWorkBuddyIdentity(code, client = null) {
+  const oauth = client || config.workbuddy
+  if (!oauth) {
     throw new AuthError(
       'workbuddy_disabled',
       'WorkBuddy 单点登录未启用',
@@ -1501,13 +1544,13 @@ async function fetchWorkBuddyIdentity(code) {
   }
 
   const form = new URLSearchParams({
-    client_id: config.workbuddy.clientId,
-    client_secret: config.workbuddy.clientSecret,
+    client_id: oauth.clientId,
+    client_secret: oauth.clientSecret,
     grant_type: 'authorization_code',
     code: authCode,
-    redirect_uri: config.workbuddy.redirectUri
+    redirect_uri: oauth.redirectUri
   })
-  const rawToken = await fetchWorkBuddyJson(config.workbuddy.tokenEndpoint, {
+  const rawToken = await fetchWorkBuddyJson(oauth.tokenEndpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: form.toString()
@@ -1524,7 +1567,7 @@ async function fetchWorkBuddyIdentity(code) {
   }
 
   const rawProfile = await fetchWorkBuddyJson(
-    config.workbuddy.userinfoEndpoint,
+    oauth.userinfoEndpoint,
     {
       method: 'POST',
       headers: {
@@ -2277,6 +2320,48 @@ async function handleAuthApi(req, res) {
     return true
   }
 
+  if (pathname === '/api/auth/workbuddy/admin' && req.method === 'GET') {
+    if (!isAllowedOrigin(req)) {
+      sendJson(req, res, 403, { error: '请求来源未获授权', code: 'origin_denied' })
+      return true
+    }
+    const user = await authenticateRequest(req)
+    if (!user) {
+      sendJson(req, res, 401, { error: '请先登录', code: 'unauthorized' })
+      return true
+    }
+    const roomAcl = require('./roomAcl')
+    if (!roomAcl.isSuperAdminUser(user)) {
+      sendJson(req, res, 403, { error: '仅管理员可以查看 WorkBuddy 配置', code: 'FORBIDDEN' })
+      return true
+    }
+    const apiKey = String(process.env.WORKBUDDY_API_KEY || '').trim()
+    const client = readWorkBuddyOAuthClient()
+    const grant = codeBuddyGrants.get(user.id) || null
+    sendJson(req, res, 200, {
+      clientReady: Boolean(client),
+      clientId: client ? client.clientId : '',
+      redirectUri: client ? client.redirectUri : '',
+      scopes: client ? client.scopes : [],
+      toolLoginPath: client ? '/api/auth/workbuddy/tool/login' : '',
+      apiKeyConfigured: apiKey.length > 0,
+      apiKeyHint: apiKey.length > 8 ? `${apiKey.slice(0, 3)}…${apiKey.slice(-4)}` : '',
+      enterpriseId: String(process.env.WORKBUDDY_ENTERPRISE_ID || '').trim(),
+      apiBase: require('./workbuddyOpenApi').apiBase(),
+      credential: grant
+    })
+    return true
+  }
+
+  if (pathname === '/api/auth/workbuddy/openapi' && req.method === 'POST') {
+    await require('./workbuddyOpenApi').handleWorkbuddyOpenApiCall(req, res, {
+      sendJson,
+      authenticateRequest,
+      isAllowedOrigin
+    })
+    return true
+  }
+
   if (await require('./cogneeSso').handleCogneeSsoApi(req, res, {
     authenticateRequest,
     sendJson,
@@ -2387,6 +2472,34 @@ async function handleAuthApi(req, res) {
     return true
   }
 
+  if (pathname === '/api/auth/workbuddy/tool/login' && req.method === 'GET') {
+    const currentUser = await authenticateRequest(req)
+    const roomAcl = require('./roomAcl')
+    if (!currentUser || !roomAcl.isSuperAdminUser(currentUser)) {
+      sendJson(req, res, 403, {
+        error: '仅管理员可以使用 CodeBuddy 凭证工具',
+        code: 'FORBIDDEN'
+      })
+      return true
+    }
+    const client = readWorkBuddyOAuthClient()
+    if (!client) {
+      sendJson(req, res, 404, {
+        error: 'CodeBuddy 授权尚未配置',
+        code: 'workbuddy_disabled'
+      })
+      return true
+    }
+    const state = await createOAuthChallenge(
+      req,
+      res,
+      url.searchParams.get('return_to') || '/admin/workbuddy',
+      OAUTH_PROVIDER_WORKBUDDY_TOOL
+    )
+    redirect(res, buildWorkBuddyAuthorizeUrl(client, state))
+    return true
+  }
+
   if (pathname === '/api/auth/workbuddy/login' && req.method === 'GET') {
     if (!config.workbuddyEnabled || !config.workbuddy) {
       sendJson(req, res, 404, {
@@ -2442,6 +2555,48 @@ async function handleAuthApi(req, res) {
     let returnTo = '/'
     try {
       const signedState = url.searchParams.get('state')
+      const toolNonce = verifySignedValue(
+        `oauth-state:${OAUTH_PROVIDER_WORKBUDDY_TOOL}`,
+        signedState
+      )
+      if (toolNonce) {
+        const browserId = verifySignedValue(
+          'oauth-browser',
+          parseCookies(req)[OAUTH_BROWSER_COOKIE]
+        )
+        const returnTo = browserId
+          ? await consumeOAuthState(toolNonce, browserId, OAUTH_PROVIDER_WORKBUDDY_TOOL)
+          : null
+        const back = returnTo || '/admin/workbuddy'
+        const currentUser = await authenticateRequest(req)
+        const roomAcl = require('./roomAcl')
+        if (!returnTo || !browserId || !currentUser || !roomAcl.isSuperAdminUser(currentUser)) {
+          redirect(res, codeBuddyToolReturnUrl(back, 'codebuddy_state'))
+          return true
+        }
+        if (url.searchParams.get('error')) {
+          redirect(res, codeBuddyToolReturnUrl(back, 'codebuddy_denied'))
+          return true
+        }
+        try {
+          const client = readWorkBuddyOAuthClient()
+          const { subject, claims } = await fetchWorkBuddyIdentity(
+            url.searchParams.get('code'),
+            client
+          )
+          codeBuddyGrants.set(currentUser.id, {
+            name: String(claims.name || claims.display_name || claims.displayName || claims.preferred_username || subject).slice(0, 100),
+            subject,
+            obtainedAt: new Date().toISOString()
+          })
+          redirect(res, codeBuddyToolReturnUrl(back, ''))
+        } catch (err) {
+          const code = err instanceof AuthError ? err.code : 'codebuddy_failed'
+          console.error(`[auth] CodeBuddy tool exchange failed: ${code}`)
+          redirect(res, codeBuddyToolReturnUrl(back, code))
+        }
+        return true
+      }
       const linkNonce = verifySignedValue(
         `oauth-state:${OAUTH_PROVIDER_WORKBUDDY_LINK}`,
         signedState

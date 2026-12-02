@@ -84,13 +84,14 @@ function filters(params) {
   const source = SOURCES.has(params.get('source')) ? params.get('source') : ''
   const user = String(params.get('user') || '').slice(0, 160)
   const offset = Math.min(100000, Math.max(0, Math.floor(Number(params.get('offset')) || 0)))
-  return { days, source, user, offset }
+  const pageSize = [20, 50, 100].includes(Number(params.get('pageSize'))) ? Number(params.get('pageSize')) : 100
+  return { days, source, user, offset, pageSize }
 }
 const WHERE = `created_at >= (((now() at time zone '${TZ}')::date - ($1::int - 1))::timestamp at time zone '${TZ}')
   and ($2::text = '' or user_id = $2) and ($3::text = '' or source = $3)`
 async function report(db, params) {
   const f = filters(params), args = [f.days, f.user, f.source]
-  const [summary, daily, users, actions, state] = await Promise.all([
+  const [summary, daily, users, actions, state, hourly, userCount] = await Promise.all([
     db.query(`select count(*) filter(where kind='visit' and source='human')::int as visits,
       count(*) filter(where kind='edit' and source='human')::int as human_edits,
       count(*) filter(where kind='edit' and source='mcp')::int as mcp_edits,
@@ -101,9 +102,14 @@ async function report(db, params) {
       count(distinct user_id) filter(where source='mcp')::int as mcp_users
       from wcpd_usage_events where ${WHERE}`, args),
     db.query(`select to_char(created_at at time zone '${TZ}','YYYY-MM-DD') as day,
+      count(distinct user_id) filter(where source='human')::int as human_users,
       count(*) filter(where kind='visit' and source='human')::int as visits,
       count(*) filter(where kind='edit' and source='human')::int as human_edits,
-      count(*) filter(where kind='tool' and source='mcp')::int as mcp_calls
+      count(*) filter(where kind='edit' and source='mcp')::int as mcp_edits,
+      count(*) filter(where kind='tool' and source='mcp')::int as mcp_calls,
+      count(*) filter(where source='human')::int as human_events,
+      count(*) filter(where source='mcp')::int as mcp_events,
+      count(*) filter(where source='unknown')::int as unknown_events
       from wcpd_usage_events where ${WHERE} group by 1 order by 1`, args),
     db.query(`with activity as (select user_id,
       count(distinct (created_at at time zone '${TZ}')::date) filter(where source='human')::int as active_days,
@@ -116,24 +122,37 @@ async function report(db, params) {
       select i.user_id,coalesce(u.name,i.user_id) as name,u.avatar,a.active_days,a.visits,a.human_edits,a.mcp_edits,a.mcp_calls,a.last_active
       from identities i left join wecom_users u on u.user_id=i.user_id left join activity a on a.user_id=i.user_id
       where ($2::text='' or i.user_id=$2)
-      order by a.last_active desc nulls last,i.user_id limit 100 offset $4`, args.concat(f.offset)),
+      order by a.last_active desc nulls last,i.user_id limit $5 offset $4`, args.concat(f.offset, f.pageSize)),
     db.query(`select source,kind,action,count(*)::int as count,
       count(*) filter(where outcome='error')::int as errors,
       round(avg(duration_ms))::int as average_ms
       from wcpd_usage_events where ${WHERE} group by source,kind,action order by count(*) desc limit 50`, args),
-    db.query(`select started_at from wcpd_usage_state where id=true`)
+    db.query(`select started_at,to_char(now() at time zone '${TZ}','YYYY-MM-DD') as today from wcpd_usage_state where id=true`),
+    db.query(`select to_char(created_at at time zone '${TZ}','YYYY-MM-DD') as day,
+      extract(isodow from created_at at time zone '${TZ}')::int as weekday,
+      extract(hour from created_at at time zone '${TZ}')::int as hour,
+      count(*) filter(where source='human')::int as human,
+      count(*) filter(where source='mcp')::int as mcp,
+      count(*) filter(where source='unknown')::int as unknown,
+      count(*)::int as total from wcpd_usage_events where ${WHERE}
+      group by 1,2,3 order by 1,3`, args),
+    db.query(`with identities as (select user_id from wecom_users
+      union select user_id from wcpd_usage_events where ${WHERE})
+      select count(*)::int as total from identities where ($2::text='' or user_id=$2)`, args)
   ])
-  return { ...f, timezone: TZ, startedAt: state.rows[0]?.started_at,
-    summary: summary.rows[0], daily: daily.rows, users: users.rows, actions: actions.rows }
+  return { ...f, timezone: TZ, startedAt: state.rows[0]?.started_at, today: state.rows[0]?.today,
+    summary: summary.rows[0], daily: daily.rows, users: users.rows, usersTotal: userCount.rows[0]?.total || 0,
+    actions: actions.rows, hourly: hourly.rows }
 }
 async function timeline(db, params) {
   const f = filters(params), args = [f.days, f.user, f.source]
+  const action = String(params.get('action') || '').slice(0, 160)
   const result = await db.query(`select e.user_id,coalesce(u.name,e.user_id) as user_name,e.source,e.kind,e.action,
     e.room_key,r.title as map_title,e.outcome,e.duration_ms,e.created_at
-    from (select * from wcpd_usage_events where ${WHERE} order by created_at desc,event_key desc limit 51 offset $4) e
+    from (select * from wcpd_usage_events where ${WHERE} and ($5::text='' or action=$5) order by created_at desc,event_key desc limit 51 offset $4) e
     left join wecom_users u on u.user_id=e.user_id left join rooms r on r.room_key=e.room_key
-    order by e.created_at desc,e.event_key desc`, args.concat(f.offset))
-  return { ...f, items: result.rows.slice(0, 50), hasMore: result.rows.length > 50 }
+    order by e.created_at desc,e.event_key desc`, args.concat(f.offset, action))
+  return { ...f, action, items: result.rows.slice(0, 50), hasMore: result.rows.length > 50 }
 }
 async function handleApi(req, res, pathname, deps) {
   if (!['/api/admin/usage', '/api/admin/usage/events', '/api/usage/visit', '/api/usage/mcp'].includes(pathname)) return false

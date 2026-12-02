@@ -29,6 +29,7 @@ const PRODUCT_SHELL_PATHS = new Set([
   '/spaces',
   '/profile',
   '/admin/usage',
+  '/admin/workbuddy',
   '/mcp-access',
   '/ai-tools',
   '/graph',
@@ -77,6 +78,11 @@ const routes = [
     path: '/admin/usage',
     component: () => import(/* webpackChunkName: "product-shell" */ './pages/ProductShell/components/ProductShellLayout.vue'),
     children: [{ path: '', name: 'UsageAnalytics', component: () => import(/* webpackChunkName: "usage-analytics" */ './pages/ProductShell/UsagePage.vue') }]
+  },
+  {
+    path: '/admin/workbuddy',
+    component: () => import(/* webpackChunkName: "product-shell" */ './pages/ProductShell/components/ProductShellLayout.vue'),
+    children: [{ path: '', name: 'WorkBuddyAdmin', component: () => import(/* webpackChunkName: "product-shell" */ './pages/ProductShell/WorkBuddyAdminPage.vue') }]
   },
   {
     path: '/s/:code',
