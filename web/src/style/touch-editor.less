@@ -172,6 +172,20 @@ body:has(.container.isTouchEditor) {
 }
 @media (prefers-reduced-motion: reduce) { .container.isTouchEditor .sidebarContainer, .container.isTouchEditor .searchContainer { transition: none; } }
 
+// 提示挂在 body 上。窄屏如果只取消最小宽度，中文会按「最窄一个字」收缩，行距又是 1，字就叠在一起。
+body:has(.container.isTouchEditor) .el-message {
+  box-sizing: border-box;
+  width: auto;
+  min-width: min(320px, calc(100vw - 32px));
+  max-width: min(440px, calc(100vw - 32px));
+  padding: 14px 16px;
+  align-items: flex-start;
+}
+body:has(.container.isTouchEditor) .el-message__icon { margin-top: 2px; }
+body:has(.container.isTouchEditor) .el-message__content {
+  flex: 1 1 auto; min-width: 0; font-size: 14px; line-height: 1.65; text-align: left;
+}
+
 // Phone reading mode groups editor actions; file navigation remains by the title.
 .container.isPhoneReader {
   .touchEditorLeftRail, .sidebarTriggerRoot.touchEditorRail { display: none !important; }

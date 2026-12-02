@@ -12,6 +12,19 @@ const NAV_ID_PATTERN = /^[a-zA-Z0-9-]{8,64}$/
 const VIEW_RESTORE_KEY = 'mind-map-nav-view-restore'
 const VIEW_RESTORE_TTL_MS = 60 * 1000
 const PENDING_NAV_KEY = 'mind-map-nav-pending'
+// 从目录切换脑图不是「进入下级」。壳层补参数时会先 replace 再进入，
+// 那次 replace 在消费标记之前就返回，所以标记保留到真正落房间的那一次。
+let fileSwitchUntil = 0
+
+export function markFileSwitchNavigation() {
+  fileSwitchUntil = Date.now() + 3000
+}
+
+export function consumeFileSwitchNavigation() {
+  if (Date.now() > fileSwitchUntil) return false
+  fileSwitchUntil = 0
+  return true
+}
 
 function defaultHistory() {
   return typeof window !== 'undefined' ? window.history : null

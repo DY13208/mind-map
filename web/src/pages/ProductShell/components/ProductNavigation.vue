@@ -25,6 +25,9 @@
       @click.native="notifyNavigation"
     ><i class="el-icon-collection" aria-hidden="true"></i>文件知识库</router-link>
     <p class="navLabel navLabel--space">工具</p>
+    <router-link v-if="isAdmin" :to="navigationTarget('/admin/usage')" title="使用统计" aria-label="使用统计" @click.native="notifyNavigation">
+      <i class="el-icon-data-analysis" aria-hidden="true"></i><span>使用统计</span>
+    </router-link>
     <router-link :to="navigationTarget('/ai-tools')" title="AI 工具" aria-label="AI 工具" data-testid="nav-ai-tools" @click.native="notifyNavigation">
       <i class="el-icon-magic-stick" aria-hidden="true"></i><span>AI 工具</span>
     </router-link>
@@ -50,7 +53,8 @@ export default {
   props: {
     navigationId: { type: String, default: 'product-navigation' },
     fileNav: { type: Array, default: () => [] },
-    kbEnabled: { type: Boolean, default: true }
+    kbEnabled: { type: Boolean, default: true },
+    isAdmin: { type: Boolean, default: false }
   },
   methods: {
     navigationTarget(location) {

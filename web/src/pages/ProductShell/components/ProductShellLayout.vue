@@ -86,7 +86,7 @@
           </svg>
         </button>
       </div>
-      <ProductNavigation :file-nav="fileNav" :kb-enabled="kbEnabled" />
+      <ProductNavigation :file-nav="fileNav" :kb-enabled="kbEnabled" :is-admin="!!(profile && profile.superAdmin)" />
       <div v-if="profile" class="sidebarUtilities">
         <AccessNotificationTrigger v-if="profile" :key="profile.id" :collapsed="sidebarCollapsed" label="消息" class="sidebarNotifications" />
         <el-dropdown v-if="profile" trigger="click" placement="right-end" @command="handleAccountCommand">
@@ -172,6 +172,7 @@
           navigation-id="drawer-product-navigation"
           :file-nav="fileNav"
           :kb-enabled="kbEnabled"
+          :is-admin="!!(profile && profile.superAdmin)"
           @navigate="closeNavigation"
         />
         <div v-if="profile" class="navigationDrawerFooter">

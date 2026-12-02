@@ -1,13 +1,15 @@
 <template>
   <div class="nodeAttachmentPreviewRoot">
-  <el-dialog :visible.sync="visible" :title="title" width="92vw" top="5vh" append-to-body
-    :custom-class="'attachmentViewer' + (isMaximized ? ' is-maximized' : '') + (previewMode === 'browser' ? ' is-browser' : '')"
+  <el-dialog :visible.sync="visible" :title="title" :width="previewMode === 'hyperlink' && !isMaximized ? '860px' : '92vw'" top="5vh" append-to-body
+    :custom-class="'attachmentViewer' + (isMaximized ? ' is-maximized' : '') + (previewMode === 'browser' ? ' is-browser' : previewMode === 'hyperlink' ? ' is-hyperlink' : '')"
     :show-close="false" :close-on-click-modal="true" :close-on-press-escape="true" @closed="onClosed">
-    <header slot="title" :class="previewMode === 'browser' ? 'browserWindowControls' : 'attachmentViewerHeader'">
-      <template v-if="previewMode === 'browser'">
-        <button type="button" :title="isMaximized ? '还原窗口' : '最大化窗口'" :aria-label="isMaximized ? '还原浏览器窗口' : '最大化浏览器窗口'" @click="toggleMaximize"><i class="el-icon-full-screen" aria-hidden="true"></i></button>
-        <button type="button" title="最小化" aria-label="最小化浏览器" @click="browserMinimized = true; visible = false"><i class="el-icon-minus" aria-hidden="true"></i></button>
-        <button type="button" class="browserWindowClose" title="关闭" aria-label="关闭浏览器窗口" @click="visible = false"><i class="el-icon-close" aria-hidden="true"></i></button>
+    <header slot="title" :class="previewMode === 'browser' || previewMode === 'hyperlink' ? 'browserWindowControls' : 'attachmentViewerHeader'" :aria-label="previewMode === 'hyperlink' ? title : null">
+      <template v-if="previewMode === 'browser' || previewMode === 'hyperlink'">
+        <strong v-if="previewMode === 'hyperlink'" class="hyperlinkWindowTitle" :title="title">{{ title }}</strong>
+        <button v-if="previewMode === 'hyperlink'" type="button" title="新窗口打开" aria-label="新窗口打开" @click="openExternal"><i class="el-icon-top-right" aria-hidden="true"></i></button>
+        <button type="button" :title="isMaximized ? '还原窗口' : '最大化窗口'" :aria-label="isMaximized ? '还原窗口' : '最大化窗口'" @click="toggleMaximize"><i class="el-icon-full-screen" aria-hidden="true"></i></button>
+        <button v-if="previewMode === 'browser'" type="button" title="最小化" aria-label="最小化浏览器" @click="browserMinimized = true; visible = false"><i class="el-icon-minus" aria-hidden="true"></i></button>
+        <button type="button" class="browserWindowClose" title="关闭" :aria-label="previewMode === 'hyperlink' ? '关闭网页窗口' : '关闭浏览器窗口'" @click="visible = false"><i class="el-icon-close" aria-hidden="true"></i></button>
       </template>
       <template v-else>
       <div class="attachmentFileIcon"><span class="attachmentFileIconSvg" aria-hidden="true" v-html="fileIconSvg"></span></div>

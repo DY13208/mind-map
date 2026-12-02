@@ -9,7 +9,7 @@ import {
 } from './utils/roomLocation'
 import { resolveNavigationShell } from './utils/shellMode'
 import { normalizeReturnTo, readReturnContext } from './utils/fileNavigation'
-import { ensureEntryNav, buildChildTrail, writeChildEntryNav, consumeChildTabNavigation, isValidRoomKey } from './utils/mapNavTrail'
+import { ensureEntryNav, buildChildTrail, writeChildEntryNav, consumeChildTabNavigation, consumeFileSwitchNavigation, isValidRoomKey } from './utils/mapNavTrail'
 
 Vue.use(VueRouter)
 
@@ -28,6 +28,7 @@ const PRODUCT_SHELL_PATHS = new Set([
   '/my-maps',
   '/spaces',
   '/profile',
+  '/admin/usage',
   '/mcp-access',
   '/ai-tools',
   '/graph',
@@ -72,6 +73,11 @@ const editorRoomQuery = (to, from, isHistoryNavigation) => {
 }
 
 const routes = [
+  {
+    path: '/admin/usage',
+    component: () => import(/* webpackChunkName: "product-shell" */ './pages/ProductShell/components/ProductShellLayout.vue'),
+    children: [{ path: '', name: 'UsageAnalytics', component: () => import(/* webpackChunkName: "usage-analytics" */ './pages/ProductShell/UsagePage.vue') }]
+  },
   {
     path: '/s/:code',
     name: 'ShortNodeLink',
@@ -461,7 +467,8 @@ router.beforeEach((to, from, next) => {
   pendingMapNavigation = null
   const previousRoom = from.path === '/' && from.query && from.query.room
   const nextRoom = to.path === '/' && to.query && to.query.room
-  if (!historyNavigationPending && previousRoom !== nextRoom && isValidRoomKey(previousRoom) && isValidRoomKey(nextRoom)) {
+  const fileSwitch = previousRoom !== nextRoom && consumeFileSwitchNavigation()
+  if (!fileSwitch && !historyNavigationPending && previousRoom !== nextRoom && isValidRoomKey(previousRoom) && isValidRoomKey(nextRoom)) {
     const parent = ensureEntryNav(previousRoom)
     if (parent) pendingMapNavigation = { parent, room: nextRoom }
   }

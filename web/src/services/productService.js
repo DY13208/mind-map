@@ -16,7 +16,8 @@ export default {
     return {
       id: user.id,
       name: user.name || user.id,
-      avatar: user.avatar || ''
+      avatar: user.avatar || '',
+      superAdmin: user.superAdmin === true
     }
   }
 }

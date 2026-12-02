@@ -144,6 +144,13 @@ const server = http.createServer(async (request, response) => {
       if (!authenticated) return
     }
     if (handleMcpConfigApi(request, response, pathname)) return
+    if (await require('./usageAnalytics').handleApi(request, response, pathname, {
+      db: getPool(), roomAcl, readBody: require('./storage').readBody,
+      sendJson: (res, status, data) => {
+        res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
+        res.end(JSON.stringify(data))
+      }
+    })) return
     if (await performanceDiagnostics.handleApi(request, response, pathname, {
       pool: getPool(), isSuperAdminUser: roomAcl.isSuperAdminUser,
       assertRoomAccess: roomAcl.assertRoomAccess, isAllowedOrigin,
@@ -346,6 +353,7 @@ Promise.all([initSchema(), initAuth()])
     const history = require('./collabHistory')
     history.createServerHistoryEngine(getPool())
     history.startHistoryWorkers()
+    await require('./usageAnalytics').start(getPool(), operationEvents)
     require('./fileSystem').createServerFileSystem(getPool(), {
       history: require('./collabHistory').getHistoryEngine()
     })
@@ -446,6 +454,7 @@ Promise.all([initSchema(), initAuth()])
         } else if (server.listening) {
           await new Promise(resolve => server.close(resolve))
         }
+        await require('./usageAnalytics').flush()
         process.exit(0)
       })().catch(err => {
         console.error('[shutdown] cleanup failed', (err && err.code) || 'ERROR')

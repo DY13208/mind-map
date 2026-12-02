@@ -3,7 +3,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const vm = require('node:vm')
 const source = fs.readFileSync(require('node:path').join(__dirname, '../src/utils/shortNodeLink.js'), 'utf8')
-  .replace(/^import .*\n/gm, '').replace(/export /g, '') + '\nmodule.exports = { formatNodeLinkText, createShortNodeLink, copyNodeLinkText }'
+  .replace(/^import .*\r?\n/gm, '').replace(/export /g, '') + '\nmodule.exports = { formatNodeLinkText, createShortNodeLink, copyNodeLinkText }'
 function load(overrides = {}) {
   const sandbox = { module: { exports: {} }, URL, getRuntimeConfig: () => ({ appUrl: 'http://local:8989' }), ...overrides }
   vm.runInNewContext(source, sandbox)
@@ -16,6 +16,10 @@ test('default copy includes 80 Unicode characters plus ellipsis and short link; 
   assert.equal(formatNodeLinkText('😀'.repeat(81), link), `${'😀'.repeat(80)}…\n${link}`)
   assert.equal(formatNodeLinkText('第一段\n第二段', link, true), `第一段\n第二段\n${link}`)
   assert.equal(formatNodeLinkText('第一段\n第二段', link), `第一段 第二段\n${link}`)
+  assert.equal(formatNodeLinkText('<p>张春洋</p>', link), `张春洋\n${link}`)
+  assert.equal(formatNodeLinkText('&lt;p&gt;张春洋&lt;/p&gt;', link), `张春洋\n${link}`)
+  assert.equal(formatNodeLinkText('<p>第一段</p><p>第二段</p>', link, true), `第一段\n第二段\n${link}`)
+  assert.equal(formatNodeLinkText('2 &lt; 5', link), `2 < 5\n${link}`)
 })
 test('link creation uses runtime origin and posts only the clicked room and UID', async () => {
   let sent
@@ -34,7 +38,7 @@ test('HTTP clipboard fallback copies the complete payload and cleans temporary t
 
 test('short-link route resolves to the original room/node and includes shell before navigation', async () => {
   const file = fs.readFileSync(require('node:path').join(__dirname, '../src/pages/NodeShare/ShortLink.vue'), 'utf8')
-  const script = file.match(/<script>([\s\S]*?)<\/script>/)[1].replace(/^import .*\n/gm, '').replace('export default', 'module.exports =')
+  const script = file.match(/<script>([\s\S]*?)<\/script>/)[1].replace(/^import .*\r?\n/gm, '').replace('export default', 'module.exports =')
   let destination
   const sandbox = { module: { exports: {} }, resolveShortNodeLink: async () => ({ roomKey: 'r', uid: 'n' }), resolveNavigationShell: () => 'focus' }
   vm.runInNewContext(script, sandbox)

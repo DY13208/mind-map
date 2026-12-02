@@ -9,7 +9,7 @@ assert.deepEqual(compiler.compile(source.template.content).errors, [])
 let saved = null
 const media = []
 const scope = {
-  mobileViewport: {}, UserAvatar: {}, AccessNotificationTrigger: {}, ProductNavigation: {},
+  mobileViewport: {}, UserAvatar: {}, WcpdLogoMark: {}, ThemeModeToggle: {}, AccessNotificationTrigger: {}, ProductNavigation: {},
   shellTheme: { theme: 'light' }, withShell, applyShellThemeToRoot() {},
   localStorage: { getItem: () => saved, setItem: (key, value) => { saved = value } },
   window: { matchMedia() { const state = { matches: true, addListener(fn) { this.listener = fn }, removeListener(fn) { assert.equal(this.listener, fn); this.listener = null } }; media.push(state); return state }, addEventListener() {}, removeEventListener() {} },

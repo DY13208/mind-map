@@ -704,7 +704,7 @@ async function executeDirectOperation(roomKey, command, source, mcpRequest, http
         )
         return { ...applied, queryStats: store.stats }
       },
-      { mcpRequest }
+      { mcpRequest, diagnosticSource: 'http' }
     )
   ).catch(err => {
     // The ordinary HTTP root-delete response historically uses this code.

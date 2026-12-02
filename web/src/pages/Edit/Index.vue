@@ -112,6 +112,16 @@ export default {
     // 遮罩要留到真实树画完，否则刷新时会先看见那个根节点再跳成整张图。
     if (!this.accessDenied && this.roomKey) {
       await this.waitForRoomCanvas()
+      if (!this._isDestroyed && !this._isBeingDestroyed) {
+        const visitId = window.crypto && window.crypto.randomUUID
+          ? window.crypto.randomUUID()
+          : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
+            const r = Math.floor(Math.random() * 16)
+            return (c === 'x' ? r : (r & 3) | 8).toString(16)
+          })
+        productRequest('/api/usage/visit', { method: 'POST', timeoutMs: 5000,
+          body: JSON.stringify({ roomKey: this.roomKey, visitId }) }).catch(() => {})
+      }
     }
     loading.close()
     this.setBodyDark()

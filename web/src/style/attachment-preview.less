@@ -199,6 +199,23 @@
   }
 }
 body.isDark .browserWindowControls { background: #262a2e; color: #b5becb; }
+.browserWindowControls:has(.hyperlinkWindowTitle) { justify-content: flex-start; gap: 2px; height: 36px; padding-left: 12px; }
+.hyperlinkWindowTitle {
+  flex: 1; min-width: 0; margin-right: 8px; overflow: hidden; text-align: left;
+  font-size: 13px; font-weight: 600; line-height: 36px; white-space: nowrap; text-overflow: ellipsis;
+}
+.attachmentViewer.el-dialog.is-hyperlink {
+  width: min(860px, calc(100vw - 48px)) !important;
+  height: min(560px, calc(100vh - 96px));
+  max-width: none;
+  max-height: none;
+  margin: 48px auto !important;
+  border-radius: 10px;
+}
+.attachmentViewer.el-dialog.is-hyperlink .el-dialog__body { resize: both; overflow: auto; min-width: 420px; min-height: 280px; }
+.attachmentViewer.el-dialog.is-hyperlink.is-maximized {
+  width: 100vw !important; height: 100vh; max-height: none; margin: 0 !important; border-radius: 0;
+}
 .attachmentViewer .el-dialog__body:has(.browserWorkspace) { resize: both; overflow: auto; min-width: 480px; min-height: 360px; }
 @media (max-width: 640px) {
   .attachmentViewer.el-dialog { width: calc(100vw - 20px) !important; height: 94vh; margin: 3vh auto !important; max-height: none; }

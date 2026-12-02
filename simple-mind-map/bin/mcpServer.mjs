@@ -31,6 +31,7 @@ import mcpSubmitGateModule from './mcpSubmitGate.js'
 import mcpHyperlink from './mcpHyperlink.js'
 import performanceDiagnosticsModule from './performanceDiagnostics.js'
 import { createMcpHttpLifecycle } from './mcpHttpDiagnostics.mjs'
+import { installMcpUsage } from './mcpUsage.mjs'
 import mcpWriteGuidance from './mcpWriteGuidance.js'
 import {
   addMapRef as addMapRefOp,
@@ -544,6 +545,9 @@ function createServer(authorization, { local = false } = {}) {
     }
   )
 
+  installMcpUsage(server, events => api('/api/usage/mcp', {
+    method: 'POST', body: JSON.stringify({ events }), timeoutMs: 3000
+  }))
   registerLeaveTools(server, { api, z, ok, fail })
   registerApprovalTools(server, {
     api, z, ok, fail,

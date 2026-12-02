@@ -590,6 +590,7 @@ import {
   buildParentEntryNav,
   getMapNavContext,
   isParentEntry,
+  markFileSwitchNavigation,
   markMapNavViewRestore,
   readEntryNav,
   replaceEntryNav
@@ -5055,7 +5056,9 @@ export default {
         if (this.currentRoomKey() !== currentRoom) return
         markMapNavViewRestore(context.parent.room)
         const nav = readEntryNav(window.history.state, currentRoom)
-        if (nav && nav.detached) await this.replaceWithParentMap(context.parent, nav)
+        // 触屏浏览器和内嵌容器会把 history.back() 当成离开页面。直接替换到上级，
+        // 落点和电脑上的返回一致，也不会多出一条历史记录。
+        if (nav && (nav.detached || this.isTouchEditor)) await this.replaceWithParentMap(context.parent, nav)
         else await this.traverseBackToParentMap(context.parent, currentRoom)
       } catch (err) {
         console.error('[mapNav] return to parent failed', err)
@@ -5296,6 +5299,8 @@ export default {
       } catch (error) {
         // 最近打开记失败不影响跳转
       }
+      // 目录里换文件不是进入下级脑图，返回仍回到列表，而不是上一份打开过的脑图。
+      markFileSwitchNavigation()
       this.$router.push({ path: '/', query: { room: roomKey } }).catch(() => {})
     },
 

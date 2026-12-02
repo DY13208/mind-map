@@ -2547,6 +2547,7 @@ async function commitDirectRoomOperationOnce(
   })
   setImmediate(() => {
     operationEvents.emit('committed', {
+      usageSource: require('./usageAnalytics').operationSource(internalOptions),
       roomKey,
       version,
       operation
@@ -2839,6 +2840,7 @@ async function commitRoomOperationOnce(
   })
   setImmediate(() => {
     operationEvents.emit('committed', {
+      usageSource: require('./usageAnalytics').operationSource(internalOptions),
       roomKey,
       version,
       operation
