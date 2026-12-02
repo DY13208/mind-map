@@ -26,8 +26,16 @@ const rows=Array.from({length:60},(_,i)=>({roomKey:'team-room-'+String(i+1).padS
   contentUpdatedAt:'2026-10-13T00:00:01.000Z',resourceUpdatedAt:'2026-10-13T00:00:01.000Z',
   collaborators:[],favorite:false,folderName:'根目录'}))
 const team={id:'team-a',name:'团队A',role:'owner',fileCount:60,roomCount:60,memberCount:1,owner:'Owner'}
+let trashRows=rows.map((room,i)=>({...room,roomKey:'trash-room-'+(i+1),id:'trash-room-'+(i+1),
+  title:'Deleted Map '+(i+1),deletedAt:'2026-10-14T00:00:00.000Z'}))
 async function transport(pathname,options={}){
   const url=new URL(pathname,window.location.origin);calls.push({url:url.pathname+url.search,method:options.method||'GET'})
+  const restore=url.pathname.match(/^\\/api\\/files\\/(trash-room-\\d+)\\/restore$/)
+  if(options.method==='POST' && restore){
+    const file=trashRows.find(r=>r.roomKey===restore[1])
+    trashRows=trashRows.filter(r=>r.roomKey!==restore[1])
+    return {file}
+  }
   if(options.method && options.method!=='GET') throw new Error('Directory fixture is read-only: '+options.method+' '+url.pathname)
   const keyword=url.searchParams.get('q')||''
   if(deferSearch && keyword.startsWith('RaceSearch'))return new Promise((resolve,reject)=>{
@@ -39,6 +47,12 @@ async function transport(pathname,options={}){
   if(url.pathname.endsWith('/folders') || url.pathname==='/api/folders')return {items:[],list:[]}
   if(url.pathname.endsWith('/members'))return {items:[],list:[]}
   if(url.pathname.endsWith('/card-preview'))return {preview:{revision:1,sketch:{text:'Card',children:[]}}}
+  if(url.pathname==='/api/files/trash'){
+    const limit=Number(url.searchParams.get('limit'))||100
+    const offset=Number(url.searchParams.get('offset')||0)
+    if(offset===failedRoomOffset){failedRoomOffset=null;throw new Error('Page interrupted')}
+    return {list:trashRows.slice(offset,offset+limit),total:trashRows.length,limit,offset}
+  }
   if(url.pathname==='/api/teams/team-a/rooms'){
     if(deniedTeam)throw Object.assign(new Error('Team permission revoked'),{statusCode:403,code:'FORBIDDEN'})
     const q=url.searchParams.get('q')||'';const filtered=rows.filter(r=>r.title.includes(q))
@@ -71,6 +85,7 @@ window.fetch=async(input,options={})=>{
 }
 const router=new VueRouter({mode:'abstract',routes:[
   {path:'/files',component:FilesPage,props:{mode:'files'}},
+  {path:'/files/trash',component:FilesPage,props:{mode:'trash'}},
   {path:'/spaces/:id',component:SpaceDetailPage},
   {path:'/sops',component:SopRegistry},
   {path:'/sop',component:SopRegistry}
@@ -88,7 +103,7 @@ async function createDirectoryHarness() {
   const harness = await createHarness({ contents,
     // The shared harness intentionally omits styles; supply widget dimensions
     // so real Element UI caret/input controls have usable hit targets.
-    html: '<!doctype html><html><head><meta charset="utf-8"><style>.el-tree-node__expand-icon{display:inline-block;width:20px;height:20px}.el-tree-node__content{min-width:220px;height:28px}.el-popover{background:white;position:fixed!important;left:20px!important;top:80px!important;transform:none!important;max-height:700px;overflow:auto}.roomCard{display:inline-block;width:240px;min-height:260px}.roomPreview{height:100px}</style></head><body><div id="app"></div><script>window.module={hot:null}</script><script src="/fixture.js"></script></body></html>',
+    html: '<!doctype html><html><head><meta charset="utf-8"><style>.el-tree-node__expand-icon{display:inline-block;width:20px;height:20px}.el-tree-node__content{min-width:220px;height:28px}.el-popover{background:white;position:fixed!important;left:20px!important;top:80px!important;transform:none!important;max-height:700px;overflow:auto}.roomCard{display:inline-block;width:240px;min-height:260px}.roomPreview{height:100px}.trashRow{min-height:64px}</style></head><body><div id="app"></div><script>window.module={hot:null}</script><script src="/fixture.js"></script></body></html>',
     viewport: { width: 1280, height: 900 } })
   harness.context.setDefaultTimeout(5000)
   return harness
@@ -235,13 +250,53 @@ async function sopRevokedTeamSearch(harness) {
   } finally { await page.close() }
 }
 
-module.exports = { createDirectoryHarness, boundedFiles, sopLegacyTwentyOne, sopBounded, sopTeamSearch, sopSearchRace, sopRevokedTeamSearch }
+async function boundedTrash(harness) {
+  const page = await harness.newPage('/trash-case')
+  try {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.evaluate(() => directory.open('/files/trash'))
+    await page.waitForFunction(() => directory.page() && !directory.page().loading)
+    const requests = () => page.evaluate(() => directory.calls
+      .map(call => new URL(call.url, window.location.origin))
+      .filter(url => url.pathname === '/api/files/trash')
+      .map(url => [Number(url.searchParams.get('offset')), Number(url.searchParams.get('limit'))]))
+    const scrollToEnd = () => page.evaluate(() => directory.page().$refs.roomListEnd.scrollIntoView())
+    const cards = page.locator('.trashRow')
+    assert.equal(await cards.count(), 20)
+    assert.deepEqual(await requests(), [[0, 20]])
+
+    await page.evaluate(() => directory.failRoomPage(20))
+    await scrollToEnd()
+    const retry = page.getByRole('button', { name: '加载更多失败，点击重试' })
+    await retry.waitFor({ state: 'visible' })
+    assert.equal(await cards.count(), 20)
+    await retry.click()
+    await page.waitForFunction(() => directory.page().rooms.length === 40)
+    assert.equal(await cards.count(), 40)
+    assert.deepEqual(await requests(), [[0, 20], [20, 20], [20, 20]])
+
+    await cards.first().getByRole('button', { name: '恢复' }).click()
+    await page.waitForFunction(() => !directory.page().busy && directory.page().total === 59)
+    assert.deepEqual((await requests()).slice(-2), [[0, 20], [20, 20]])
+    assert.equal(await cards.first().locator('strong').textContent(), 'Deleted Map 2')
+    assert.equal(await cards.last().locator('strong').textContent(), 'Deleted Map 41')
+
+    await scrollToEnd()
+    await page.waitForFunction(() => directory.page().rooms.length === 59)
+    assert.equal(await cards.count(), 59)
+    assert.equal(await page.locator('.roomListEnd').count(), 0)
+    assert.deepEqual((await requests()).at(-1), [40, 20])
+  } finally { await page.close() }
+}
+
+module.exports = { createDirectoryHarness, boundedFiles, boundedTrash, sopLegacyTwentyOne, sopBounded, sopTeamSearch, sopSearchRace, sopRevokedTeamSearch }
 if(require.main===module){
   const test=require('node:test')
   let harness
   test.before(async()=>{harness=await createDirectoryHarness()})
   test.after(async()=>{if(harness)await harness.close()})
   test('[R31] FilesPage scroll loads bounded team pages and restores the list position',()=>boundedFiles(harness))
+  test('[R31] Recycle bin scroll appends bounded pages and preserves them after retry and restore',()=>boundedTrash(harness))
   test('[R31] actual SOP tree can select team room twenty-one and retain its selected label',()=>sopLegacyTwentyOne(harness))
   test('[R31] actual SOP tree expands a bounded team page',()=>sopBounded(harness))
   test('[R31] actual SOP remote search reaches a team-owned map beyond page one',()=>sopTeamSearch(harness))

@@ -46,6 +46,12 @@
             @check="checkedFiles = $event"
             @command="onFinderCommand"
           >
+            <template #column-preview="{ file }">
+              <KnowledgeSourcePreview :key="file.id" :file="file" inline />
+            </template>
+            <template #preview-actions="{ file }">
+              <a :href="rawFileUrl(file)" :download="file.name || file.fileName" aria-label="下载原文件" title="下载原文件"><i class="el-icon-download" /></a>
+            </template>
             <template slot="actions">
               <button type="button" class="kb-finder-tool" aria-label="内容检索" title="内容检索" @click="$emit('navigate', { tab: 'search', query: folderId ? { folder: folderId } : {} })"><i class="el-icon-search" /></button>
               <el-popover ref="libraryTools" placement="bottom-end" trigger="click" :append-to-body="false" popper-class="kb-library-tools" width="170">
@@ -116,12 +122,13 @@ import mobileViewport from '@/utils/mobileViewport'
 import KbPackageDialog from '../components/KbPackageDialog.vue'
 import KbQuickLook from '../components/KbQuickLook.vue'
 import KbFolderNameDialog from '../components/KbFolderNameDialog.vue'
+import KnowledgeSourcePreview from '@/pages/Edit/components/KnowledgeSourcePreview.vue'
 // 文件夹和文件共用游标，每次追加 50 项；预取一批，滚动时再展示。
 // 搜索 300ms 防抖后走服务端；轮询只针对当前页中处于进行中状态的行（ids=...）。
 export default {
   name: 'KbFilesTab',
   mixins: [mobileViewport],
-  components: { KbFolderNameDialog, KbQuickLook, KbPackageDialog, KbUploadPanel, KbFinderBrowser, KbStateBlock, KbPermissionDialog, KbBatchPermissionDialog, KbBatchDrawer, KbDirectLinkDialog, BatchActionBar },
+  components: { KbFolderNameDialog, KbQuickLook, KbPackageDialog, KbUploadPanel, KbFinderBrowser, KbStateBlock, KbPermissionDialog, KbBatchPermissionDialog, KbBatchDrawer, KbDirectLinkDialog, BatchActionBar, KnowledgeSourcePreview },
   data() {
     const folderId = typeof this.$route.query.folder === 'string' ? this.$route.query.folder : ''
     return {
@@ -176,6 +183,7 @@ export default {
   },
   methods: {
     updateFile(file) { this.files = this.files.map(item => item.id === file.id ? { ...item, ...file } : item) },
+    rawFileUrl(file) { return kbApi.rawUrl(file.id) },
     openLibraryTool(tab) { this.$refs.libraryTools.doClose(); this.$emit('navigate', { tab }) },
     openPreview(file) {
       const finder = this.$refs.finder
@@ -233,18 +241,14 @@ export default {
       this.folderId = item.id
       this.$nextTick(() => { this.historyLock = false })
     },
-    openChildFolder(folder) {
-      const path = this.folderPath.concat([{ id: folder.id, name: folder.name }])
+    openChildFolder(folder, parents = []) {
+      const path = this.folderPath.concat(parents.concat(folder).map(item => ({ id: item.id, name: item.name })))
       this.folderPath = path
       this.rememberNav(folder.id, path)
       this.folderId = folder.id
     },
-    async fetchColumn(id) {
-      const [folders, files] = await Promise.all([
-        kbApi.listFolders({ parentId: id, limit: 100 }),
-        kbApi.listFiles({ folderId: id, limit: this.limit })
-      ])
-      return { folders: folders.items || [], files: files.items || [] }
+    fetchColumn(id, cursor, signal) {
+      return kbApi.listBrowser({ folderId: id, cursor, limit: this.limit, signal })
     },
     onFinderCommand({ command, file, kind }) {
       if (command === 'search' && kind === 'folder') { this.$emit('navigate', { tab: 'search', query: { folder: file.id, fileName: file.name } }); return }

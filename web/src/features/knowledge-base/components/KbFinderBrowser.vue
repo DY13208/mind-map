@@ -8,7 +8,7 @@
   >
     <div class="finderBar">
       <div class="finderNav">
-        <button type="button" aria-label="后退" title="后退" :disabled="!canBack" @click="$emit('back')">
+        <button type="button" aria-label="后退" title="后退" :disabled="!canBack && !(view === 'columns' && (columnPanels.length || columnPreview))" @click="goBack">
           <i class="el-icon-arrow-left" />
         </button>
         <button type="button" aria-label="前进" title="前进" :disabled="!canForward" @click="$emit('forward')">
@@ -84,6 +84,14 @@
       <button type="button" class="finderClear" @click="typeFilters = []">清除</button>
     </div>
 
+    <nav v-if="view === 'columns' && columnPanels.length" ref="columnPath" class="finderColumnPath" aria-label="文件夹路径">
+      <button type="button" @click="showColumn(0)">{{ title }}</button>
+      <template v-for="(panel, index) in columnPanels">
+        <i :key="panel.folder.key + '-separator'" class="el-icon-arrow-right" aria-hidden="true" />
+        <button :key="panel.folder.key" type="button" :aria-current="index === columnPanels.length - 1 ? 'location' : null" @click="showColumn(index + 1)">{{ panel.folder.name }}</button>
+      </template>
+    </nav>
+
     <div class="finderBody" :aria-busy="loading ? 'true' : 'false'">
       <div v-if="!shown.length" class="finderEmpty">{{ emptyLabel }}</div>
 
@@ -143,46 +151,51 @@
         </div>
       </div>
 
-      <div v-else-if="view === 'columns'" class="finderColumns">
-        <div class="finderColumn" role="listbox" aria-label="当前文件夹">
+      <div v-else-if="view === 'columns'" class="finderColumns" :class="{ 'is-compact': compact }">
+        <div
+          v-for="column in visibleColumns"
+          :key="column.id"
+          v-show="!compact || !columnPreview"
+          class="finderColumn"
+          :data-column-index="column.index"
+          role="group"
+          :aria-label="column.label"
+          :aria-busy="column.loading ? 'true' : 'false'"
+        >
           <button
-            v-for="entry in shown"
+            v-for="entry in column.entries"
             :key="entry.key"
             type="button"
             class="finderColRow"
-            :class="{ on: selectedKey === entry.key, trail: trailKey === entry.key }"
+            :data-entry-key="entry.key"
+            :class="{ on: selectedKey === entry.key, trail: columnPanels[column.index] && columnPanels[column.index].folder.key === entry.key }"
+            :aria-pressed="selectedKey === entry.key"
+            :title="entry.name"
             @click="select(entry)"
-            @dblclick="open(entry)"
-          @contextmenu.prevent.stop="showContext($event, entry)"
+            @dblclick.stop="entry.kind === 'folder' && open(entry)"
+            @contextmenu.prevent.stop="showContext($event, entry)"
           >
             <FinderFolder v-if="entry.kind === 'folder'" small />
             <FinderFile v-else :name="entry.name" small />
             <em>{{ entry.name }}</em>
             <i v-if="entry.kind === 'folder'" class="el-icon-arrow-right" />
           </button>
+          <p v-if="column.loading" class="finderColumnNote" role="status">正在加载…</p>
+          <p v-else-if="column.error" class="finderColumnNote" role="alert">{{ column.error }}
+            <button type="button" @click="loadColumn(columnPanels[column.index - 1])">重试</button>
+          </p>
+          <p v-else-if="!column.entries.length" class="finderColumnNote">此文件夹是空的</p>
         </div>
-        <div v-if="columnLoading" class="finderColumn finderColumn--note">正在加载…</div>
-        <div v-else-if="columnEntries.length" class="finderColumn" role="listbox" aria-label="子级">
-          <button
-            v-for="entry in columnEntries"
-            :key="entry.key"
-            type="button"
-            class="finderColRow"
-            @click="select(entry)"
-            @dblclick="open(entry)"
-          @contextmenu.prevent.stop="showContext($event, entry)"
-          >
-            <FinderFolder v-if="entry.kind === 'folder'" small />
-            <FinderFile v-else :name="entry.name" small />
-            <em>{{ entry.name }}</em>
-          </button>
-        </div>
-        <aside v-if="selected && selected.kind === 'file'" class="finderPreview">
-          <FinderFile :name="selected.name" large />
-          <strong>{{ selected.name }}</strong>
-          <p>{{ selected.kindLabel }}<template v-if="selected.sizeLabel !== '—'"> · {{ selected.sizeLabel }}</template></p>
-          <KbStatusTag :status="selected.raw.status" :detail="selected.raw.error || selected.raw.statusDetail || ''" />
-          <FinderActions :entry="selected" @command="run" />
+        <aside v-if="columnPreview" class="finderPreview" aria-label="文件预览">
+          <header class="finderPreviewHeader">
+            <button type="button" aria-label="返回当前文件夹" title="返回当前文件夹" @click="closeColumnPreview"><i class="el-icon-arrow-left" /></button>
+            <FinderFile :name="columnPreview.name" small />
+            <strong :title="columnPreview.name">{{ columnPreview.name }}</strong>
+            <slot name="preview-actions" :file="columnPreview.raw" />
+          </header>
+          <div class="finderPreviewBody">
+            <slot name="column-preview" :file="columnPreview.raw" />
+          </div>
         </aside>
       </div>
 
@@ -363,9 +376,7 @@ export default {
       typeFilters: [],
       selectedKey: null,
       checked: [],
-      columnEntries: [],
-      columnLoading: false,
-      trailKey: null,
+      columnPanels: [],
       compact: false,
       narrow: false,
       views: VIEWS,
@@ -376,24 +387,8 @@ export default {
   computed: {
     menuItems() { return finderActions(this.menu && this.menu.entry) },
     entries() {
-      const folders = this.folders.map(folder => this.decorate({
-        kind: 'folder',
-        key: 'folder:' + folder.id,
-        id: folder.id,
-        name: folder.name || '未命名文件夹',
-        updatedAt: folder.updatedAt || folder.createdAt,
-        raw: folder
-      }))
-      const files = this.files.map(file => this.decorate({
-        kind: 'file',
-        key: 'file:' + file.id,
-        id: file.id,
-        name: fileName(file),
-        updatedAt: file.updatedAt || file.createdAt,
-        size: file.size != null ? file.size : file.byteSize,
-        raw: file
-      }))
-      return folders.concat(files)
+      return this.folders.map(folder => this.decorate('folder', folder))
+        .concat(this.files.map(file => this.decorate('file', file)))
     },
     typeOptions() {
       const present = new Set(this.entries.filter(entry => entry.kind === 'file').map(entry => entry.group))
@@ -419,8 +414,29 @@ export default {
         return result * dir
       })
     },
+    columns() {
+      const root = { id: 'root', index: 0, label: this.title, entries: this.shown }
+      return [root].concat(this.columnPanels.map((panel, index) => ({
+        id: panel.folder.key,
+        index: index + 1,
+        label: panel.folder.name,
+        entries: panel.entries,
+        loading: panel.loading,
+        error: panel.error
+      })))
+    },
+    columnEntries() {
+      return [].concat(...this.columnPanels.map(panel => panel.entries))
+    },
+    columnPreview() {
+      return this.view === 'columns' && this.selected?.kind === 'file' ? this.selected : null
+    },
+    visibleColumns() {
+      return this.columns.slice(this.compact || (this.narrow && this.columnPreview) ? -1 : -2)
+    },
     selected() {
-      return this.shown.find(entry => entry.key === this.selectedKey) || null
+      const entries = this.view === 'columns' ? this.shown.concat(this.columnEntries) : this.shown
+      return entries.find(entry => entry.key === this.selectedKey) || null
     },
     active() {
       return this.selected || this.shown[0] || null
@@ -438,14 +454,14 @@ export default {
   watch: {
     loading(value) { if (!value) this.$nextTick(this.fillViewport) },
     files() { this.pruneChecks() },
-    selectedKey(key) {
-      const entry = this.entries.find(item => item.key === key)
-      this.columnEntries = []
-      this.trailKey = entry && entry.kind === 'folder' ? key : null
-      if (entry && entry.kind === 'folder' && this.view === 'columns') this.loadColumn(entry)
-    },
     view(next) {
-      if (next === 'columns' && this.selected && this.selected.kind === 'folder') this.loadColumn(this.selected)
+      if (next === 'columns' && this.selected?.kind === 'folder') this.select(this.selected)
+      if (next !== 'columns') this.showColumn(0, this.selectedKey)
+      this.$nextTick(this.fillViewport)
+    },
+    typeFilters() {
+      const firstFolder = this.columnPanels[0]?.folder
+      if (firstFolder && !this.shown.some(entry => entry.key === firstFolder.key)) this.showColumn(0)
     }
   },
   mounted() {
@@ -458,27 +474,40 @@ export default {
   },
   beforeDestroy() {
     if (this.observer) this.observer.disconnect()
+    this.columnPanels.forEach(panel => panel.controller?.abort())
   },
   methods: {
     scrollToStart() {
       this.$el.querySelectorAll('.finderIcons, .finderList, .finderColumn, .finderStrip').forEach(el => { el.scrollTop = 0; el.scrollLeft = 0 })
     },
     primaryScroller() {
-      return this.$el.querySelector('.finderIcons, .finderList, .finderColumn, .finderStrip')
+      return this.$el.querySelector('.finderIcons, .finderList, .finderColumn[data-column-index="0"], .finderStrip')
     },
     fillViewport() {
-      if (this.loading || !this.hasMore || this.loadError) return
-      const el = this.primaryScroller()
-      if (!el || !el.clientHeight) return
-      const short = el.classList.contains('finderStrip') ? el.scrollWidth <= el.clientWidth + 1 : el.scrollHeight <= el.clientHeight + 1
-      if (short) this.$emit('load-more')
+      if (this._isDestroyed || !this.$el) return
+      const scrollers = this.view === 'columns'
+        ? this.$el.querySelectorAll('.finderColumn')
+        : [this.primaryScroller()]
+      Array.from(scrollers).forEach(el => {
+        if (!el || !el.clientHeight) return
+        const short = el.classList.contains('finderStrip') ? el.scrollWidth <= el.clientWidth + 1 : el.scrollHeight <= el.clientHeight + 1
+        if (short) this.loadFromScroller(el)
+      })
     },
     onBrowserScroll(event) {
-      if (this.loading || !this.hasMore || this.loadError) return
       const el = event.target
-      if (el !== this.primaryScroller()) return
+      if (!el.classList || (!el.classList.contains('finderColumn') && el !== this.primaryScroller())) return
       const remaining = el.classList.contains('finderStrip') ? el.scrollWidth - el.scrollLeft - el.clientWidth : el.scrollHeight - el.scrollTop - el.clientHeight
-      if (remaining < 320) this.$emit('load-more')
+      if (remaining < 320) this.loadFromScroller(el)
+    },
+    loadFromScroller(el) {
+      const index = Number(el.dataset.columnIndex) || 0
+      if (!index) {
+        if (!this.loading && this.hasMore && !this.loadError) this.$emit('load-more')
+        return
+      }
+      const panel = this.columnPanels[index - 1]
+      if (panel?.cursor && !panel.error) this.loadColumn(panel)
     },
     showContext(event, entry) {
       this.select(entry)
@@ -487,7 +516,13 @@ export default {
     },
     closeContext() { this.menu = null; this.$nextTick(() => this.$el.focus({ preventScroll: true })) },
     contextCommand(command) { const entry = this.menu && this.menu.entry; this.closeContext(); this.run(command, entry) },
-    decorate(entry) {
+    decorate(kind, raw) {
+      const entry = {
+        kind, raw, id: raw.id, key: kind + ':' + raw.id,
+        name: kind === 'folder' ? raw.name || '未命名文件夹' : fileName(raw),
+        updatedAt: raw.updatedAt || raw.createdAt,
+        size: raw.size != null ? raw.size : raw.byteSize
+      }
       entry.group = entry.kind === 'file' ? typeGroup(entry.name) : '文件夹'
       entry.kindLabel = kindLabel(entry.name, entry.kind === 'folder')
       entry.when = formatTime(entry.updatedAt)
@@ -501,12 +536,55 @@ export default {
     },
     select(entry) {
       this.selectedKey = entry ? entry.key : null
+      if (this.view !== 'columns' || !entry) return
+      const index = this.columns.findIndex(column => column.entries.some(item => item.key === entry.key))
+      if (index < 0) return
+      const current = this.columnPanels[index]
+      if (entry.kind === 'folder' && current?.folder.key === entry.key) {
+        this.showColumn(index + 1, entry.key)
+      } else {
+        this.showColumn(index, entry.key)
+        if (entry.kind === 'folder' && this.fetchColumn) {
+          const panel = { folder: entry, entries: [], cursor: '', loading: false, error: '', controller: null }
+          this.columnPanels.push(panel)
+          this.loadColumn(panel)
+          this.$nextTick(() => {
+            const path = this.$refs.columnPath
+            if (path) path.scrollLeft = path.scrollWidth
+          })
+        }
+      }
+    },
+    showColumn(index, selectedKey = null) {
+      this.columnPanels.slice(index).forEach(panel => panel.controller?.abort())
+      this.columnPanels = this.columnPanels.slice(0, index)
+      this.selectedKey = selectedKey
+      this.$nextTick(this.fillViewport)
+    },
+    goBack() {
+      if (this.columnPreview) this.closeColumnPreview()
+      else if (this.view === 'columns' && this.columnPanels.length) this.showColumn(this.columnPanels.length - 1)
+      else this.$emit('back')
+    },
+    closeColumnPreview() {
+      const key = this.selectedKey
+      this.selectedKey = null
+      this.$nextTick(() => {
+        const row = Array.from(this.$el.querySelectorAll('.finderColRow')).find(el => el.dataset.entryKey === key)
+        if (row) row.focus({ preventScroll: true })
+        this.fillViewport()
+      })
     },
     open(entry) {
       if (!entry) return
+      if (entry.kind === 'folder' && this.view === 'columns') {
+        const index = this.columns.findIndex(column => column.entries.some(item => item.key === entry.key))
+        if (index >= 0) this.$emit('open-folder', entry.raw, this.columnPanels.slice(0, index).map(panel => panel.folder.raw))
+        return
+      }
       this.select(entry)
       if (entry.kind === 'folder') this.$emit('open-folder', entry.raw)
-      else this.$emit('open-file', entry.raw)
+      else if (this.view !== 'columns') this.$emit('open-file', entry.raw)
     },
     run(command, entry) {
       const target = entry || this.selected
@@ -533,11 +611,10 @@ export default {
         this.checked = next
         this.$emit('check', next.slice())
       }
-      if (this.selected && this.selected.kind === 'file' && !ids.has(this.selected.id)) this.selectedKey = null
     },
     clearSelection() {
       this.checked = []
-      this.selectedKey = null
+      this.showColumn(0)
       this.$emit('check', [])
     },
     selectAll(files) {
@@ -554,46 +631,56 @@ export default {
         this.sortDir = key === 'name' || key === 'kind' ? 'asc' : 'desc'
       }
     },
-    async loadColumn(entry) {
-      if (!this.fetchColumn) return
-      const id = entry.id
-      this.columnLoading = true
+    async loadColumn(panel) {
+      if (!panel || panel.loading) return
+      panel.loading = true
+      panel.error = ''
+      panel.controller = new AbortController()
       try {
-        const result = await this.fetchColumn(id)
-        if (!this.selected || this.selected.id !== id) return
-        const folders = (result.folders || []).map(folder => this.decorate({
-          kind: 'folder', key: 'col:' + folder.id, id: folder.id, name: folder.name || '未命名文件夹', raw: folder
-        }))
-        const files = (result.files || []).map(file => this.decorate({
-          kind: 'file', key: 'colfile:' + file.id, id: file.id, name: fileName(file),
-          size: file.size != null ? file.size : file.byteSize, raw: file, updatedAt: file.updatedAt
-        }))
-        this.columnEntries = folders.concat(files)
-      } catch (_) {
-        this.columnEntries = []
+        const result = await this.fetchColumn(panel.folder.id, panel.cursor, panel.controller.signal)
+        if (!this.columnPanels.includes(panel)) return
+        const entries = new Map(panel.entries.map(entry => [entry.key, entry]))
+        result.items.forEach(({ kind, resource }) => {
+          const entry = this.decorate(kind, resource)
+          entries.set(entry.key, entry)
+        })
+        panel.entries = Array.from(entries.values())
+        // Avoid continuously requesting a cursor that the server didn't advance.
+        panel.cursor = result.nextCursor !== panel.cursor ? result.nextCursor : ''
+      } catch (error) {
+        if (this.columnPanels.includes(panel)) panel.error = error.message || '加载失败'
       } finally {
-        this.columnLoading = false
+        if (this.columnPanels.includes(panel)) {
+          panel.loading = false
+          panel.controller = null
+          this.$nextTick(this.fillViewport)
+        }
       }
     },
     onKeydown(event) {
+      const target = event.target
+      if (target?.closest?.('.finderPreview')) return
       if ((event.metaKey || event.ctrlKey) && event.key === 'f') {
         event.preventDefault()
         if (this.$refs.search) this.$refs.search.focus()
         return
       }
       if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter'].includes(event.key)) return
-      const target = event.target
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return
-      const list = this.shown
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' ||
+        (this.view === 'columns' && event.key === 'Enter' && target.closest('button, a')))) return
+      const index = Number(target?.closest?.('.finderColumn')?.dataset.columnIndex)
+      const list = this.view === 'columns'
+        ? (this.columns[index] || this.columns[this.columns.length - 1]).entries
+        : this.shown
       if (!list.length) return
       if (event.key === 'Enter') {
         event.preventDefault()
         this.open(this.selected || list[0])
         return
       }
-      const index = list.findIndex(entry => entry.key === this.selectedKey)
+      const selectedIndex = list.findIndex(entry => entry.key === this.selectedKey)
       const step = event.key === 'ArrowUp' || event.key === 'ArrowLeft' ? -1 : 1
-      const next = list[Math.min(list.length - 1, Math.max(0, (index < 0 ? 0 : index + step)))]
+      const next = list[Math.min(list.length - 1, Math.max(0, (selectedIndex < 0 ? 0 : selectedIndex + step)))]
       if (next) {
         event.preventDefault()
         this.select(next)
@@ -708,9 +795,23 @@ export default {
 }
 .finderRowName { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .finderRowName em { font-style: normal; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.finderColumns { display: flex; height: 100%; min-width: 0; overflow: auto; }
-.finderColumn { width: 240px; flex: none; height: 100%; overflow: auto; border-right: 1px solid var(--ui-border); padding: 6px; }
-.finderColumn--note { color: var(--ui-text-secondary); font-size: 12px; padding: 12px; }
+.finderColumnPath {
+  display: flex; flex: none; align-items: center; gap: 4px; padding: 0 8px; min-width: 0; overflow-x: auto;
+  border-bottom: 1px solid var(--ui-border); color: var(--ui-text-secondary);
+  i { font-size: 11px; flex: none; }
+  button { flex: none; min-height: 32px; padding: 0 6px; border: 0; border-radius: 6px; color: inherit; background: transparent; cursor: pointer; }
+  button:hover { background: var(--ui-hover-overlay); }
+}
+.finderColumns { display: flex; height: 100%; min-width: 0; min-height: 0; overflow: hidden; }
+.finderColumn {
+  flex: 0 0 clamp(156px, 27%, 240px); min-width: 0; height: 100%; box-sizing: border-box; overflow: auto;
+  overscroll-behavior-y: contain; border-right: 1px solid var(--ui-border); padding: 6px;
+}
+.finderColumns.is-compact .finderColumn { flex: 1; border-right: 0; }
+.finderColumnNote {
+  margin: 0; padding: 10px 8px; font-size: 12px; color: var(--ui-text-secondary);
+  button { display: block; min-height: 32px; padding: 0; border: 0; color: var(--ui-primary); background: transparent; cursor: pointer; }
+}
 .finderColRow {
   display: flex; align-items: center; gap: 8px; width: 100%; height: 28px; border: 0; border-radius: 8px;
   background: transparent; color: inherit; cursor: pointer; padding: 0 8px; text-align: left; font-size: 13px;
@@ -719,11 +820,20 @@ export default {
   &.on { background: var(--ui-primary); color: var(--ui-on-primary); }
   &.trail:not(.on) { background: var(--ui-hover-overlay); }
 }
-.finderPreview, .finderInfo {
+.finderPreview { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
+.finderPreviewHeader {
+  display: flex; flex: none; align-items: center; gap: 8px; min-height: 44px; padding: 0 10px; border-bottom: 1px solid var(--ui-border);
+  background: var(--ui-surface-muted);
+  strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+  button, a { display: grid; flex: none; place-items: center; width: 36px; height: 36px; padding: 0; border: 0; border-radius: 7px; background: transparent; color: inherit; cursor: pointer; text-decoration: none; }
+  button:hover, a:hover { background: var(--ui-hover-overlay); }
+}
+.finderPreviewBody { flex: 1; display: flex; min-width: 0; min-height: 0; overflow: hidden; }
+.finderInfo {
   flex: 1; min-width: 220px; padding: 20px; display: flex; flex-direction: column; align-items: center; gap: 8px; overflow: auto;
 }
-.finderPreview strong, .finderInfo strong { font-size: 14px; text-align: center; word-break: break-word; }
-.finderPreview p, .finderInfo p { margin: 0; color: var(--ui-text-secondary); font-size: 12px; }
+.finderInfo strong { font-size: 14px; text-align: center; word-break: break-word; }
+.finderInfo p { margin: 0; color: var(--ui-text-secondary); font-size: 12px; }
 .finderGallery { min-height: 0; overflow: hidden; display: grid; grid-template-columns: minmax(0, 1fr) 240px; grid-template-rows: minmax(0, 1fr) 80px; height: 100%; }
 .finderStage { display: flex; align-items: center; justify-content: center; min-width: 0; }
 .finderInfo { min-width: 0; box-sizing: border-box; border-left: 1px solid var(--ui-border); align-items: stretch; }
@@ -780,6 +890,9 @@ export default {
   .finderGallery { grid-template-columns: 1fr; }
   .finderInfo { display: none; }
   .finderSearch { width: 120px; }
+}
+@media (pointer: coarse) {
+  .finderColRow, .finderColumnPath button, .finderPreviewHeader button, .finderPreviewHeader a { min-height: 44px; }
 }
 </style>
 <style lang="less">

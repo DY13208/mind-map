@@ -492,8 +492,11 @@ export default {
           this.mode === 'shared')
       )
     },
+    usesRoomPagination() {
+      return this.isRealFilesMode || this.mode === 'trash'
+    },
     hasMoreRooms() {
-      return this.isRealFilesMode &&
+      return this.usesRoomPagination &&
         !(this.useMobileFilesHeader && this.mobileKind === 'folders') &&
         this.page * this.limit < this.total
     },
@@ -1026,7 +1029,7 @@ export default {
       const request = ++this.requestId
       const mode = this.mode
       const folderId = this.$route.params.id
-      const paged = this.isRealFilesMode
+      const paged = this.usesRoomPagination
       const limit = this.limit
       let page = append ? this.page + 1 : 1
       const lastPage = options.keepPage ? this.page : page
@@ -1091,13 +1094,13 @@ export default {
           // Root of 我的脑图: only rooms not in a folder (folder contents stay inside).
           filters.folderId = null
         }
-        if (paged) {
+        if (this.isRealFilesMode) {
           filters.q = this.search.trim()
           filters.role = this.roleFilter
           filters.sort = this.sort === 'lastOpenedAt' && !this.isTeamView ? 'updatedAt' : this.sort
           filters.order = this.sort === 'title' ? 'asc' : 'desc'
-          filters.limit = limit
         }
+        if (paged) filters.limit = limit
         const rows = new Map(append ? this.rooms.map(room => [this.roomKey(room), room]) : [])
         let total
         // Rebuild the loaded prefix when returning from the editor or refreshing after a mutation.
@@ -1662,13 +1665,35 @@ export default {
   }
   div:nth-child(2) {
     flex: 1;
+    min-width: 0;
     display: flex;
     flex-direction: column;
     gap: 5px;
+    overflow-wrap: anywhere;
   }
   span {
     color: var(--ui-text-muted);
     font-size: 12px;
+  }
+}
+
+@media (max-width: 600px) {
+  .trashRow {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    gap: 8px;
+    padding: 12px;
+
+    div:nth-child(2) {
+      grid-column: 2 / -1;
+    }
+    .el-button {
+      min-height: 40px;
+      margin-left: 0;
+      &:nth-child(3) {
+        grid-column: 3;
+      }
+    }
   }
 }
 
