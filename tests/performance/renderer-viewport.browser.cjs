@@ -413,5 +413,84 @@ cases.push({ id: 'R34', name: 'a live path rewritten outside the helper is resto
     { name: 'external d mutation is repaired on the next layout pass', assert: (x, a) => { a.ok(!!x.original); a.equal(x.mutated, 'M 0,0'); a.equal(x.restoredMatches, true, 'restored=' + x.restored) } }
   ]
 })
+cases.push({
+  id: 'long-text-expand',
+  name: 'one-level expansion sizes long SVG and rich labels without repeated text allocation',
+  observe: page => page.evaluate(async () => {
+    const f = rendererFixture
+    const node = (uid, text, children = [], data = {}) => ({
+      data: { uid, text, expand: true, ...data },
+      children
+    })
+    const unit = '项目进度追踪。WCPD Phase 2 中文英文混排供验证。 '
+    const children = ['plain', 'rich', 'formatted'].map((kind, index) => {
+      const text = (unit + index + ' 标记 ').repeat(110)
+      const label = kind === 'formatted'
+        ? '<p><strong>' + text + '</strong></p>'
+        : kind === 'rich' ? '<p>' + text + '</p>' : text
+      return node(kind, label, index ? [] : [node('grandchild', 'Keep folded')], {
+        fontFamily: 'Arial, sans-serif',
+        richText: kind !== 'plain'
+      })
+    })
+    const tree = node('root', 'Root', [node('trigger', 'Branch', children, { expand: false })])
+    const mm = await f.create(tree, { openPerformance: false, compactLayout: false, textAutoWrapWidth: 460 })
+    mm.appendCss('richText-test', '.smm-richtext-node-wrap { word-break: break-all } .smm-richtext-node-wrap p { margin: 0; padding: 0; line-height: 1.2 }')
+    const originalBBox = SVGGraphicsElement.prototype.getBBox
+    const originalMeasureText = CanvasRenderingContext2D.prototype.measureText
+    let bboxProbes = 0
+    let canvasProbes = 0
+    SVGGraphicsElement.prototype.getBBox = function (...args) {
+      bboxProbes++
+      return originalBBox.apply(this, args)
+    }
+    CanvasRenderingContext2D.prototype.measureText = function (...args) {
+      canvasProbes++
+      return originalMeasureText.apply(this, args)
+    }
+    try {
+      const started = performance.now()
+      await f.waitRender(mm, () => mm.execCommand('SET_NODE_EXPAND', mm.renderer.findNodeByUid('trigger'), true))
+      const elapsedMs = Math.round(performance.now() - started)
+      const labels = children.map(child => {
+        const live = mm.renderer.findNodeByUid(child.data.uid)
+        const text = live._textData.node.node
+        const foreignObject = text.querySelector('foreignObject')
+        const content = foreignObject && foreignObject.firstElementChild
+        return {
+          attached: text.isConnected,
+          textIntact: text.textContent.replace(/\s/g, '') === child.data.text.replace(/<[^>]+>|\s/g, ''),
+          unclipped: !content || content.scrollHeight <= Number(foreignObject.getAttribute('height')) + 1,
+          height: live.height
+        }
+      })
+      return {
+        elapsedMs, bboxProbes, canvasProbes, labels,
+        characters: children[0].data.text.length,
+        grandchildVisible: !!mm.renderer.findNodeByUid('grandchild')
+      }
+    } finally {
+      SVGGraphicsElement.prototype.getBBox = originalBBox
+      CanvasRenderingContext2D.prototype.measureText = originalMeasureText
+      mm.destroy()
+    }
+  }),
+  checks: [
+    { name: 'all direct labels render intact and fit their measured size', assert: (x, a) => {
+      a.equal(x.grandchildVisible, false)
+      x.labels.forEach(label => {
+        a.equal(label.attached, true)
+        a.equal(label.textIntact, true)
+        a.equal(label.unclipped, true)
+        a.ok(label.height > 300)
+      })
+    } },
+    { name: 'SVG reuses measurement geometry and rich text avoids prefix canvas probes', assert: (x, a) => {
+      a.ok(x.bboxProbes < x.characters * 2)
+      a.ok(x.canvasProbes < 20)
+    } }
+  ]
+})
+
 module.exports = cases
 if (require.main === module) runCases('viewport', cases)

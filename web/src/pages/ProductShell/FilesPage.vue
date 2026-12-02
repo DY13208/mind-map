@@ -82,7 +82,7 @@
         :title="error"
         :closable="false"
         show-icon
-      /><el-button @click="load({ reset: true, keepPage: true })">重试</el-button>
+      /><el-button @click="load({ keepPage: true })">重试</el-button>
     </div>
     <div
       v-else
@@ -174,19 +174,14 @@
         @delete="deleteRoom"
         @selection-change="onListSelectionChange"
       />
-      <div v-if="showPager" class="pager">
-        <el-pagination
-          background
-          layout="prev, next"
-          :current-page="page"
-          :page-size="limit"
-          :total="total"
-          :disabled="loading || busy"
-          @current-change="onPageChange"
-        />
+      <div v-if="hasMoreRooms" ref="roomListEnd" class="roomListEnd">
+        <span v-if="loadingMore" role="status">正在加载更多脑图…</span>
+        <el-button v-else-if="loadMoreError" type="text" @click="loadMore">
+          加载更多失败，点击重试
+        </el-button>
       </div>
       <EmptyState
-        v-if="!loading && !visibleRooms.length && !filteredFolders.length"
+        v-if="!loading && !hasMoreRooms && !itemCount"
         :title="emptyTitle"
         :description="search ? '换个关键词再试试' : emptyDescription"
         :icon="mode === 'trash' ? 'el-icon-delete' : 'el-icon-document'"
@@ -216,12 +211,12 @@
     <ShareRoomDialog
       :visible.sync="shareVisible"
       :room="activeRoom"
-      @changed="() => load({ reset: true, keepPage: true })"
+      @changed="() => load({ keepPage: true })"
     />
     <ShareFolderDialog
       :visible.sync="folderShareVisible"
       :folder="activeFolder"
-      @changed="() => load({ reset: true, keepPage: true })"
+      @changed="() => load({ keepPage: true })"
     />
     <HomeImportDialog
       :visible.sync="importVisible"
@@ -253,7 +248,6 @@ import { getFileExport, replaceFileTree } from '@/utils/fileApi'
 import {
   captureListState,
   captureScrollPosition,
-  clampListPage,
   createEditorLocation,
   isShellOnlyRouteChange,
   readReturnContext,
@@ -301,16 +295,7 @@ const savedView = () => {
     return 'card'
   }
 }
-const PAGE_SIZES = [10, 20, 50, 100]
-const PAGE_SIZE_KEY = 'product-shell-page-size'
-const savedPageSize = () => {
-  try {
-    const value = Number(localStorage.getItem(PAGE_SIZE_KEY))
-    return PAGE_SIZES.includes(value) ? value : 20
-  } catch (error) {
-    return 20
-  }
-}
+const PAGE_SIZE = 20
 export default {
   mixins: [mobileViewport],
   name: 'FilesPage',
@@ -336,6 +321,8 @@ export default {
   data() {
     return {
       loading: false,
+      loadingMore: false,
+      loadMoreError: false,
       busy: false,
       openingRoom: false,
       requestId: 0,
@@ -360,7 +347,7 @@ export default {
       folderShareVisible: false,
       activeFolder: null,
       importVisible: false,
-      limit: savedPageSize(),
+      limit: PAGE_SIZE,
       page: 1,
       total: 0,
       searchTimer: null,
@@ -505,8 +492,18 @@ export default {
           this.mode === 'shared')
       )
     },
-    showPager() {
-      return this.isRealFilesMode && !this.loading && Number(this.total || 0) > this.limit
+    hasMoreRooms() {
+      return this.isRealFilesMode &&
+        !(this.useMobileFilesHeader && this.mobileKind === 'folders') &&
+        this.page * this.limit < this.total
+    },
+    canLoadMoreRooms() {
+      return this.hasMoreRooms && !this.loading && !this.loadingMore &&
+        !this.error && !this.busy && !this.searchTimer &&
+        !this.restoringListState && !this.returnStatePending
+    },
+    observeRoomListEnd() {
+      return this.canLoadMoreRooms && !this.loadMoreError
     },
     folder() {
       return this.mode === 'folder'
@@ -624,25 +621,23 @@ export default {
       this.restoreNavigationState()
     },
     search() {
-      if (this.restoringListState) return
-      if (!this.isRealFilesMode) return
-      clearTimeout(this.searchTimer)
+      if (this.restoringListState || !this.isRealFilesMode) return
+      this.cancelPendingListRequest()
       this.searchTimer = setTimeout(() => {
-        this.page = 1
-        this.load({ reset: true, keepPage: true })
+        this.searchTimer = null
+        this.load({ resetScroll: true })
       }, 300)
     },
     roleFilter() {
-      if (this.restoringListState) return
-      if (!this.isTeamView) return
-      this.page = 1
-      this.load({ reset: true, keepPage: true })
+      if (this.restoringListState || !this.isRealFilesMode) return
+      this.load({ resetScroll: true })
     },
     sort() {
-      if (this.restoringListState) return
-      if (!this.isRealFilesMode) return
-      this.page = 1
-      this.load({ reset: true, keepPage: true })
+      if (this.restoringListState || !this.isRealFilesMode) return
+      this.load({ resetScroll: true })
+    },
+    observeRoomListEnd() {
+      this.syncRoomListObserver()
     },
     view(value) {
       try {
@@ -664,14 +659,42 @@ export default {
       })
     }
   },
+  mounted() {
+    if (typeof IntersectionObserver !== 'function') return
+    this._roomListObserver = new IntersectionObserver(entries => {
+      if (this.observeRoomListEnd && entries.some(entry =>
+        entry.target === this.$refs.roomListEnd && entry.isIntersecting
+      )) this.loadMore()
+    }, { rootMargin: '0px 0px 120px 0px' })
+    this.syncRoomListObserver()
+  },
   beforeDestroy() {
     this.$bus.$emit('mobile-create-state', false)
     this.$bus.$off('mobile-create-file', this.openMobileCreate)
-    clearTimeout(this.searchTimer)
+    this.cancelPendingListRequest()
     clearTimeout(this.highlightTimer)
-    this.requestId++
+    if (this._roomListObserver) this._roomListObserver.disconnect()
   },
   methods: {
+    syncRoomListObserver() {
+      const observer = this._roomListObserver
+      if (!observer) return
+      this.$nextTick(() => {
+        observer.disconnect()
+        if (!this._isDestroyed && this.observeRoomListEnd && this.$refs.roomListEnd) {
+          observer.observe(this.$refs.roomListEnd)
+        }
+      })
+    },
+    cancelPendingListRequest() {
+      clearTimeout(this.searchTimer)
+      this.searchTimer = null
+      this.requestId++
+      this.loadingMore = false
+    },
+    loadMore() {
+      if (this.canLoadMoreRooms) return this.load({ append: true })
+    },
     renameFolderFromMenu(folder) { this.activeItem = { ...folder, title: folder.name }; this.renameKind = 'folder'; this.renameVisible = true },
     openMobileCreate() { this.mobileCreateOpen = !this.mobileCreateOpen },
     selectMobileCreate(action) {
@@ -684,7 +707,7 @@ export default {
       clearTimeout(this.highlightTimer)
       this.returnContext = null
       this.returnStatePending = false
-      this.restoringListState = false
+      this.restoringListState = true
       this.highlightRoomKey = ''
       this.metadataAt = 0
       this.clearSelection()
@@ -693,7 +716,9 @@ export default {
       this.roleFilter = ''
       this.sort = this.mode === 'recent' ? 'lastOpenedAt' : 'updatedAt'
       this.page = 1
-      this.load({ reset: true, keepPage: true })
+      this.limit = PAGE_SIZE
+      this.load({ resetScroll: true })
+      this.$nextTick(() => { this.restoringListState = false })
     },
     restoreNavigationState() {
       const context = readReturnContext(this.$route)
@@ -702,6 +727,7 @@ export default {
         this.resetPage()
         return
       }
+      this.cancelPendingListRequest()
       this.returnContext = context
       this.returnStatePending = true
       this.restoringListState = true
@@ -712,9 +738,9 @@ export default {
       this.limit = state.limit
       this.view = state.view
       this.$nextTick(() => {
-        if (this._isDestroyed) return
+        if (this._isDestroyed || this.returnContext !== context) return
         this.restoringListState = false
-        this.load({ reset: true, keepPage: true })
+        this.load({ keepPage: true })
       })
     },
     captureCurrentListState() {
@@ -763,8 +789,9 @@ export default {
       if (!this.returnStatePending || !this.returnContext) return
       this.returnStatePending = false
       const context = this.returnContext
+      const request = this.requestId
       await this.$nextTick()
-      if (this._isDestroyed) return
+      if (this._isDestroyed || request !== this.requestId) return
       restoreScrollPosition(context.state && context.state.scroll, this.$el)
       const roomKey = String(context.roomKey || '')
       if (roomKey && this.visibleRooms.some(room => this.roomKey(room) === roomKey)) {
@@ -917,7 +944,7 @@ export default {
             : Promise.resolve()
         })
         this.clearSelection()
-        await this.load({ reset: true, keepPage: true })
+        await this.load({ keepPage: true })
         this.summarizeBatchResult(ok, fail, '已完成收藏')
       } catch (error) {
         this.$message.error(userMessageFromError(error))
@@ -968,7 +995,7 @@ export default {
         }
         this.clearSelection()
         this.metadataAt = 0
-        await this.load({ reset: true, keepPage: true })
+        await this.load({ keepPage: true })
         this.summarizeBatchResult(ok, fail, '已删除')
       } catch (error) {
         this.$message.error(userMessageFromError(error))
@@ -993,19 +1020,27 @@ export default {
       }, this.$route))
     },
     async load(options = {}) {
-      const reset = options.reset !== false
+      const append = options.append === true
+      clearTimeout(this.searchTimer)
+      this.searchTimer = null
       const request = ++this.requestId
       const mode = this.mode
       const folderId = this.$route.params.id
-      if (reset && !options.keepPage) {
-        this.page = 1
-      }
-      this.loading = reset
+      const paged = this.isRealFilesMode
+      const limit = this.limit
+      let page = append ? this.page + 1 : 1
+      const lastPage = options.keepPage ? this.page : page
+      if (options.resetScroll) this.returnStatePending = false
+      this.loading = !append
+      this.loadingMore = append
+      this.loadMoreError = false
       this.error = ''
       try {
         const user = getCurrentUser()
         const metadataKey = JSON.stringify([user && user.id, user && user.corpId, this.selectedTeamId || 'personal'])
-        const refreshMetadata = metadataKey !== this.metadataKey || Date.now() - this.metadataAt > 30000
+        const refreshMetadata = !append && (
+          metadataKey !== this.metadataKey || Date.now() - this.metadataAt > 30000
+        )
         if (refreshMetadata && (mode === 'files' || (mode === 'folder' && this.selectedTeamId))) {
           this.teamsLoading = true
           try {
@@ -1031,9 +1066,11 @@ export default {
           ? await teamService.listFolders(this.selectedTeamId)
           : await folderService.listFolders()) : this.folders
         if (request !== this.requestId) return
-        this.folders = folders
-        this.metadataKey = metadataKey
-        this.metadataAt = Date.now()
+        if (refreshMetadata) {
+          this.folders = folders
+          this.metadataKey = metadataKey
+          this.metadataAt = Date.now()
+        }
         if (
           mode === 'folder' &&
           !this.folders.some(folder => String(folder.id) === String(folderId))
@@ -1054,49 +1091,58 @@ export default {
           // Root of 我的脑图: only rooms not in a folder (folder contents stay inside).
           filters.folderId = null
         }
-        if (this.isRealFilesMode) {
+        if (paged) {
           filters.q = this.search.trim()
           filters.role = this.roleFilter
           filters.sort = this.sort === 'lastOpenedAt' && !this.isTeamView ? 'updatedAt' : this.sort
           filters.order = this.sort === 'title' ? 'asc' : 'desc'
-          filters.limit = this.limit
-          filters.offset = Math.max(0, (this.page - 1) * this.limit)
+          filters.limit = limit
         }
-        let rooms = this.isTeamView
-          ? await teamService.listRoomsPage(this.selectedTeamId, filters)
-          : await roomService.listRooms(filters)
-        if (request !== this.requestId) return
-        const list = rooms.list || rooms
-        const total = Number(rooms.total != null ? rooms.total : list.length)
+        const rows = new Map(append ? this.rooms.map(room => [this.roomKey(room), room]) : [])
+        let total
+        // Rebuild the loaded prefix when returning from the editor or refreshing after a mutation.
+        for (;;) {
+          if (paged) filters.offset = (page - 1) * limit
+          const rooms = this.isTeamView
+            ? await teamService.listRoomsPage(this.selectedTeamId, filters)
+            : await roomService.listRooms(filters)
+          if (request !== this.requestId) return
+          const list = rooms.list || rooms
+          total = Number(rooms.total != null ? rooms.total : list.length)
+          list.forEach(room => {
+            const key = this.roomKey(room)
+            if (rows.has(key)) return
+            if (!this.isTeamView || room.folderName) {
+              rows.set(key, room)
+              return
+            }
+            const folder = this.folderMap[room.folderId]
+            rows.set(key, {
+              ...room,
+              folderName: folder ? folder.name : room.folderId ? '' : '根目录'
+            })
+          })
+          if (!paged || page >= lastPage || page * limit >= total) break
+          page++
+        }
+        this.rooms = Array.from(rows.values())
+        this.page = page
         this.total = total
-        // 删到最后一页为空时，自动回到有效页。
-        const maxPage = Math.max(1, Math.ceil(total / this.limit) || 1)
-        if (this.isRealFilesMode && this.page > maxPage) {
-          this.page = clampListPage(this.page, total, this.limit)
-          await this.load({ reset: true, keepPage: true })
-          return
+        if (options.resetScroll) {
+          await this.$nextTick()
+          if (request === this.requestId) restoreScrollPosition(null, this.$el)
         }
-        this.rooms = list.map(room => {
-          if (!this.isTeamView || room.folderName) return room
-          const folder = room.folderId ? this.folderMap[room.folderId] : null
-          return {
-            ...room,
-            folderName: folder ? folder.name : room.folderId ? '' : '根目录'
-          }
-        })
       } catch (error) {
-        if (request === this.requestId)
-          this.error = userMessageFromError(error)
+        if (request !== this.requestId) return
+        if (append) this.loadMoreError = true
+        else this.error = userMessageFromError(error)
       } finally {
         if (request === this.requestId) {
           this.loading = false
+          this.loadingMore = false
           if (!this.error) this.restoreReturnPosition()
         }
       }
-    },
-    onPageChange(page) {
-      this.page = Math.max(1, Number(page) || 1)
-      this.load({ reset: true, keepPage: true })
     },
     async perform(action, message) {
       if (this.busy) return
@@ -1105,7 +1151,7 @@ export default {
         await action()
         this.metadataAt = 0
         if (message) this.$message.success(message)
-        await this.load({ reset: true, keepPage: true })
+        await this.load({ keepPage: true })
       } catch (error) {
         this.$message.error(userMessageFromError(error))
       } finally {
@@ -1249,7 +1295,7 @@ export default {
     },
     async onImported(result) {
       this.metadataAt = 0
-      await this.load({ reset: true, keepPage: true })
+      await this.load({ keepPage: true })
       if (result && result.mode === 'folder' && result.folderId) {
         const route = { path: `${this.filesBasePath}/folder/` + result.folderId }
         if (this.selectedTeamId) route.query = { team: this.selectedTeamId }
@@ -1320,7 +1366,7 @@ export default {
       if (this.mode === 'folder' && result.deletedFolderIds.includes(this.$route.params.id)) {
         const query = this.selectedTeamId ? { team: this.selectedTeamId } : {}
         await this.$router.push(withShell({ path: this.filesBasePath, query }, this.$route))
-      } else await this.load({ reset: true, keepPage: true })
+      } else await this.load({ keepPage: true })
     },
     moveRoom(room) {
       this.batchAction = null
@@ -1340,7 +1386,7 @@ export default {
           this.batchAction = null
           this.clearSelection()
           this.metadataAt = 0
-          await this.load({ reset: true, keepPage: true })
+          await this.load({ keepPage: true })
           this.summarizeBatchResult(ok, fail, '已移动')
         } catch (error) {
           this.$message.error(userMessageFromError(error))
@@ -1375,7 +1421,7 @@ export default {
           this.batchAction = null
           this.clearSelection()
           this.metadataAt = 0
-          await this.load({ reset: true, keepPage: true })
+          await this.load({ keepPage: true })
           this.summarizeBatchResult(ok, fail, '已移入团队')
         } catch (error) {
           this.$message.error(userMessageFromError(error))
@@ -1439,7 +1485,7 @@ export default {
           throw error
         }
         this.metadataAt = 0
-        await this.load({ reset: true, keepPage: true })
+        await this.load({ keepPage: true })
         this.$message.success(`已创建副本「${title}」`)
       } catch (error) {
         this.$message.error(userMessageFromError(error))
@@ -1583,11 +1629,12 @@ export default {
     flex: 1;
   }
 }
-.pager {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 20px;
-  padding-top: 4px;
+.roomListEnd {
+  min-height: 1px;
+  margin-top: 16px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--ui-text-muted);
 }
 .trashList {
   background: var(--ui-surface);

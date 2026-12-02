@@ -3153,6 +3153,7 @@ class Render {
       (!live || (cooperate.nodeNeedsHydrate && cooperate.nodeNeedsHydrate(node)))
     if (!needsHydration) {
       this.pendingNodeExpands.delete(data)
+      node.updateExpandBtnPending?.()
       apply(node)
       return
     }
@@ -3163,17 +3164,20 @@ class Render {
     if (pending && pending.tree === tree && pending.operationId === operationId) return
     const request = { tree, operationId }
     this.pendingNodeExpands.set(data, request)
+    node.updateExpandBtnPending?.()
     const uid = node.getData('uid')
     const finish = err => {
       if (this.pendingNodeExpands.get(data) !== request) return
       this.pendingNodeExpands.delete(data)
-      if (this._destroyed || this.renderTree !== tree || this._expandOperationId !== operationId) return
+      if (this._destroyed) return
+      const current = this.findNodeByUid(uid)
+      if (!current || current.nodeData !== data) return
+      current.updateExpandBtnPending?.()
+      if (this.renderTree !== tree || this._expandOperationId !== operationId) return
       if (err) {
         console.error('[mind-map] load children failed', err)
         return
       }
-      const current = this.findNodeByUid(uid)
-      if (!current || current.nodeData !== data) return
       const loaded = (data.children || []).length
       const total = Number(current.getData('childCount')) || 0
       // A response interrupted by a concurrent edit may still be incomplete.

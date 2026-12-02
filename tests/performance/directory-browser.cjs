@@ -18,6 +18,7 @@ const calls=[]
 const searchJobs=[]
 let deferSearch=false
 let deniedTeam=false
+let failedRoomOffset=null
 const rows=Array.from({length:60},(_,i)=>({roomKey:'team-room-'+String(i+1).padStart(2,'0'),
   id:'team-room-'+String(i+1).padStart(2,'0'),title:i===20?'NeedleTeam21':'Team Room '+String(i+1).padStart(2,'0'),
   folderId:null,owner:{id:'owner',name:'Owner'},role:'owner',canEdit:true,canManage:true,revision:1,
@@ -43,6 +44,7 @@ async function transport(pathname,options={}){
     const q=url.searchParams.get('q')||'';const filtered=rows.filter(r=>r.title.includes(q))
     const limit=url.searchParams.has('limit')?Number(url.searchParams.get('limit')):filtered.length
     const offset=Number(url.searchParams.get('offset')||0)
+    if(offset===failedRoomOffset){failedRoomOffset=null;throw new Error('Page interrupted')}
     const list=filtered.slice(offset,offset+limit)
     return {items:list,list,total:filtered.length,limit,offset,nextCursor:offset+list.length<filtered.length?String(offset+list.length):null}
   }
@@ -76,6 +78,7 @@ const router=new VueRouter({mode:'abstract',routes:[
 const store=new Vuex.Store({state:{localConfig:{}},mutations:{setLocalConfig(state,value){state.localConfig=value}}})
 const app=new Vue({el:'#app',router,store,render:h=>h('router-view')})
 window.directory={calls,router,app,rows,searchJobs,denyKnownTeam(){deniedTeam=true},pauseSearch(){deferSearch=true},
+  failRoomPage(offset){failedRoomOffset=offset},
   flushSearch(keyword){searchJobs.filter(j=>j.keyword===keyword).forEach(j=>j.resolve({list:[{...rows[0],roomKey:keyword,id:keyword,title:keyword}],total:1,limit:20,offset:0}))},
   async open(route){await router.push(route);await Vue.nextTick()},
   page(){return app.$children[0]},async frames(){await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))}}
@@ -85,7 +88,7 @@ async function createDirectoryHarness() {
   const harness = await createHarness({ contents,
     // The shared harness intentionally omits styles; supply widget dimensions
     // so real Element UI caret/input controls have usable hit targets.
-    html: '<!doctype html><html><head><meta charset="utf-8"><style>.el-tree-node__expand-icon{display:inline-block;width:20px;height:20px}.el-tree-node__content{min-width:220px;height:28px}.el-popover{background:white;position:fixed!important;left:20px!important;top:80px!important;transform:none!important;max-height:700px;overflow:auto}.roomCard{display:inline-block;width:240px;min-height:160px}.roomPreview{height:100px}</style></head><body><div id="app"></div><script src="/fixture.js"></script></body></html>',
+    html: '<!doctype html><html><head><meta charset="utf-8"><style>.el-tree-node__expand-icon{display:inline-block;width:20px;height:20px}.el-tree-node__content{min-width:220px;height:28px}.el-popover{background:white;position:fixed!important;left:20px!important;top:80px!important;transform:none!important;max-height:700px;overflow:auto}.roomCard{display:inline-block;width:240px;min-height:260px}.roomPreview{height:100px}</style></head><body><div id="app"></div><script>window.module={hot:null}</script><script src="/fixture.js"></script></body></html>',
     viewport: { width: 1280, height: 900 } })
   harness.context.setDefaultTimeout(5000)
   return harness
@@ -94,15 +97,49 @@ async function createDirectoryHarness() {
 async function boundedFiles(harness) {
   const page = await harness.newPage('/files-case')
   try {
-    await page.evaluate(()=>directory.open('/files?team=team-a'))
+    await page.evaluate(() => directory.open('/files?team=team-a'))
     await page.waitForFunction(()=>directory.page() && !directory.page().loading)
-    const data = await page.evaluate(()=>({requests:directory.calls.filter(x=>x.url.includes('/teams/team-a/rooms')),
-      cards:document.querySelectorAll('.roomCard').length,pager:directory.page().showPager,error:directory.page().error}))
-    assert.equal(data.error,'')
-    assert.ok(data.requests.length>0)
-    assert.equal(new URL(data.requests[0].url,'http://fixture.invalid').searchParams.get('limit'),'20')
-    assert.equal(data.cards,20)
-    assert.equal(data.pager,true)
+    const requests = () => page.evaluate(() => directory.calls
+      .filter(call => call.url.includes('/teams/team-a/rooms'))
+      .map(call => new URL(call.url, window.location.origin).searchParams)
+      .map(params => [Number(params.get('offset')), Number(params.get('limit'))]))
+    const scrollToListEnd = () => page.evaluate(() => directory.page().$refs.roomListEnd.scrollIntoView())
+    const cards = page.locator('.roomCard')
+    assert.equal(await cards.count(), 20)
+    assert.deepEqual(await requests(), [[0, 20]])
+    assert.equal(await page.locator('.el-pagination').count(), 0)
+
+    await scrollToListEnd()
+    await page.waitForFunction(() => directory.page().rooms.length === 40)
+    assert.equal(await cards.count(), 40)
+    assert.deepEqual(await requests(), [[0, 20], [20, 20]])
+    assert.equal(await cards.filter({ hasText: 'Team Room 01' }).count(), 1)
+
+    await page.evaluate(() => directory.failRoomPage(40))
+    await scrollToListEnd()
+    const retry = page.getByRole('button', { name: '加载更多失败，点击重试' })
+    await retry.waitFor({ state: 'visible' })
+    assert.equal(await cards.count(), 40)
+    await retry.click()
+    await page.waitForFunction(() => directory.page().rooms.length === 60)
+    assert.equal(await cards.count(), 60)
+    assert.equal(await page.locator('.roomListEnd').count(), 0)
+    assert.deepEqual(await requests(), [[0, 20], [20, 20], [40, 20], [40, 20]])
+
+    // Save a room from the loaded prefix and return along the standard navigation path.
+    const returnKey = await page.evaluate(async () => {
+      const list = directory.page()
+      const saved = list.captureCurrentListState()
+      const room = list.rooms[40]
+      const editor = list.editorLocation(room, saved)
+      await directory.open('/missing-editor-fixture')
+      await directory.open('/files?team=team-a&nav=' + editor.query.nav)
+      return room.roomKey
+    })
+    await page.waitForFunction(key => directory.page().highlightRoomKey === key, returnKey)
+    assert.equal(await cards.count(), 60)
+    assert.deepEqual((await requests()).slice(-3), [[0, 20], [20, 20], [40, 20]])
+    assert.ok(await page.evaluate(() => document.scrollingElement.scrollTop > 0))
   } finally { await page.close() }
 }
 
@@ -204,7 +241,7 @@ if(require.main===module){
   let harness
   test.before(async()=>{harness=await createDirectoryHarness()})
   test.after(async()=>{if(harness)await harness.close()})
-  test('[R31] real FilesPage mounts only its bounded team page and pager',()=>boundedFiles(harness))
+  test('[R31] FilesPage scroll loads bounded team pages and restores the list position',()=>boundedFiles(harness))
   test('[R31] actual SOP tree can select team room twenty-one and retain its selected label',()=>sopLegacyTwentyOne(harness))
   test('[R31] actual SOP tree expands a bounded team page',()=>sopBounded(harness))
   test('[R31] actual SOP remote search reaches a team-owned map beyond page one',()=>sopTeamSearch(harness))

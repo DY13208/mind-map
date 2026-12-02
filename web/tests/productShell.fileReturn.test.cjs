@@ -104,9 +104,11 @@ async function main() {
     })
   )
   let loaded
+  let cancelled = false
   const restoreContext = {
     $route: { path: '/files/folder/folder-1', query: { nav: 'nav' } },
     $nextTick(callback) { callback() },
+    cancelPendingListRequest() { cancelled = true },
     load(options) { loaded = options },
     _isDestroyed: false
   }
@@ -118,7 +120,8 @@ async function main() {
   assert.equal(restoreContext.limit, 50)
   assert.equal(restoreContext.view, 'list')
   assert.equal(restoreContext.returnStatePending, true)
-  assert.deepEqual(loaded, { reset: true, keepPage: true })
+  assert.equal(cancelled, true)
+  assert.deepEqual(loaded, { keepPage: true })
 
   const routeWatchBody = methodBody(
     "    '$route'(to, from) {",
@@ -143,8 +146,9 @@ async function main() {
   )
   const resetPage = new Function(
     'clearTimeout',
+    'PAGE_SIZE',
     `return function() {${resetBody}\n}`
-  )(() => {})
+  )(() => {}, 20)
   const resetContext = {
     highlightTimer: 123,
     returnContext: { roomKey: 'stale-room' },
@@ -153,6 +157,7 @@ async function main() {
     highlightRoomKey: 'stale-room',
     mode: 'files',
     clearSelection() {},
+    $nextTick(callback) { callback() },
     load(options) { loaded = options }
   }
   resetPage.call(resetContext)
@@ -160,7 +165,8 @@ async function main() {
   assert.equal(resetContext.returnStatePending, false)
   assert.equal(resetContext.restoringListState, false)
   assert.equal(resetContext.highlightRoomKey, '')
-  assert.deepEqual(loaded, { reset: true, keepPage: true })
+  assert.equal(resetContext.limit, 20)
+  assert.deepEqual(loaded, { resetScroll: true })
 
   const importBody = methodBody(
     '    async onImported(result) {',
@@ -182,7 +188,7 @@ async function main() {
   }
   await onImported.call(importContext, { mode: 'single', room: importedRoom })
   assert.deepEqual(importCalls, [
-    ['load', { reset: true, keepPage: true }], ['editor', importedRoom]
+    ['load', { keepPage: true }], ['editor', importedRoom]
   ], 'Single import uses the same editor navigation and retains the source page')
   importCalls.length = 0
   await onImported.call(importContext, { mode: 'folder', folderId: 'new-folder' })

@@ -195,6 +195,17 @@ function updateExpandBtnPos() {
   this.renderer.layout.renderExpandBtn(this, this._expandBtn)
 }
 
+function updateExpandBtnPending() {
+  if (!this._expandBtn) return
+  const request = this.renderer.pendingNodeExpands.get(this.nodeData)
+  const pending = !!request && request.tree === this.renderer.renderTree &&
+    request.operationId === this.renderer._expandOperationId
+  if ((this._expandBtn.attr('aria-busy') === 'true') === pending) return
+  this._expandBtn
+    .attr({ 'aria-busy': pending ? 'true' : null, opacity: pending ? 0.55 : null })
+    .css({ cursor: pending ? 'progress' : 'pointer' })
+}
+
 //  创建展开收缩按钮
 function renderExpandBtn() {
   if (!this.group || this.mindMap.opt.notShowExpandBtn) return
@@ -220,7 +231,7 @@ function renderExpandBtn() {
     this._expandBtn.on('mouseover', e => {
       e.stopPropagation()
       this._expandBtn.css({
-        cursor: 'pointer'
+        cursor: this._expandBtn.attr('aria-busy') === 'true' ? 'progress' : 'pointer'
       })
     })
     this._expandBtn.on('mouseout', e => {
@@ -249,6 +260,7 @@ function renderExpandBtn() {
   }
   this._showExpandBtn = true
   this.updateExpandBtnNode()
+  this.updateExpandBtnPending()
   this.updateExpandBtnPos()
 }
 
@@ -293,6 +305,7 @@ export default {
   getExpandBtnOuterWidth,
   createExpandNodeContent,
   updateExpandBtnNode,
+  updateExpandBtnPending,
   updateExpandBtnPos,
   renderExpandBtn,
   removeExpandBtn,

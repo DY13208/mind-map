@@ -13,7 +13,7 @@ import p1PerfPlanModule from '../../../utils/p1PerfPlan'
 const p1PerfPlan = p1PerfPlanModule.wrapPlainTextLines
   ? p1PerfPlanModule
   : p1PerfPlanModule.default
-import { Image as SVGImage, SVG, A, G, Rect, Text, Circle, Path } from '@svgdotjs/svg.js'
+import { Image as SVGImage, SVG, A, G, Rect, Text, Circle, Path, parser } from '@svgdotjs/svg.js'
 import iconsSvg from '../../../svg/icons'
 import { noneRichTextNodeLineHeight, CONSTANTS } from '../../../constants/constant'
 import mapRefUtil from '../../../utils/mapRef'
@@ -30,32 +30,36 @@ import {
   commentTabColors
 } from '../../../utils/nodeComment'
 
-// 测量svg文本宽高
-const measureText = (text, style) => {
-  const g = new G()
-  const node = new Text().text(text)
-  style.text(node)
-  g.add(node)
-  return g.bbox()
-}
-
 const wrapPlainParagraphsWithSvg = (paragraphs, maxWidth, style) => {
-  return paragraphs.map(item => {
-    const arr = String(item).split('')
-    const lines = []
-    let line = []
-    while (arr.length) {
-      const str = arr.shift()
-      const next = [...line, str].join('')
-      if (measureText(next, style).width <= maxWidth) line.push(str)
-      else {
-        lines.push(line.join(''))
-        line = [str]
+  if (!paragraphs.some(Boolean)) return paragraphs
+  // Reuse the same attached SVG text for every probe, with the same styles
+  // and bbox semantics as the detached measurement.
+  const probe = new Text().text('A')
+  const content = probe.node.firstChild.firstChild
+  style.text(probe)
+  const measurement = new G().add(probe).addTo(parser().svg)
+  try {
+    return paragraphs.map(item => {
+      const text = String(item)
+      const lines = []
+      let line = ''
+      for (let i = 0; i < text.length; i++) {
+        const character = text[i]
+        const next = line + character
+        content.data = next
+        if (measurement.node.getBBox().width <= maxWidth) {
+          line = next
+        } else {
+          lines.push(line)
+          line = character
+        }
       }
-    }
-    if (line.length) lines.push(line.join(''))
-    return lines.join('\n')
-  })
+      if (line) lines.push(line)
+      return lines.join('\n')
+    })
+  } finally {
+    measurement.remove()
+  }
 }
 
 const wrapPlainParagraphs = (paragraphs, maxWidth, node) => {
@@ -94,6 +98,7 @@ const wrapPlainParagraphs = (paragraphs, maxWidth, node) => {
 // Matches RichText.handleDataToRichText + resetRichText wrapping: <p>escaped</p>
 const SIMPLE_RICH_TEXT_RE = /^<p>([\s\S]*)<\/p>$/i
 const HAS_NESTED_TAG_RE = /<[a-z][\s\S]*?>/i
+const LONG_RICH_PARAGRAPH_LENGTH = 256
 
 const decodeBasicEntities = str =>
   String(str || '')
@@ -368,12 +373,14 @@ function createRichTextNode(specifyText) {
 
   let width
   let height
+  const plain = tryPlainFromSimpleRichText(text)
+  const measureLongParagraph = plain != null && !hasCustomWidth &&
+    plain.length >= LONG_RICH_PARAGRAPH_LENGTH
   const cached = measureCache.get(measureKey)
   if (cached) {
     width = cached.width
     height = cached.height
-  } else {
-    const plain = tryPlainFromSimpleRichText(text)
+  } else if (!measureLongParagraph) {
     if (plain != null && !hasCustomWidth) {
       // Avoid write→read forced reflow for the common <p>plain</p> path.
       const measured = wrapPlainLines(
@@ -430,8 +437,7 @@ function createRichTextNode(specifyText) {
 
   // Build display foreignObject without a second layout-read.
   let el
-  const plainForDom = tryPlainFromSimpleRichText(text)
-  if (plainForDom != null) {
+  if (plain != null) {
     el = document.createElement('div')
     el.classList.add('smm-richtext-node-wrap')
     addXmlns(el)
@@ -443,9 +449,26 @@ function createRichTextNode(specifyText) {
     p.style.margin = '0'
     p.style.padding = '0'
     p.style.lineHeight = '1.2'
-    p.textContent = plainForDom
+    p.textContent = plain
     el.appendChild(p)
-    if (width >= textAutoWrapWidth * 0.6) {
+    if (measureLongParagraph && !cached) {
+      // Measure the actual paragraph once at the same font and wrapping
+      // width as the displayed node. Per-character canvas probes are costly
+      // for long labels and can overestimate their wrapped height.
+      const displayStyle = el.style.cssText
+      Object.assign(el.style, nodeRichTextStyles, { lineHeight: '1.2' })
+      const domBox = readRichTextDomBox(this.mindMap, el)
+      el.style.cssText = displayStyle
+      if (domBox && domBox.height > 0) {
+        width = Math.min(Math.ceil(domBox.width) + 1, textAutoWrapWidth)
+        height = Math.ceil(domBox.height)
+      } else {
+        const measured = wrapPlainLines(plain, nodeRichTextStyles, textAutoWrapWidth)
+        width = measured.width
+        height = measured.height
+      }
+      measureCache.set(measureKey, { width, height })
+    } else if (!measureLongParagraph && width >= textAutoWrapWidth * 0.6) {
       const domBox = readRichTextDomBox(this.mindMap, el)
       if (domBox && domBox.height > height + 1) {
         width = Math.min(Math.ceil(domBox.width) || width, textAutoWrapWidth)
