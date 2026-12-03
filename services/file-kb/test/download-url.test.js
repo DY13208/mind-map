@@ -8,10 +8,12 @@ const fileId = '51a08398-e1e6-4a77-bd0d-2c70a219cc87'
 function fixture() {
   const state = { role: 'viewer', inScope: true, deleted: false, links: [], tokenValid: true }
   const db = { async query(sql, p) {
-    if (sql.includes('kb.effective_role')) return { rows: [{ role: state.role }] }
-    if (sql.includes('kb.folder_in_scope')) return { rows: [{ ok: state.inScope }] }
-    if (sql.startsWith('select folder_id')) return { rows: [{ folder_id: fileId }] }
-    if (sql.startsWith('select * from kb.files')) return { rows: state.deleted ? [] : [{ id: fileId, name: '执照.pdf', mime: 'application/pdf', size: 42 }] }
+    if (sql.startsWith('select f.* from kb.files')) {
+      assert.match(sql, /kb\.effective_role/)
+      const inScope = !p[2] || (sql.includes('kb.folder_in_scope') && state.inScope)
+      const file = { id: fileId, name: '执照.pdf', mime: 'application/pdf', size: 42 }
+      return { rows: p[0] === fileId && state.role && !state.deleted && inScope ? [file] : [] }
+    }
     if (sql.includes('insert into kb.direct_links')) {
       const row = { id: 'link-1', file_id: p[0], created_by: p[1], token_hash: p[2], expires_at: p[3], scope_folder_ids: p[4], source_token_hash: p[5], created_at: new Date() }
       state.links.push(row)

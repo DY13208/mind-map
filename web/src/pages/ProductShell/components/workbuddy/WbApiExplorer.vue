@@ -1,7 +1,7 @@
 <template>
   <section class="wbPanel wbExplorer">
     <div class="wbSectionHeading"><div><h2>WB 接口中心</h2><p>按官方 OpenAPI 文档整理 {{ catalog.length }} 个接口。查询接口与写入接口分开展示。</p></div><el-button size="small" @click="copyDocs">复制官方文档链接</el-button></div>
-    <div class="wbApiFilters"><el-input v-model="keyword" clearable placeholder="搜索接口名称、路径或参数" prefix-icon="el-icon-search" /><el-select v-model="group" clearable placeholder="全部分类"><el-option v-for="g in groups" :key="g" :label="g" :value="g" /></el-select><el-select v-model="mode"><el-option label="全部接口" value="all" /><el-option label="仅查询接口" value="read" /><el-option label="仅写入接口" value="write" /></el-select></div>
+    <div class="wbApiFilters"><el-input v-model="keyword" clearable placeholder="搜索接口名称、路径或参数" prefix-icon="el-icon-search" /><el-select v-model="group" clearable popper-class="wbSelectPopper" placeholder="全部分类"><el-option v-for="g in groups" :key="g" :label="g" :value="g" /></el-select><el-select v-model="mode" popper-class="wbSelectPopper"><el-option label="全部接口" value="all" /><el-option label="仅查询接口" value="read" /><el-option label="仅写入接口" value="write" /></el-select></div>
     <div class="wbApiLayout"><ul class="wbApiList"><li v-for="item in filtered" :key="key(item)"><button :class="{active:selected && key(selected)===key(item)}" @click="choose(item)"><span class="wbMethod" :class="{write:!item.readonly}">{{ item.method }}</span><span><strong>{{ item.summary }}</strong><small>{{ item.group }} · {{ item.readonly?'查询':'写入' }}</small></span></button></li><li v-if="!filtered.length" class="wbEmpty">没有匹配的接口</li></ul>
       <form v-if="selected" class="wbApiForm" @submit.prevent="invoke">
         <div class="wbSectionHeading"><h3>{{ selected.summary }}</h3><el-tag :type="selected.readonly?'success':'warning'" size="small">{{ selected.readonly?'查询接口':'写入接口' }}</el-tag></div><code class="wbApiPath">{{ selected.method }} {{ selected.path }}</code>
@@ -41,7 +41,7 @@ export default {
         const query=this.parse(this.queryText,'查询参数'),body=selected.method==='GET'?undefined:this.parse(this.bodyText,'请求体')
         for(const p of selected.parameters)if(p.in==='query'&&p.required&&(query[p.name]==null||query[p.name]===''))throw new Error('请填写查询参数 '+p.name)
         for(const p of selected.requestSchema.required||[])if(p==='package'?!fileInput:body?.[p]==null)throw new Error('请填写请求体字段 '+p)
-        if(!selected.readonly)await this.$confirm('企业 '+enterpriseId+'：将调用 '+selected.method+' '+suffix+'（'+selected.summary+'）。请确认上方参数；此操作可能修改企业数据。','确认 WB 写入操作',{type:'warning',confirmButtonText:'确认调用',cancelButtonText:'取消'})
+        if(!selected.readonly)await this.$confirm('企业 '+enterpriseId+'：将调用 '+selected.method+' '+suffix+'（'+selected.summary+'）。请确认上方参数；此操作可能修改企业数据。','确认 WB 写入操作',{type:'warning',confirmButtonText:'确认调用',cancelButtonText:'取消',customClass:'wbMessageBox'})
         if(!current())return
         let file
         if(fileInput){if(fileInput.size>8*1024*1024)throw new Error('package 文件不能超过 8 MB');const data=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result));reader.onerror=()=>reject(new Error('文件读取失败'));reader.readAsDataURL(fileInput)});file={name:fileInput.name,contentType:fileInput.type||'application/zip',base64:data.split(',')[1]}}
@@ -51,7 +51,7 @@ export default {
         this.responseMeta=result.raw;this.result=JSON.stringify(result.raw.data,null,2)
       }catch(e){if(!current()||e==='cancel'||e==='close'||e?.name==='AbortError')return;this.error=e.message||'调用失败';if(e.response){this.responseMeta=e.response;this.result=JSON.stringify(e.response.data,null,2)}}finally{if(request===this._request)this.calling=false}
     },
-    async copyDocs(){try{await navigator.clipboard.writeText(WORKBUDDY_DOCS);this.$message.success('官方文档链接已复制')}catch(_){this.$alert(WORKBUDDY_DOCS,'官方接口文档')}}
+    async copyDocs(){try{await navigator.clipboard.writeText(WORKBUDDY_DOCS);this.$message.success('官方文档链接已复制')}catch(_){this.$alert(WORKBUDDY_DOCS,'官方接口文档',{customClass:'wbMessageBox'})}}
   }
 }
 </script>

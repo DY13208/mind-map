@@ -110,9 +110,9 @@ function createPipeline({ pool, queue, storage, docling, nativeLightParse = fals
           signal,
           batchSize: BATCH,
           layout: userStructure || null,
-          onBatch: batch => queue.withFence(job, c => insertBatch(c, 'records',
+          onBatch: (batch, sheet) => queue.withFence(job, c => insertBatch(c, 'records',
             ['run_id', 'file_id', 'sheet', 'table_index', 'cell_range', 'row_index', 'data', 'sku', 'price', 'stock', 'record_date'],
-            batch.map(r => ({ ...r, run_id: job.run_id, file_id: file.id, data: JSON.stringify(r.data) }))))
+            batch.map(r => ({ ...r, run_id: job.run_id, file_id: file.id, sheet, data: JSON.stringify(r.data) }))))
         })
         if (res.preprocessing) stats.preprocessing = res.preprocessing
         const fields = res.sheets.flatMap(s => s.fields.map(f => ({
@@ -135,9 +135,6 @@ function createPipeline({ pool, queue, storage, docling, nativeLightParse = fals
           stats.blocks += res.notes.length
         }
         await queue.withFence(job, async c => {
-          for (const [tmp, real] of Object.entries(res.nameMap)) {
-            await c.query('update kb.records set sheet = $3 where run_id = $1 and sheet = $2', [job.run_id, tmp, real])
-          }
           // docling maps worksheet N to page N: label xlsx blocks with the real sheet name
           const ordered = Object.entries(res.nameMap).sort((x, y) => Number(x[0].slice(1)) - Number(y[0].slice(1))).map(x => x[1])
           await c.query('update kb.blocks set sheet = ($2::text[])[page] where run_id = $1 and page is not null', [job.run_id, ordered])

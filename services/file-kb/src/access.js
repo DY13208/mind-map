@@ -58,6 +58,17 @@ async function requireRole(db, user, kind, id, minRole) {
   return role
 }
 
+async function loadVisibleFile(db, user, fileId) {
+  if (!UUID.test(String(fileId || ''))) throw httpError(404, 'missing', 'not found')
+  const params = [fileId]
+  const visible = visibleSql(user, 'file', 'f', params)
+  const result = await db.query(
+    `select f.* from kb.files f
+      where f.id = $1 and f.deleted_at is null and ${visible}`, params)
+  if (!result.rows[0]) throw httpError(404, 'missing', 'not found')
+  return result.rows[0]
+}
+
 async function assertNoCycle(db, folderId, parentId) {
   if (!parentId) return
   if (!UUID.test(parentId)) throw httpError(400, 'bad_parent_id')
@@ -263,6 +274,6 @@ async function transferOwner(db, user, kind, id, body) {
 }
 
 module.exports = {
-  rank, capabilities, visibleSql, effectiveRole, requireRole, assertNoCycle,
+  rank, capabilities, visibleSql, effectiveRole, requireRole, loadVisibleFile, assertNoCycle,
   describeAcl, putGrant, deleteGrant, transferOwner
 }

@@ -46,6 +46,14 @@ function testRequestRules() {
     () => normalizeRequest({ scope: 'self', selector: { type: 'uid', value: 'n1' }, include_write_hints: 'true' }),
     'INVALID_QUERY'
   )
+  const summary = { scope: 'self', selector: { type: 'uid', value: 'n1' }, projection: 'summary' }
+  assert.strictEqual(normalizeRequest(summary).attachment_content, 'metadata')
+  for (const options of [
+    { projection: 'unknown' },
+    { include_write_hints: true },
+    { include_subtree_token: true },
+    { attachment_content: 'preview' }
+  ]) expectCode(() => normalizeRequest({ ...summary, ...options }), 'INVALID_QUERY')
 }
 
 function testCursorRoundtrip() {
@@ -160,6 +168,47 @@ function testLegacyWriteHints() {
     'legacy and field-version warnings must remain inside the response byte budget')
 }
 
+function testByteBudgetAcrossPages() {
+  const root = { data: { text: '根' }, children: [] }
+  const tree = { root }
+  for (let i = 0; i < 45; i++) {
+    const uid = 'child-' + String(i).padStart(2, '0')
+    root.children.push(uid)
+    tree[uid] = { data: { text: '常规节点😀"\\\n'.repeat(28) }, children: [] }
+  }
+  const input = { selector: { type: 'uid', value: 'root' }, scope: 'children', byte_limit: 4096 }
+  const uids = []
+  let cursor
+  for (let page = 0; page < root.children.length; page++) {
+    const response = queryLegacyNodes(tree, 'legacy', 9, { ...input, cursor })
+    assert.ok(Buffer.byteLength(JSON.stringify(response), 'utf8') <= input.byte_limit)
+    assert.ok(response.items.every(item => !item.content_fragment))
+    uids.push(...response.items.map(item => item.uid))
+    if (!response.next_cursor) break
+    assert.ok(!decodeCursor(response.next_cursor).fragment)
+    cursor = response.next_cursor
+  }
+  assert.deepStrictEqual(uids, root.children)
+
+  const text = '"\\\n\u0001😀'.repeat(3000)
+  tree.large = { data: { text }, children: [] }
+  root.children.push('large')
+  const largeInput = { selector: { type: 'uid', value: 'large' }, scope: 'self', byte_limit: 8192 }
+  let reconstructed = ''
+  cursor = undefined
+  for (let page = 0; page < 30; page++) {
+    const response = queryLegacyNodes(tree, 'legacy', 9, { ...largeInput, cursor })
+    assert.ok(Buffer.byteLength(JSON.stringify(response), 'utf8') <= largeInput.byte_limit)
+    const fragment = response.items[0]?.content_fragment
+    if (!fragment) break
+    assert.strictEqual(fragment.offset, reconstructed.length)
+    reconstructed += fragment.value
+    cursor = response.next_cursor
+    if (fragment.complete) break
+  }
+  assert.strictEqual(reconstructed, text)
+}
+
 function createFakeQueryDb(nodeData) {
   const rows = [
     { uid: 'root', parent_uid: null, position: '', data: { uid: 'root', text: '根' }, is_root: true, node_version: 0 },
@@ -173,7 +222,7 @@ function createFakeQueryDb(nodeData) {
       calls.push({ sql: statement, params })
       if (statement.includes('select version from rooms')) return { rows: [{ version: 9 }] }
       if (statement.includes('with recursive ancestors as')) {
-        return { rows: params[1].map(uid => ({
+        return { rows: params[1].filter(uid => rows.some(row => row.uid === uid)).map(uid => ({
           target_uid: uid,
           path_parts: uid === 'root' ? ['根'] : ['根', '目标'],
           absolute_depth: uid === 'root' ? 0 : 1,
@@ -183,9 +232,86 @@ function createFakeQueryDb(nodeData) {
       if (statement.includes('select uid, parent_uid, position, data, is_root, node_version')) {
         return { rows: rows.filter(row => params[1].includes(row.uid)) }
       }
+      if (statement.includes("jsonb_build_object('text', data->'text') as data")) {
+        return { rows: rows.filter(row => params[1].includes(row.uid)).map(row => ({
+          ...row, data: { text: row.data.text }
+        })) }
+      }
       throw new Error(`Unexpected fake query: ${statement}`)
     }
   }
+}
+
+function testLegacySummary() {
+  const obj = { root: { isRoot: true, data: { text: '根' }, children: ['n0'] } }
+  const longTitle = '😀"\\复杂标题'.repeat(75)
+  for (let i = 0; i < 12; i++) {
+    obj['n' + i] = {
+      children: i === 11 ? [] : ['n' + (i + 1)],
+      data: { text: '<span>' + longTitle + '</span>', note: '私有备注', attachmentId: 'test-attachment', __fv: { text: 2 } }
+    }
+  }
+  const query = { selector: { type: 'uid', value: 'n11' }, scope: 'path', byte_limit: 4096 }
+  const input = { ...query, projection: 'summary' }
+  const first = queryLegacyNodes(obj, 'legacy', 3, input)
+  assert.strictEqual(first.projection, 'summary')
+  assert.deepStrictEqual(first.omitted_fields, ['data.*(except text)'])
+  assert.ok(first.resolved_target.path_truncated)
+  assert.ok(Buffer.byteLength(JSON.stringify(first.resolved_target.path)) <= 768)
+  assert.ok(first.next_cursor)
+  expectCode(() => queryLegacyNodes(obj, 'legacy', 4, { ...input, cursor: first.next_cursor }), 'STALE_CURSOR')
+  expectCode(() => queryLegacyNodes(obj, 'legacy', 3, { ...query, cursor: first.next_cursor }), 'INVALID_CURSOR')
+  const forged = encodeCursor({ ...decodeCursor(first.next_cursor), fragment: { uid: 'n11', offset: 0 } })
+  expectCode(() => queryLegacyNodes(obj, 'legacy', 3, { ...input, cursor: forged }), 'INVALID_CURSOR')
+
+  const uidList = []
+  let page = first
+  while (page) {
+    assert.ok(Buffer.byteLength(JSON.stringify(page)) <= 4096)
+    assert.ok(page.items.length)
+    for (const item of page.items) {
+      uidList.push(item.uid)
+      assert.strictEqual(item.text_truncated, item.uid !== 'root')
+      assert.deepStrictEqual(Object.keys(item.data), ['text'])
+      assert.ok(!item.content_fragment)
+      assert.ok(Buffer.byteLength(JSON.stringify(item.path)) <= 768)
+      assert.ok(Buffer.byteLength(JSON.stringify(item.data.text)) - 2 <= 256)
+      if (item.text_truncated) assert.ok(item.data.text.endsWith('…') && longTitle.startsWith(item.data.text.slice(0, -1)))
+    }
+    assert.ok(uidList.length <= Object.keys(obj).length, 'summary cursor chain must terminate')
+    page = page.next_cursor
+      ? queryLegacyNodes(obj, 'legacy', 3, { ...input, cursor: page.next_cursor })
+      : null
+  }
+  assert.deepStrictEqual(uidList, Object.keys(obj))
+
+  const ambiguous = { selector: { type: 'name', value: longTitle }, scope: 'self', projection: 'summary' }
+  assert.throws(() => queryLegacyNodes(obj, 'legacy', 3, ambiguous), err =>
+    err.code === 'NODE_AMBIGUOUS' &&
+    err.candidates.length > 0 &&
+    err.candidates.every(candidate => candidate.text_truncated && candidate.path_truncated))
+
+  const fullInput = { ...query, byte_limit: DEFAULT_BYTE_LIMIT, page_size: 1 }
+  const full = queryLegacyNodes(obj, 'legacy', 3, fullInput)
+  const explicitFull = queryLegacyNodes(obj, 'legacy', 3, { ...fullInput, projection: 'full' })
+  assert.deepStrictEqual(explicitFull, full)
+}
+
+async function testDatabaseSummary() {
+  const { queryRoomNodes } = require('../bin/nodeQuery')
+  const db = createFakeQueryDb({ text: '<p>短标题</p>', note: '长备注'.repeat(600), attachmentId: 'sample' })
+  const input = { selector: { type: 'uid', value: 'target' }, scope: 'self', projection: 'summary' }
+  const page = await queryRoomNodes(db, 'test', input)
+  assert.deepStrictEqual(page.items[0].data, { text: '短标题' })
+  assert.strictEqual(page.items[0].text_truncated, false)
+  assert.ok(!page.items[0].path_truncated)
+  assert.ok(db.calls.some(call => call.sql.includes("jsonb_build_object('text', data->'text') as data")))
+  assert.strictEqual(db.calls.filter(call => call.sql.includes('with recursive ancestors as')).length, 1)
+  assert.strictEqual(db.calls.length, 3, 'UID lookup uses one ancestor lookup and one item read after fetching the version')
+  await assert.rejects(
+    queryRoomNodes(db, 'test', { ...input, selector: { type: 'uid', value: 'missing' } }),
+    error => error.code === 'NODE_NOT_FOUND'
+  )
 }
 
 async function testDatabaseWriteHintsAndFragments() {
@@ -289,6 +415,9 @@ testRequestRules()
 testCursorRoundtrip()
 testLegacyFallbackScopes()
 testLegacyWriteHints()
+testByteBudgetAcrossPages()
+testLegacySummary()
 testDatabaseWriteHintsAndFragments()
   .then(testAttachmentContentModes)
+  .then(testDatabaseSummary)
   .then(() => console.log('nodeQuery tests passed'))

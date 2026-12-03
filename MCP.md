@@ -22,7 +22,7 @@ IP 由启动脚本探测，不要手写，也不要用 `127.0.0.1`（WorkBuddy �
 | `get_version` | 读取单个历史版本的元数据和变更计数，不返回脑图内容 |
 | `create_version` | 为当前导图创建手动版本，需要编辑权限 |
 | `restore_version` | 用户明确确认后回滚版本，需要管理权限和当前修订号 |
-| `search_nodes` | 按文字搜节点 |
+| `search_nodes` | 按文字搜节点，少量候选可设 `limit`，默认最多 200 条 |
 | `query_nodes` | 按 UID、名称或完整路径定向读取节点、子树、链路或层级；超大结果用游标分页 |
 | `list_attachments` | 列出导图（或指定节点）的附件及解析状态，只返回元数据 |
 | `read_attachment` | 读取附件正文（服务端已提取的文本，含 PDF/Word/Excel/PPT 与图片 OCR），按字符分页 |
@@ -103,7 +103,23 @@ scope="level" level=1 level_mode="relative"
 
 名称默认严格匹配；同名节点会返回候选 UID 与路径，随后用 UID 重试。`match="fuzzy"` 也只返回候选，不会自动读错分支。单页最多 5000 节点、默认 800 节点，并额外受约 20 KiB 的结果预算约束；返回 `has_more=true` 时，将 `next_cursor` 原样传回继续读取。
 
+只需查看少量搜索候选时，可以给 `search_nodes` 设置 `limit`，例如 `10`。定向读取可用 `query_nodes.byte_limit` 控制每页 JSON 字节数，范围为 4096 到 20480，默认 20480。续页使用相同的预算和查询参数。完整读取需要处理所有分页和正文分片，缩小单页预算可能增加调用次数。
+
+只看节点标题、层级和位置时，用 `query_nodes.projection="summary"`。`text_truncated` 和 `path_truncated` 标记被截短的标题和路径。选中目标后按 UID 读取正文，写入前从完整节点读取写入条件。续页沿用相同的 `projection` 参数。
+
 用户问某节点的“上下节点”时，不需要整图读取：先用 `path` 取上游链路；目标返回的 `parent_uid` 可继续用 `children` 读取同级节点；对目标本身用 `children` 读取直属下游，或用 `subtree` 读取全部下游。
+
+### 文件知识库搜索
+
+文件知识库 MCP 的 `search_knowledge` 可指定 `folderId` 搜索该目录直属文件，`limit` 控制每页条数。只需要命中片段和来源时，传 `compact: true`，响应使用 `results` 和 `nextCursor`，可以省去总数查询。续页把 `nextCursor` 原样传给 `cursor`，查询词、目录、检索方式和 `compact` 保持一致。
+
+### 批量写入与核对回执
+
+修改前用 `query_nodes(include_write_hints=true)` 定向读取最新字段条件。多节点修改用一次 `apply_nodes`，提交后逐项校对结果。收到截断回执或 `outcome=unknown` 时保留原请求、`operation_id` 和 `base_revision`，用同一请求核对回执。版本或字段条件冲突时，重新读取目标并确认变更意图。
+
+### 性能诊断
+
+在脑图后端和 MCP 网关设置 `PERFORMANCE_DIAGNOSTICS=1` 后，超级管理员可调用 `get_performance_diagnostics`。全局视图包含鉴权、工具处理、后端往返和响应字节数；工具字节数按 UTF-8 文本统计。采样保存在进程内，重启后重新采集。
 
 ### 读取附件内容
 

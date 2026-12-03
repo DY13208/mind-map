@@ -28,8 +28,11 @@ test('real MCP SDK discovers the tool, obtains a URL and downloads PDF bytes wit
     if (sql.includes('from kb.direct_links')) return { rows: state.link && state.link.token_hash === p[0] && !state.revoked ? [state.link] : [] }
     if (sql.includes('from kb.mcp_tokens')) return { rows: p[0] === sourceHash ? [{ user_id: 'viewer', live_user_id: 'viewer', scopes: ['kb:read'], expires_at: new Date(Date.now() + 3600000), revoked_at: state.revoked ? new Date() : null }] : [] }
     if (sql.startsWith('update kb.mcp_tokens')) return { rows: [] }
-    if (sql.includes('kb.effective_role')) return { rows: [{ role: state.role }] }
-    if (sql.startsWith('select * from kb.files')) return { rows: [{ id: fileId, name: '营业执照.pdf', ext: 'pdf', mime: 'application/pdf', size: bytes.length, storage_key: 'original', sha256: 'b'.repeat(64) }] }
+    if (sql.startsWith('select f.* from kb.files')) {
+      assert.match(sql, /kb\.effective_role/)
+      const file = { id: fileId, name: '营业执照.pdf', ext: 'pdf', mime: 'application/pdf', size: bytes.length, storage_key: 'original', sha256: 'b'.repeat(64) }
+      return { rows: p[0] === fileId && state.role ? [file] : [] }
+    }
     if (sql.includes('insert into kb.direct_links')) {
       state.link = { id: 'link-1', file_id: p[0], created_by: p[1], token_hash: p[2], expires_at: p[3], scope_folder_ids: p[4], source_token_hash: p[5], created_at: new Date() }
       return { rows: [state.link] }

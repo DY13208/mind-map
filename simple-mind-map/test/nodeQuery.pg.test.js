@@ -32,7 +32,9 @@ async function main() {
       }, false],
       ['copy-a', 'root', 'a2', { uid: 'copy-a', text: '重复节点' }, false],
       ['copy-b', 'root', 'a3', { uid: 'copy-b', text: '重复节点' }, false],
-      ['large', 'target', 'a1', { uid: 'large', text: 'x'.repeat(30000) }, false]
+      ['large', 'target', 'a1', {
+        uid: 'large', text: 'x'.repeat(30000), attachmentId: 'fixture-test', __fv: { text: 13 }
+      }, false]
     ]
     for (const [uid, parentUid, position, data, isRoot] of rows) {
       await pool.query(
@@ -86,6 +88,43 @@ async function main() {
     assert.strictEqual(fuzzy.match_status, 'candidates')
     assert.ok(fuzzy.candidates.some(item => item.uid === 'target'))
 
+    const target = { type: 'uid', value: 'target' }
+    for (const [options, uids] of [
+      [{ scope: 'self', selector: target }, ['target']],
+      [{ scope: 'children', selector: target }, ['detail', 'large']],
+      [{ scope: 'subtree', selector: target }, ['target', 'detail', 'large']],
+      [{ scope: 'path', selector: target }, ['root', 'target']],
+      [{ scope: 'level', selector: target, level: 1, level_mode: 'relative' }, ['detail', 'large']],
+      [{ scope: 'level', level: 1 }, ['wide', 'target', 'copy-a', 'copy-b']]
+    ]) {
+      const summary = await storage.queryRoomNodes(roomKey, { ...options, projection: 'summary', byte_limit: 4096 })
+      assert.strictEqual(summary.projection, 'summary')
+      assert.strictEqual(summary.has_more, false)
+      assert.deepStrictEqual(summary.items.map(item => item.uid), uids)
+      assert.ok(summary.items.every(item =>
+        Object.keys(item.data).join(',') === 'text' && item.text_truncated === (item.uid === 'large')
+      ))
+      const large = summary.items.find(item => item.uid === 'large')
+      if (large) {
+        assert.strictEqual(large.path_truncated, true)
+        assert.strictEqual(large.content_fragment, undefined)
+      }
+    }
+    const fuzzySummary = await storage.queryRoomNodes(roomKey, {
+      selector: { type: 'name', value: '目标x', match: 'fuzzy' }, scope: 'self', projection: 'summary'
+    })
+    assert.deepStrictEqual(fuzzySummary.candidates.map(item => item.uid), fuzzy.candidates.map(item => item.uid))
+    const pagedSummary = {
+      selector: { type: 'path', segments: ['根 节点', '目标'] }, scope: 'subtree', page_size: 2, projection: 'summary'
+    }
+    const summaryFirst = await storage.queryRoomNodes(roomKey, pagedSummary)
+    const summaryNext = await storage.queryRoomNodes(roomKey, { ...pagedSummary, cursor: summaryFirst.next_cursor })
+    assert.deepStrictEqual([...summaryFirst.items, ...summaryNext.items].map(item => item.uid), ['target', 'detail', 'large'])
+    await expectCode(
+      () => storage.queryRoomNodes(roomKey, { ...pagedSummary, cursor: summaryFirst.next_cursor, projection: 'full' }),
+      'INVALID_CURSOR'
+    )
+
     await pool.query(
       `update room_nodes
        set data = jsonb_set(data, '{text}', to_jsonb('已重命名目标'::text))
@@ -120,6 +159,10 @@ async function main() {
       () => storage.queryRoomNodes(roomKey, {
         selector: { type: 'uid', value: 'root' }, scope: 'subtree', page_size: 1, cursor: first.next_cursor
       }),
+      'STALE_CURSOR'
+    )
+    await expectCode(
+      () => storage.queryRoomNodes(roomKey, { ...pagedSummary, cursor: summaryFirst.next_cursor }),
       'STALE_CURSOR'
     )
     console.log('nodeQuery PostgreSQL tests passed')

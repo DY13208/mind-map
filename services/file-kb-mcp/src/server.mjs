@@ -35,7 +35,10 @@ const TOOL_FIELDS = {
   search_knowledge: {
     q: z.string(),
     mode: z.string().optional(),
-    limit: z.number().int().optional()
+    limit: z.number().int().optional(),
+    folderId: z.string().uuid().optional(),
+    cursor: z.string().optional(),
+    compact: z.boolean().optional()
   },
   query_knowledge_records: {
     fileId: z.string().optional(),

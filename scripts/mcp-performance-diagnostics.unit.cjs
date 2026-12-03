@@ -8,8 +8,8 @@ process.env.PERFORMANCE_DIAGNOSTICS = '1'
 const diagnostics = require('../simple-mind-map/bin/performanceDiagnostics')
 const roomKey = 'route-test-room'
 
-function observe(url, method = 'GET', extra = {}) {
-  const cursor = diagnostics.snapshot({ roomKey }).cursor
+function observe(url, method = 'GET', extra = {}, scope = roomKey) {
+  const cursor = diagnostics.snapshot({ roomKey: scope }).cursor
   const req = {
     url,
     method,
@@ -22,7 +22,7 @@ function observe(url, method = 'GET', extra = {}) {
   res.statusCode = 200
   diagnostics.observeHttp(req, res)
   res.emit('finish')
-  const rows = diagnostics.snapshot({ roomKey, after: cursor }).events
+  const rows = diagnostics.snapshot({ roomKey: scope, after: cursor }).events
   assert.equal(rows.length, 1, `expected exactly one HTTP diagnostic event for ${url}`)
   return rows[0]
 }
@@ -44,6 +44,28 @@ try {
   ]
   for (const [url, expectedRoute] of routes) {
     assert.equal(observe(url, 'GET').route, expectedRoute, `route normalization failed for ${url}`)
+  }
+
+  for (const [route, tool] of [
+    ['/api/files', 'list_maps'],
+    ['/api/automation/d-nodes', 'list_automatic_d_nodes'],
+    [`/api/files/${roomKey}/search`, 'search_nodes'],
+    [`/api/files/${roomKey}/nodes/query`, 'query_nodes']
+  ]) {
+    const method = tool === 'query_nodes' ? 'POST' : 'GET'
+    const scope = route.includes(roomKey) ? roomKey : ''
+    const url = route + '?q=private-search&cursor=private-cursor'
+    const headers = { 'x-mcp-tool': tool, authorization: 'Bearer private-token' }
+    const mcpRow = observe(url, method, { verifiedMcpSource: true, headers }, scope)
+    assert.equal(mcpRow.mcpTool, tool)
+    assert.equal(mcpRow.source, 'mcp')
+    assert.equal(mcpRow.route, route.replace(roomKey, ':room').replace('/nodes/query', '/nodes'))
+    assert.equal(mcpRow.roomKey, scope || undefined)
+    for (const secret of ['private-search', 'private-cursor', 'private-token']) {
+      assert(!JSON.stringify(mcpRow).includes(secret))
+    }
+    assert.equal(observe(url, method, { headers }, scope).mcpTool, undefined,
+      'an unverified request cannot supply MCP tool labels')
   }
 
   for (const url of [

@@ -3,7 +3,7 @@
 const { performance, monitorEventLoopDelay } = require('node:perf_hooks')
 const MAX_EVENTS = 3000
 const WINDOW_MS = 15 * 60 * 1000
-const KINDS = new Set(['http', 'mcp-http', 'pool', 'lock-query', 'transaction', 'transaction-stage', 'acl', 'render', 'longtask', 'ack', 'ack-failed', 'remote', 'local', 'resource', 'canvas-ready', 'cancel-render', 'api-queue', 'client-state', 'mcp-queue', 'mcp-write', 'batch-item', 'render-phase', 'render-scale'])
+const KINDS = new Set(['http', 'mcp-http', 'mcp-tool', 'pool', 'lock-query', 'transaction', 'transaction-stage', 'acl', 'render', 'longtask', 'ack', 'ack-failed', 'remote', 'local', 'resource', 'canvas-ready', 'cancel-render', 'api-queue', 'client-state', 'mcp-queue', 'mcp-write', 'batch-item', 'render-phase', 'render-scale'])
 const SAFE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 // Fixed storage: recording an event must not shift thousands of array entries.
 const events = new Array(MAX_EVENTS)
@@ -13,7 +13,12 @@ let sequence = 0
 let overwritten = 0
 let loop
 const reporters = new Map()
-const MCP_READ_TOOLS = new Set(['export_room_tree', 'read_room_export', 'build_sop_context'])
+const MCP_READ_TOOLS = new Set([
+  'list_maps', 'list_automatic_d_nodes', 'search_nodes', 'query_nodes',
+  'export_room_tree', 'read_room_export', 'build_sop_context'
+])
+const MCP_WRITE_TOOLS = new Set(['add_node', 'update_node', 'move_node', 'delete_node', 'apply_nodes'])
+const MCP_COLLECTION_ROUTES = new Set(['/api/files', '/api/automation/d-nodes'])
 // Only fixed, known first segments can become route labels. Unknown paths are
 // deliberately grouped as `other` so a caller-controlled suffix cannot create
 // arbitrary diagnostic labels or be mistaken for a full-tree read.
@@ -31,6 +36,10 @@ const HTTP_NODE_READ_FALLBACK_REASONS = new Set([
 ])
 const enabled = () => /^(1|true|on)$/i.test(String(process.env.PERFORMANCE_DIAGNOSTICS || '0').trim())
 const now = () => performance.now()
+function mcpToolType(tool) {
+  if (MCP_READ_TOOLS.has(tool)) return 'read'
+  if (MCP_WRITE_TOOLS.has(tool)) return 'write'
+}
 function start() {
   if (!enabled() || loop) return
   loop = monitorEventLoopDelay({ resolution: 20 })
@@ -48,8 +57,8 @@ function record(input = {}) {
   if (typeof input.clientRequestId === 'string' && SAFE_UUID.test(input.clientRequestId)) row.clientRequestId = input.clientRequestId
   if (Number.isSafeInteger(input.rpcId) || (typeof input.rpcId === 'string' && SAFE_UUID.test(input.rpcId))) row.rpcId = input.rpcId
   if (typeof input.rpcIdHash === 'string' && /^[0-9a-f]{16}$/.test(input.rpcIdHash)) row.rpcIdHash = input.rpcIdHash
-  if (MCP_READ_TOOLS.has(input.mcpTool)) row.mcpTool = input.mcpTool
-  for (const key of ['durationMs', 'count', 'status', 'queries', 'writes', 'version', 'queueDepth', 'queuedBytes', 'itemIndex', 'retry']) {
+  if (mcpToolType(input.mcpTool)) row.mcpTool = input.mcpTool
+  for (const key of ['durationMs', 'responseBytes', 'count', 'status', 'queries', 'writes', 'version', 'queueDepth', 'queuedBytes', 'itemIndex', 'retry']) {
     if (typeof input[key] === 'number' && Number.isFinite(input[key]) && input[key] >= 0) row[key] = Math.min(input[key], 1e9)
   }
   if (typeof input.ok === 'boolean') row.ok = input.ok
@@ -79,9 +88,10 @@ function snapshot({ roomKey = '', since = 0, after = 0, pool } = {}) {
   const groups = new Map()
   for (const e of rows) {
     const key = [e.kind, e.source || '', e.path || '', e.route || '', e.type || '', e.stage || '', e.code || '', e.fallbackReason || '', e.outcome || '', e.mcpTool || ''].join('|')
-    if (!groups.has(key)) groups.set(key, { kind: e.kind, source: e.source, path: e.path, route: e.route, type: e.type, stage: e.stage, code: e.code, fallbackReason: e.fallbackReason, outcome: e.outcome, mcpTool: e.mcpTool, count: 0, durations: [], lastCount: null })
+    if (!groups.has(key)) groups.set(key, { kind: e.kind, source: e.source, path: e.path, route: e.route, type: e.type, stage: e.stage, code: e.code, fallbackReason: e.fallbackReason, outcome: e.outcome, mcpTool: e.mcpTool, count: 0, durations: [], sizes: [], lastCount: null })
     const g = groups.get(key); g.count += 1
     if (Number.isFinite(e.durationMs)) g.durations.push(e.durationMs)
+    if (Number.isFinite(e.responseBytes)) g.sizes.push(e.responseBytes)
     if (Number.isFinite(e.count)) g.lastCount = e.count
   }
   const memory = process.memoryUsage()
@@ -95,9 +105,11 @@ function snapshot({ roomKey = '', since = 0, after = 0, pool } = {}) {
       cpuUsageMicros: process.cpuUsage(),
       eventLoopDelayMs: loop && loop.count ? { p50: loop.percentile(50) / 1e6, p95: loop.percentile(95) / 1e6, max: loop.max / 1e6, scope: 'process-lifetime' } : null,
       pool: pool ? { total: pool.totalCount, idle: pool.idleCount, waiting: pool.waitingCount } : null },
-    summary: [...groups.values()].map(({ durations, ...g }) => ({ ...g, latencyMs: stats(durations) })),
+    summary: [...groups.values()].map(({ durations, sizes, ...g }) => ({
+      ...g, latencyMs: stats(durations), ...(sizes.length ? { responseBytes: stats(sizes) } : {})
+    })),
     events: rows.filter(e => e.seq > afterCursor),
-    notes: ['In-memory; cleared on process restart. Per-process, not a cluster aggregate.', 'lock-query includes PostgreSQL execution, row-lock wait, network and row decoding; it is not pure lock wait.', 'Browser reports are opt-in and untrusted measurements; absence is not zero.', 'Client duration is monotonic; event time is server receipt time.']
+    notes: ['In-memory; cleared on process restart. Per-process, not a cluster aggregate.', 'lock-query includes PostgreSQL execution, row-lock wait, network and row decoding; it is not pure lock wait.', 'Browser reports are opt-in and untrusted measurements; absence is not zero.', 'Client duration is monotonic; event time is server receipt time.', 'MCP responseBytes measures UTF-8 text content before transport framing; it is not a token count.']
   }
 }
 function observeHttp(req, res) {
@@ -105,18 +117,26 @@ function observeHttp(req, res) {
   let url
   try { url = new URL(req.url, 'http://localhost') } catch (_) { return }
   const match = url.pathname.match(/^\/api\/(files|maps)\/([^/]+)(?:\/(.*))?$/)
-  if (!match) return
-  const [collection, roomKey, rest] = [match[1], match[2], match[3]]
-  let route = 'other'
-  if (rest === undefined && collection === 'files') {
-    route = url.searchParams.get('format') === 'meta' ? 'meta' : 'snapshot'
-  } else if (typeof rest === 'string') {
-    const firstSegment = rest.split('/', 1)[0]
-    if (ROOM_HTTP_ROUTES[collection].has(firstSegment)) route = firstSegment
+  let roomKey, route, roomRoute
+  if (match) {
+    const [, collection, room, rest] = match
+    roomKey = room
+    roomRoute = 'other'
+    if (rest === undefined && collection === 'files') {
+      roomRoute = url.searchParams.get('format') === 'meta' ? 'meta' : 'snapshot'
+    } else if (typeof rest === 'string') {
+      const firstSegment = rest.split('/', 1)[0]
+      if (ROOM_HTTP_ROUTES[collection].has(firstSegment)) roomRoute = firstSegment
+    }
+    route = '/api/files/:room/' + roomRoute
+  } else if (req.method === 'GET' && MCP_COLLECTION_ROUTES.has(url.pathname)) {
+    route = url.pathname
+  } else {
+    return
   }
   const started = now()
   res.once('finish', () => {
-    const isNodeRead = req.method === 'GET' && route === 'nodes'
+    const isNodeRead = req.method === 'GET' && roomRoute === 'nodes'
     const diagnosticReadPath = isNodeRead && HTTP_NODE_READ_PATHS.has(req.diagnosticReadPath)
       ? req.diagnosticReadPath
       : undefined
@@ -124,8 +144,7 @@ function observeHttp(req, res) {
       HTTP_NODE_READ_FALLBACK_REASONS.has(req.diagnosticFallbackReason)
       ? req.diagnosticFallbackReason
       : undefined
-    record({ kind: 'http', roomKey,
-      route: '/api/files/:room/' + route, method: req.method,
+    record({ kind: 'http', roomKey, route, method: req.method,
       source: req.verifiedMcpSource || req.authUser?.mcp || req.authUser?.service ? 'mcp' : 'browser-http',
       operationId: req.diagnosticOperationId,
       path: diagnosticReadPath,
@@ -173,4 +192,4 @@ async function handleApi(req, res, pathname, deps) {
   }
   return send(202, { accepted: true })
 }
-module.exports = { enabled, now, start, record, snapshot, observeHttp, handleApi }
+module.exports = { enabled, now, start, record, snapshot, observeHttp, handleApi, mcpToolType }
