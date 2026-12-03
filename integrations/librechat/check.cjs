@@ -89,6 +89,10 @@ async function main() {
   assert.ok(sso.includes("'refresh_token'"))
   assert.ok(!compose.services['librechat-sso'].ports, 'SSO bridge must not publish a host port')
   assert.ok(!compose.services['librechat-mongodb'].ports, 'MongoDB must not publish a host port')
+  assert.ok(
+    fs.readFileSync(file, 'utf8').includes('hideRedundantUploadPanel'),
+    'AI Tools must hide the redundant chat-upload helper panel'
+  )
   console.log('LibreChat integration checks passed (health fallback, retry, unmount, config).')
 }
 main().catch(error => { console.error(error); process.exitCode = 1 })
