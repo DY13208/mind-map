@@ -182,9 +182,17 @@ function requestHost(req) {
 }
 
 function isDevBypassAllowed(req) {
-  if (!config.enabled || !config.devBypassKey) return false
-  if (config.devBypassAllowPublic) return true
-  return isPrivateOrLocalHost(requestHost(req))
+  return isDevBypassAllowedFor(req, config)
+}
+
+function isDevBypassAllowedFor(req, authConfig) {
+  if (!authConfig.enabled || !authConfig.devBypassKey) return false
+  if (isPrivateOrLocalHost(requestHost(req))) return true
+  const origin = normalizeOrigin(forwardedOrigin(req))
+  const allowed = (authConfig.devBypassAllowedOrigins || []).includes(origin)
+  if (!allowed && !authConfig.devBypassAllowPublic) return false
+  if (req.headers.origin && normalizeOrigin(req.headers.origin) !== origin) return false
+  return true
 }
 
 function readConfig(env = process.env) {
@@ -359,6 +367,17 @@ function readConfig(env = process.env) {
 
   const devBypassKey = String(env.AUTH_DEV_BYPASS_KEY || '').trim()
   const devBypassAllowPublic = enabledValue(env.AUTH_DEV_BYPASS_ALLOW_PUBLIC)
+  const devBypassAllowedOrigins = String(env.AUTH_DEV_BYPASS_ALLOWED_ORIGINS || '')
+    .split(',').map(value => value.trim()).filter(Boolean)
+    .map(value => {
+      const origin = parseOrigin(value, 'AUTH_DEV_BYPASS_ALLOWED_ORIGINS')
+      if (!origin.startsWith('https://')) throw new Error('公网开发者登录仅允许 HTTPS 地址')
+      return origin
+    })
+  if ((devBypassAllowPublic || devBypassAllowedOrigins.length) &&
+      devBypassKey === 'yiran-dev-local-bypass-key-2026-stillgroup') {
+    throw new Error('公网开发者登录不能使用仓库示例密钥，请生成随机 AUTH_DEV_BYPASS_KEY')
+  }
   const devBypassUserName =
     String(env.AUTH_DEV_BYPASS_USER_NAME || '本地开发者')
       .trim()
@@ -401,6 +420,7 @@ function readConfig(env = process.env) {
     cookieSecure,
     devBypassKey,
     devBypassAllowPublic,
+    devBypassAllowedOrigins,
     devBypassUserName,
     devBypassUserId,
     devBypassMobile,
@@ -3027,6 +3047,7 @@ module.exports = {
     createWecomResponseError,
     isPrivateOrLocalHost,
     isDevBypassAllowed,
+    isDevBypassAllowedFor,
     normalizeOrigin,
     originsEquivalent,
     forwardedOrigin,

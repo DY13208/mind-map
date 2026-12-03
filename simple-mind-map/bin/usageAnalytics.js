@@ -79,25 +79,42 @@ async function start(db, operations) {
   }).catch(err => { starting = null; throw err })
   return starting
 }
+function validDate(value) {
+  const text=String(value||'');if(!/^\d{4}-\d{2}-\d{2}$/.test(text))return null
+  const d=new Date(text+'T00:00:00Z');return Number.isFinite(d.getTime())&&d.toISOString().slice(0,10)===text?text:null
+}
 function filters(params) {
   const days = Math.max(1, Math.min(90, Math.floor(Number(params.get('days')) || 30)))
   const source = SOURCES.has(params.get('source')) ? params.get('source') : ''
   const user = String(params.get('user') || '').slice(0, 160)
   const offset = Math.min(100000, Math.max(0, Math.floor(Number(params.get('offset')) || 0)))
   const pageSize = [20, 50, 100].includes(Number(params.get('pageSize'))) ? Number(params.get('pageSize')) : 100
-  return { days, source, user, offset, pageSize }
+  let startDate=validDate(params.get('start')),endDate=validDate(params.get('end'))
+  if(!startDate||!endDate||startDate>endDate){startDate=null;endDate=null}
+  if(startDate&&Date.parse(endDate)-Date.parse(startDate)>365*86400000)startDate=new Date(Date.parse(endDate)-365*86400000).toISOString().slice(0,10)
+  const sort=Object.hasOwn(USER_SORTS,params.get('sort'))?params.get('sort'):'last_active'
+  const order=params.get('order')==='asc'?'asc':'desc'
+  return { days, source, user, offset, pageSize, startDate, endDate, sort, order }
 }
-const WHERE = `created_at >= (((now() at time zone '${TZ}')::date - ($1::int - 1))::timestamp at time zone '${TZ}')
+const USER_SORTS={name:'coalesce(u.name,i.user_id)',active_days:'coalesce(a.active_days,0)',human_activity:'coalesce(a.visits,0)+coalesce(a.human_edits,0)',mcp_activity:'coalesce(a.mcp_calls,0)+coalesce(a.mcp_edits,0)',last_active:'a.last_active'}
+const WHERE = `created_at >= (coalesce($4::date, (now() at time zone '${TZ}')::date - ($1::int - 1))::timestamp at time zone '${TZ}')
+  and created_at < ((coalesce($5::date,(now() at time zone '${TZ}')::date)+1)::timestamp at time zone '${TZ}')
   and ($2::text = '' or user_id = $2) and ($3::text = '' or source = $3)`
+const HISTORY = `select room_key,operation_id,actor_id,operation_type,created_at from room_operations
+  union select room_key,operation_id,actor_id,operation_type,created_at from room_operations_archive`
+async function historyMetadata(db){
+  try{const r=await db.query(`with retained as (${HISTORY}) select count(*)::int as count,min(created_at) as earliest,max(created_at) as latest from retained`);return {available:true,...r.rows[0],source:'operation_log',attribution:'unknown'}}
+  catch(e){if(e.code==='42P01')return {available:false,count:0,source:'operation_log',attribution:'unknown'};throw e}
+}
 async function report(db, params) {
-  const f = filters(params), args = [f.days, f.user, f.source]
-  const [summary, daily, users, actions, state, hourly, userCount] = await Promise.all([
+  const f = filters(params), args = [f.days, f.user, f.source, f.startDate, f.endDate]
+  const [summary, daily, users, actions, state, hourly, userCount, topUsers, assets, history] = await Promise.all([
     db.query(`select count(*) filter(where kind='visit' and source='human')::int as visits,
       count(*) filter(where kind='edit' and source='human')::int as human_edits,
       count(*) filter(where kind='edit' and source='mcp')::int as mcp_edits,
       count(*) filter(where kind='edit' and source='unknown')::int as unknown_edits,
       count(*) filter(where kind='tool' and source='mcp')::int as mcp_calls,
-      count(*) filter(where kind='tool' and outcome='error')::int as tool_errors,
+      count(*) filter(where kind='tool' and source='mcp' and outcome='error')::int as tool_errors,
       count(distinct user_id) filter(where source='human')::int as human_users,
       count(distinct user_id) filter(where source='mcp')::int as mcp_users
       from wcpd_usage_events where ${WHERE}`, args),
@@ -122,7 +139,7 @@ async function report(db, params) {
       select i.user_id,coalesce(u.name,i.user_id) as name,u.avatar,a.active_days,a.visits,a.human_edits,a.mcp_edits,a.mcp_calls,a.last_active
       from identities i left join wecom_users u on u.user_id=i.user_id left join activity a on a.user_id=i.user_id
       where ($2::text='' or i.user_id=$2)
-      order by a.last_active desc nulls last,i.user_id limit $5 offset $4`, args.concat(f.offset, f.pageSize)),
+      order by ${USER_SORTS[f.sort]} ${f.order} nulls last,i.user_id limit $7 offset $6`, args.concat(f.offset, f.pageSize)),
     db.query(`select source,kind,action,count(*)::int as count,
       count(*) filter(where outcome='error')::int as errors,
       round(avg(duration_ms))::int as average_ms
@@ -138,24 +155,57 @@ async function report(db, params) {
       group by 1,2,3 order by 1,3`, args),
     db.query(`with identities as (select user_id from wecom_users
       union select user_id from wcpd_usage_events where ${WHERE})
-      select count(*)::int as total from identities where ($2::text='' or user_id=$2)`, args)
+      select count(*)::int as total from identities where ($2::text='' or user_id=$2)`, args),
+    db.query(`with ranked as (select user_id,count(*) filter(where source='human' and kind in ('visit','edit'))::int as activity_count,
+      count(distinct (created_at at time zone '${TZ}')::date) filter(where source='human')::int as active_days,
+      count(*) filter(where kind='visit' and source='human')::int as visits,count(*) filter(where kind='edit' and source='human')::int as human_edits,
+      count(*) filter(where kind='tool' and source='mcp')::int as mcp_calls,count(*) filter(where kind='edit' and source='mcp')::int as mcp_edits,max(created_at) as last_active
+      from wcpd_usage_events where ${WHERE} group by user_id having count(*) filter(where source='human' and kind in ('visit','edit'))>0)
+      select a.*,coalesce(u.name,a.user_id) as name,u.avatar from ranked a left join wecom_users u on u.user_id=a.user_id
+      order by a.activity_count desc,a.user_id limit 10`,args),
+    db.query(`with ranked as (select room_key,count(*)::int as events,
+      count(*) filter(where kind='visit' and source='human')::int as visits,
+      count(*) filter(where kind='edit' and source='human')::int as human_edits,
+      count(*) filter(where kind='tool' and source='mcp')::int as mcp_calls,
+      count(*) filter(where kind='edit' and source='mcp')::int as mcp_edits,
+      count(distinct user_id)::int as users,max(created_at) as last_active
+      from wcpd_usage_events where ${WHERE} and room_key<>'' group by room_key)
+      select a.*,coalesce(r.title,a.room_key) as title from ranked a left join rooms r on r.room_key=a.room_key
+      order by a.events desc,a.room_key limit 50`,args),
+    historyMetadata(db)
   ])
   return { ...f, timezone: TZ, startedAt: state.rows[0]?.started_at, today: state.rows[0]?.today,
     summary: summary.rows[0], daily: daily.rows, users: users.rows, usersTotal: userCount.rows[0]?.total || 0,
-    actions: actions.rows, hourly: hourly.rows }
+    actions: actions.rows, hourly: hourly.rows, topUsers:topUsers.rows, assets:assets.rows, history, dataSource:'recorded_events' }
 }
 async function timeline(db, params) {
-  const f = filters(params), args = [f.days, f.user, f.source]
-  const action = String(params.get('action') || '').slice(0, 160)
+  const f = filters(params), args = [f.days, f.user, f.source, f.startDate, f.endDate]
+  const action = String(params.get('action') || '').slice(0, 160), room = String(params.get('room') || '').slice(0,160)
   const result = await db.query(`select e.user_id,coalesce(u.name,e.user_id) as user_name,e.source,e.kind,e.action,
     e.room_key,r.title as map_title,e.outcome,e.duration_ms,e.created_at
-    from (select * from wcpd_usage_events where ${WHERE} and ($5::text='' or action=$5) order by created_at desc,event_key desc limit 51 offset $4) e
+    from (select * from wcpd_usage_events where ${WHERE} and ($7::text='' or action=$7) and ($8::text='' or room_key=$8) order by created_at desc,event_key desc limit 51 offset $6) e
     left join wecom_users u on u.user_id=e.user_id left join rooms r on r.room_key=e.room_key
-    order by e.created_at desc,e.event_key desc`, args.concat(f.offset, action))
+    order by e.created_at desc,e.event_key desc`, args.concat(f.offset, action, room))
   return { ...f, action, items: result.rows.slice(0, 50), hasMore: result.rows.length > 50 }
 }
+async function historyTimeline(db,params){
+  const f=filters(params),metadata=await historyMetadata(db)
+  if(!metadata.available)return {...f,metadata,items:[],hasMore:false}
+  const all=params.get('all')==='1', action=String(params.get('action')||'').slice(0,160), room=String(params.get('room')||'').slice(0,160)
+  const args=[f.user,f.startDate,f.endDate,f.days,all,f.offset,action,room]
+  const r=await db.query(`with retained as (${HISTORY})
+    select o.actor_id as user_id,coalesce(u.name,nullif(o.actor_id,''),'未知账号') as user_name,'unknown' as source,
+      'edit' as kind,o.operation_type as action,o.room_key,coalesce(r.title,o.room_key) as map_title,
+      'success' as outcome,o.created_at,o.operation_id,'operation_log' as evidence
+    from retained o left join wecom_users u on u.user_id=o.actor_id left join rooms r on r.room_key=o.room_key
+    where ($1::text='' or o.actor_id=$1) and ($7::text='' or o.operation_type=$7) and ($8::text='' or o.room_key=$8)
+      and ($5::boolean or (o.created_at >= (coalesce($2::date,(now() at time zone '${TZ}')::date-($4::int-1))::timestamp at time zone '${TZ}')
+      and o.created_at < ((coalesce($3::date,(now() at time zone '${TZ}')::date)+1)::timestamp at time zone '${TZ}')))
+    order by o.created_at desc,o.room_key,o.operation_id limit 51 offset $6`,args)
+  return {...f,metadata,all,items:r.rows.slice(0,50),hasMore:r.rows.length>50}
+}
 async function handleApi(req, res, pathname, deps) {
-  if (!['/api/admin/usage', '/api/admin/usage/events', '/api/usage/visit', '/api/usage/mcp'].includes(pathname)) return false
+  if (!['/api/admin/usage', '/api/admin/usage/events', '/api/admin/usage/history', '/api/usage/visit', '/api/usage/mcp'].includes(pathname)) return false
   const { sendJson, readBody, db, roomAcl } = deps
   const reply = (code, body) => { sendJson(res, code, body); return true }
   const user = req.authUser
@@ -164,7 +214,7 @@ async function handleApi(req, res, pathname, deps) {
     if (req.method !== 'GET') return reply(405, { code: 'METHOD_NOT_ALLOWED' })
     await flush()
     const params = new URL(req.url, 'http://localhost').searchParams
-    const data = pathname.endsWith('/events') ? await timeline(db, params) : await report(db, params)
+    const data = pathname.endsWith('/history') ? await historyTimeline(db,params) : pathname.endsWith('/events') ? await timeline(db, params) : await report(db, params)
     return reply(200, { ok: true, ...data })
   }
   if (req.method !== 'POST') return reply(405, { code: 'METHOD_NOT_ALLOWED' })
@@ -189,4 +239,4 @@ async function handleApi(req, res, pathname, deps) {
     roomKey: body.roomKey, eventKey: `visit:${user.id}:${body.visitId}` })
   return reply(202, { accepted })
 }
-module.exports = { initialize, sanitize, record, flush, operationSource, recordOperation, start, filters, report, timeline, handleApi }
+module.exports = { initialize, sanitize, record, flush, operationSource, recordOperation, start, filters, report, timeline, historyTimeline, historyMetadata, handleApi }

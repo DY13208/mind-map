@@ -1,0 +1,25 @@
+{
+  "name": "WCPD 企业协作",
+  "name_zh": "WCPD 企业协作",
+  "name_en": "WCPD Enterprise",
+  "description": "通过自然语言管理企业脑图、附件、评论和待办，依照已有 SOP 准备审批并查询人事信息，访问范围遵循个人账号权限。",
+  "description_zh": "通过自然语言管理企业脑图、附件、评论和待办，依照已有 SOP 准备审批并查询人事信息，访问范围遵循个人账号权限。",
+  "description_en": "Manage enterprise mind maps, attachments, comments, tasks and SOP workflows with your existing WCPD account permissions.",
+  "source": "wcpd-enterprise",
+  "type": "mcp",
+  "auth_mode": "token",
+  "version": "1.0.0",
+  "minWorkbuddyVersion": "4.24.0",
+  "examples_zh": [
+    "查找项目脑图，读取其中研发排期分支并总结当前进度",
+    "将这些周会结论批量整理到我指定的脑图，保留已有内容",
+    "查询指定节点的附件正文，按现有 SOP 核对材料并列出缺失项",
+    "查看我的待办；按企业现有流程准备审批草稿，提交前让我核对确认"
+  ],
+  "examples_en": [
+    "Find the project mind map and summarize the development schedule branch",
+    "Organize these meeting notes into the specified mind map while preserving existing content",
+    "Read the specified node's attachments and check the materials against its SOP",
+    "Review my tasks and prepare an approval draft for my confirmation before submission"
+  ]
+}

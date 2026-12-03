@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "wcpd-enterprise": {
+      "type": "streamableHttp",
+      "url": "${WCPD_MCP_URL}",
+      "headers": {
+        "Authorization": "Bearer ${WCPD_PERSONAL_TOKEN}"
+      },
+      "timeout": 30000
+    }
+  }
+}

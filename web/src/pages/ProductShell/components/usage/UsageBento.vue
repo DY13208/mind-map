@@ -1,6 +1,6 @@
 <template>
   <div class="analyticsBento">
-    <section class="cb-pane bentoRevenue cb-enter" aria-label="编辑量面积图">
+    <section v-if="panels.includes('revenue')" class="cb-pane bentoRevenue cb-enter" aria-label="编辑量面积图">
       <div class="bentoMetric"><p>编辑操作</p><strong><UsageCount :value="editTotal" /></strong><span class="metricBadge">{{ model.daily.length }} 个采集日</span><small>人工与 MCP 编辑合计</small></div>
       <div class="areaChart" @mouseleave="hideTip"><span class="chartCaption">累计编辑趋势</span>
         <svg :viewBox="'0 0 '+areaWidth+' 180'" role="img" aria-label="累计编辑趋势，聚焦各日数据查看数值">
@@ -13,7 +13,7 @@
         <div class="chartEnds"><span>{{ model.start }}</span><span>{{ model.today }}</span></div>
       </div>
     </section>
-    <section class="cb-pane bentoSessions cb-enter" aria-label="人工与 MCP 每小时波形图">
+    <section v-if="panels.includes('sessions')" class="cb-pane bentoSessions cb-enter" aria-label="人工与 MCP 每小时波形图">
       <div class="bentoMetric"><p>每小时活动分布</p><strong><UsageCount :value="model.total" /></strong><span class="metricBadge">{{ sourceShare }} 人工</span><small>已记录事件 · 当前筛选区间</small><div class="waveLegend"><span><i class="humanWave" />人工</span><span><i class="mcpWave" />MCP</span><span v-if="wavePeriods.length>1"><i class="priorWave" />更早区间</span></div></div>
       <div class="wavesChart" @mouseleave="hideTip"><svg viewBox="0 0 520 190" preserveAspectRatio="none" role="img" aria-label="人工与 MCP 事件按小时分布">
         <defs><linearGradient :id="uid+'-human'"><stop stop-color="#22d3ee" /><stop offset="1" stop-color="#6154ff" /></linearGradient><linearGradient :id="uid+'-mcp'"><stop stop-color="#ffb800" /><stop offset="1" stop-color="#ff3da5" /></linearGradient></defs>
@@ -22,7 +22,7 @@
         <rect v-for="hour in 24" :key="'hour'+hour" :x="14+(hour-1)*20" y="0" width="20" height="190" tabindex="0" class="chartHit" :aria-label="(hour-1)+' 时，人工 '+hourValue(hour-1,'human')+'，MCP '+hourValue(hour-1,'mcp')" @mousemove="waveTip($event,hour-1)" @focus="waveTip($event,hour-1)" @blur="hideTip" />
       </svg><div class="chartEnds"><span>00:00</span><span>12:00</span><span>23:00</span></div><small class="subtle">实线为最近 7 天，浅线为当前范围内更早的 7 天区间。</small></div>
     </section>
-    <section class="cb-pane bentoCategories cb-enter" aria-label="操作分类矩形树图">
+    <section v-if="panels.includes('categories')" class="cb-pane bentoCategories cb-enter" aria-label="操作分类矩形树图">
       <div class="sectionHead"><h2>操作分类</h2><div class="sourceChips"><button v-for="group in groups" :key="group.id" :aria-pressed="category===group.id" @click="category=category===group.id?'all':group.id"><i :style="{background:group.color}" />{{ group.label }}</button></div></div>
       <div class="categoryPeriods"><button v-for="choice in categories" :key="choice.id" :aria-pressed="category===choice.id" @click="category=choice.id"><span><i />{{ choice.label }}</span><strong><UsageCount :value="categoryTotal(choice.id)" /></strong><small>当前筛选区间的操作数</small></button></div>
       <div v-if="tiles.length" class="treemap" role="group" aria-label="按操作次数分配面积，点击查看相关记录">
@@ -34,7 +34,7 @@
       <div class="tableScroll"><table class="usageTable categoryTable"><thead><tr><th>操作分类</th><th>记录次数</th><th>占比</th><th>错误次数</th></tr></thead><tbody><tr v-for="group in groupRows" :key="group.id"><td><i class="sourceDot" :style="{background:group.color}" />{{ group.label }}</td><td>{{ number(group.count) }}</td><td>{{ ratio(group.count,categoryTotal('all')) }}</td><td>{{ number(group.errors) }}</td></tr></tbody></table></div>
       <p class="chartFootnote">按前 50 类操作绘制；面积代表次数，点击色块查看该类操作的明细。</p>
     </section>
-    <section class="cb-pane bentoSeasonality cb-enter" aria-label="使用节律雷达图">
+    <section v-if="panels.includes('seasonality')" class="cb-pane bentoSeasonality cb-enter" aria-label="使用节律雷达图">
       <div class="sectionHead"><h2>一周使用节律</h2><div class="smallSegments" role="group" aria-label="雷达图来源"><button v-for="choice in categories" :key="choice.id" :aria-pressed="radarSource===choice.id" @click="radarSource=choice.id">{{ choice.label }}</button></div></div>
       <svg class="radar" viewBox="0 0 360 320" role="img" aria-label="按星期汇总的使用次数雷达图">
         <circle v-for="r in [36,72,108]" :key="r" cx="180" cy="153" :r="r" fill="none" class="chartGridLine" />
@@ -46,7 +46,7 @@
       <div class="radarStats"><div><span>高峰日</span><strong>{{ radarTotal ? weekdays[peakIndex] : '—' }}</strong><small>{{ number(radarValues[peakIndex]) }} 次活动</small></div><div><span>当前来源总量</span><strong><UsageCount :value="radarTotal" /></strong><small>按事件发生的星期汇总</small></div></div>
       <dl class="radarRows"><div><dt>工作日活动</dt><dd>{{ number(radarValues.slice(0,5).reduce((s,v)=>s+v,0)) }}</dd></div><div><dt>周末活动</dt><dd>{{ number(radarValues.slice(5).reduce((s,v)=>s+v,0)) }}</dd></div><div><dt>数据区间</dt><dd>{{ model.start }} — {{ model.today }}</dd></div></dl>
     </section>
-    <div class="bentoCredit"><span class="creditMark">▧</span> Analytics Bento · adapted from vasnev.art</div>
+    <div v-if="panels.length>1" class="bentoCredit"><span class="creditMark">▧</span> Analytics Bento · adapted from vasnev.art</div>
     <UsageTooltip :tip="hoverTip" />
   </div>
 </template>
@@ -57,7 +57,7 @@ import tooltip from './chartTooltip'
 import { points, smooth, squarify, WEEKDAYS, addDays, sourceLabel, numberValue } from '@/utils/usageDashboard'
 let nextId=0
 export default {
-  components:{UsageCount,UsageTooltip},mixins:[tooltip],props:{model:Object,summary:Object},
+  components:{UsageCount,UsageTooltip},mixins:[tooltip],props:{model:Object,summary:Object,panels:{type:Array,default:()=>['revenue','sessions','categories','seasonality']}},
   data:()=>({uid:'usage-bento-'+(++nextId),category:'all',radarSource:'all',width:640,areaWidth:300,weekdays:WEEKDAYS,categories:[{id:'all',label:'全部'},{id:'human',label:'人工'},{id:'mcp',label:'MCP'}],groups:[{id:'human',label:'人工',color:'#c8e8d4'},{id:'mcp',label:'MCP',color:'#c9d9ff'},{id:'unknown',label:'来源不明',color:'#f0d7ba'}]}),
   computed:{
     editTotal(){return numberValue(this.summary.human_edits)+numberValue(this.summary.mcp_edits)},

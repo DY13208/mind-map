@@ -10,12 +10,13 @@ export function chinaDay(value = new Date()) {
   return `${get('year')}-${get('month')}-${get('day')}`
 }
 export function dashboardData(data = {}, days = 30) {
-  const summary = data.summary || {}, today = data.today || chinaDay()
+  const summary = data.summary || {}, today = data.endDate || data.today || chinaDay()
   const since = data.startedAt ? chinaDay(data.startedAt) : today
-  const start = [addDays(today, 1 - days), since].sort().pop()
+  const selectedStart=data.startDate || addDays(today,1-days)
+  const start=since<=today?[selectedStart,since].sort().pop():selectedStart
   const indexed = new Map((data.daily || []).map(row => [row.day, row]))
   const daily = []
-  for (let day = start; day <= today; day = addDays(day, 1)) {
+  for (let day = start; since<=today && day <= today; day = addDays(day, 1)) {
     const row = indexed.get(day) || {}
     daily.push({ day, human_users: numberValue(row.human_users), visits: numberValue(row.visits), human_edits: numberValue(row.human_edits), mcp_edits: numberValue(row.mcp_edits), mcp_calls: numberValue(row.mcp_calls),
       human: numberValue(row.human_events), mcp: numberValue(row.mcp_events), unknown: numberValue(row.unknown_events) })
@@ -25,6 +26,7 @@ export function dashboardData(data = {}, days = 30) {
   const unknown = numberValue(summary.unknown_edits)
   const total = human + mcp + unknown
   const split = [{ id: 'human', label: '人工操作', value: human }, { id: 'mcp', label: 'MCP 操作', value: mcp }, { id: 'unknown', label: '来源不明', value: unknown }]
+  const weekHour=Array.from({length:7},()=>Array(24).fill(0))
   const heat = Array.from({ length: 4 }, () => Array(7).fill(0))
   const hours = Array.from({ length: 3 }, (_, period) => ({ label: period ? `前 ${period * 7}–${period * 7 + 6} 天` : '最近 7 天', human: Array(24).fill(0), mcp: Array(24).fill(0) }))
   const week = { human: Array(7).fill(0), mcp: Array(7).fill(0), all: Array(7).fill(0) }
@@ -33,13 +35,14 @@ export function dashboardData(data = {}, days = 30) {
     if (hour < 0 || hour > 23 || weekday < 0 || weekday > 6 || !Number.isInteger(hour) || !Number.isInteger(weekday)) continue
     const part = hour < 8 ? 0 : hour < 12 ? 1 : hour < 16 ? 2 : 3
     heat[part][weekday] += numberValue(row.total)
+    weekHour[weekday][hour] += numberValue(row.total)
     week.human[weekday] += numberValue(row.human); week.mcp[weekday] += numberValue(row.mcp); week.all[weekday] += numberValue(row.total)
     const age = Math.floor((Date.parse(today) - Date.parse(row.day)) / 86400000)
     const period = Math.floor(age / 7)
     if (period >= 0 && period < hours.length) { hours[period].human[hour] += numberValue(row.human); hours[period].mcp[hour] += numberValue(row.mcp) }
   }
   const calls = numberValue(summary.mcp_calls), errors = numberValue(summary.tool_errors)
-  return { today, since, start, daily, split, heat, hours, week, total,
+  return { today, since, start, daily, split, heat, weekHour, hours, week, total,
     success: calls ? Math.max(0, Math.min(100, (calls - errors) / calls * 100)) : null,
     actions: (data.actions || []).map(row => ({ ...row, count: numberValue(row.count), name: actionLabel(row.action), key: `${row.source}:${row.kind}:${row.action}` })) }
 }
