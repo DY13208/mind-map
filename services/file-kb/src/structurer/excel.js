@@ -380,6 +380,8 @@ async function structureExcel(filePath, { onBatch, batchSize = 1000, maxRows = 1
   const sheets = []
   const notes = []
   const total = { n: 0 }
+  // Keep the worksheet key in the record and pass its resolved name for persistence.
+  const batchForSheet = name => onBatch && (rows => onBatch(rows, name))
   try {
   for await (const { rows: sourceRows, part, key: sheetKey } of readWorksheets(filePath, parts)) {
     const taken = await consumeSheet(sheetKey, (async function* () {
@@ -387,7 +389,7 @@ async function structureExcel(filePath, { onBatch, batchSize = 1000, maxRows = 1
     })(), {
       merges: part.merges,
       userRegion: layoutFor(layout, part.name),
-      onBatch, batchSize, maxRows, total
+      onBatch: batchForSheet(part.name), batchSize, maxRows, total
     })
     notes.push(...taken.notes)
     if (taken.regions.length) {
@@ -423,7 +425,8 @@ async function structureExcel(filePath, { onBatch, batchSize = 1000, maxRows = 1
       const list = []
       ws.eachRow({ includeEmpty: true }, row => { list.push(annotate(row, part.merges, maxCols)) })
       const taken = await consumeSheet(key, (async function* () { yield* list })(), {
-        merges: part.merges, userRegion: layoutFor(layout, part.name), onBatch, batchSize, maxRows, total
+        merges: part.merges, userRegion: layoutFor(layout, part.name),
+        onBatch: batchForSheet(part.name), batchSize, maxRows, total
       })
       notes.push(...taken.notes)
       if (taken.regions.length) {

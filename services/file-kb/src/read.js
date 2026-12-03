@@ -1,6 +1,6 @@
 'use strict'
 const { httpError } = require('./errors')
-const { visibleSql, requireRole } = require('./access')
+const { visibleSql, requireRole, loadVisibleFile } = require('./access')
 const { createDirectLinks } = require('./directLinks')
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -63,11 +63,12 @@ async function listFolderFiles(db, user, { folderId, cursor, limit = 100 } = {})
     select id from kb.folders where id = $1 and deleted_at is null
     union
     select c.id from kb.folders c join folders p on c.parent_id = p.id where c.deleted_at is null
-  ) select f.* from kb.files f join folders d on d.id = f.folder_id
+  ) select f.*, to_char(f.updated_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as cursor_updated_at
+    from kb.files f join folders d on d.id = f.folder_id
     where ${where.join(' and ')} order by f.updated_at desc, f.id desc limit $${params.length}`, params)
   const rows = result.rows.slice(0, pageSize)
   const last = rows[rows.length - 1]
-  const nextCursor = result.rows.length > pageSize ? Buffer.from(JSON.stringify([folderId, new Date(last.updated_at).toISOString(), last.id])).toString('base64url') : null
+  const nextCursor = result.rows.length > pageSize ? Buffer.from(JSON.stringify([folderId, last.cursor_updated_at, last.id])).toString('base64url') : null
   return {items: rows.map(fileItem), nextCursor}
 }
 
@@ -215,10 +216,7 @@ async function listBlocks(db, user, fileId) {
 }
 
 async function getDocument(db, user, fileId) {
-  await requireRole(db, user, 'file', fileId, 'viewer')
-  const r = await db.query('select * from kb.files where id = $1 and deleted_at is null', [fileId])
-  if (!r.rows[0]) throw httpError(404, 'missing', 'not found')
-  return fileItem(r.rows[0])
+  return fileItem(await loadVisibleFile(db, user, fileId))
 }
 
 async function readDocument(db, user, { fileId, cursor, length = 10000 } = {}) {
@@ -240,7 +238,9 @@ async function readDocument(db, user, { fileId, cursor, length = 10000 } = {}) {
     return { file: doc, blocks: [], has_more: false, complete: false, next_cursor: null, error: doc.status==='stored' ? '仅存储附件；请下载原文件' : 'File parsing is not ready' }
   }
   const rows = (await db.query(
-    `select id, seq, type, text, page, sheet, cell_range, data, line_start, line_end from kb.blocks
+    `select id, seq, type, text, page, sheet, cell_range, line_start, line_end,
+            case when text = '' then data end as data
+       from kb.blocks
       where file_id = $1 and run_id = $2 and seq >= $3 order by seq limit 101`,
     [fileId, doc.currentRunId, start.seq])).rows
   const blocks = []

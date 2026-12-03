@@ -59,6 +59,7 @@ function createApi({ pool, storage, queue, config, limiter, geekcloud = null }) 
     return r.rows[0]
   }
   async function getFile(db, user, id, minRole) {
+    if (minRole === 'viewer') return access.loadVisibleFile(db, user, id)
     await access.requireRole(db, user, 'file', id, minRole)
     const r = await db.query('select * from kb.files where id = $1 and deleted_at is null', [id])
     if (!r.rows[0]) throw new HttpError(404, 'missing')
@@ -171,9 +172,13 @@ function createApi({ pool, storage, queue, config, limiter, geekcloud = null }) 
     const lim = `$${params.length}`
     let off = ''
     if (!cursor && offset) { params.push(offset); off = ` offset $${params.length}` }
-    const r = await pool.query(`select * from kb.files f where ${where.join(' and ')} order by f.updated_at desc, f.id desc limit ${lim}${off}`, params)
+    // Keep the database's microsecond precision in the cursor; JS Date is millisecond-only.
+    const r = await pool.query(
+      `select f.*, to_char(f.updated_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as cursor_updated_at
+        from kb.files f where ${where.join(' and ')} order by f.updated_at desc, f.id desc limit ${lim}${off}`, params)
     const rows = r.rows.slice(0, pageSize)
-    const next = r.rows.length > pageSize ? Buffer.from(`${rows[rows.length - 1].updated_at.toISOString()}|${rows[rows.length - 1].id}`).toString('base64url') : null
+    const last = rows[rows.length - 1]
+    const next = r.rows.length > pageSize ? Buffer.from(`${last.cursor_updated_at}|${last.id}`).toString('base64url') : null
     const items = rows.map(fileView)
     send(res, 200, { items, files: items, total, page, pageSize, nextCursor: next, next_cursor: next })
   }

@@ -20,8 +20,10 @@ function fixture(t) {
   const state = { role: 'viewer', deleted: false, links: [], user: 'reader' }
   const file = { id: fileId, name: '测试.pdf', ext: 'pdf', mime: 'application/pdf', storage_key: 'original', sha256: 'a'.repeat(64) }
   const pool = { async query(sql, p = []) {
-    if (sql.includes('kb.effective_role')) return { rows: [{ role: state.deleted ? null : state.role }] }
-    if (sql.startsWith('select * from kb.files')) return { rows: state.deleted ? [] : [file] }
+    if (sql.startsWith('select f.* from kb.files')) {
+      assert.match(sql, /kb\.effective_role/)
+      return { rows: p[0] === fileId && state.role && !state.deleted ? [file] : [] }
+    }
     if (sql.includes('insert into kb.direct_links')) {
       const row = { id: crypto.randomUUID(), file_id: p[0], created_by: p[1], token_hash: p[2], expires_at: p[3], scope_folder_ids: p[4], created_at: new Date(), revoked_at: null }
       state.links.push(row)

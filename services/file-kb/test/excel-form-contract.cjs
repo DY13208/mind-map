@@ -59,8 +59,13 @@ test('worksheet relationship binding survives reversed ZIP parts and nonordinal 
   const page = await previewExcel(file, { sheet: '供应商资料', fromRow: 5, limit: 4 })
   assert.equal(page.sheets.find(s => s.name === '供应商资料').preview[0].values[1], '销售联系人')
   const records = []
-  const res = await structureExcel(file, { onBatch: async rows => records.push(...rows) })
+  const names = new Map()
+  const res = await structureExcel(file, { batchSize: 1, onBatch: async (rows, name) => {
+    for (const row of rows) names.set(row.sheet, name)
+    records.push(...rows)
+  } })
   assert.equal(res.nameMap['#1'], '供应商资料')
+  assert.deepEqual(Object.fromEntries(names), res.nameMap)
   assert.equal(records.find(r => r.sheet === '#1').data['供应商名称'], 'Example Supplier')
   assert.equal(records.filter(r => r.sheet === '#2').some(r => Object.values(r.data).includes('个人')), true)
   assert.deepEqual(await fs.readFile(file), before)
@@ -148,7 +153,12 @@ test('missing streaming shared strings falls back before emitting worksheet rows
     const preview = await previewExcel(file)
     assert.equal(preview.sheets[0].preview[0].values[0], '一级')
     const records = []
-    const result = await structureExcel(file, { onBatch: async rows => records.push(...rows) })
+    const names = new Map()
+    const result = await structureExcel(file, { onBatch: async (rows, name) => {
+      for (const row of rows) names.set(row.sheet, name)
+      records.push(...rows)
+    } })
+    assert.deepEqual(Object.fromEntries(names), result.nameMap)
     assert.equal(result.sheets.find(s => s.sheet === '供应商资料').regions[0].mode, 'form')
     assert.equal(records.filter(r => r.sheet === '#1').length, 1)
     assert.equal(records.find(r => r.sheet === '#1').data['供应商名称'], 'Example Supplier')
