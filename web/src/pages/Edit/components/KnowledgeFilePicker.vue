@@ -1,17 +1,17 @@
 <template>
   <div>
-    <el-dialog title="文件知识库" :visible="visible" append-to-body width="760px" top="6vh" custom-class="node-knowledge-dialog node-knowledge-picker" :close-on-click-modal="!busy" :close-on-press-escape="!busy" :show-close="!busy" @close="$emit('close')">
+    <el-dialog :title="title" :visible="visible" append-to-body width="760px" top="6vh" custom-class="node-knowledge-dialog node-knowledge-picker" :close-on-click-modal="!busy" :close-on-press-escape="!busy" :show-close="!busy" @close="$emit('close')">
       <div slot="title" class="knowledge-dialog-title">
         <i class="el-icon-notebook-2 knowledge-dialog-icon" aria-hidden="true" />
-        <span class="el-dialog__title">文件知识库</span>
+        <span class="el-dialog__title">{{ title }}</span>
       </div>
       <p class="picker-hint">
-        {{ readonly ? '当前为只读权限，可以浏览文件。' : `最多挂载 ${maxFiles} 项。文件夹包含子目录，读取时会自动纳入有权限的新文件。` }}
+        {{ hint }}
       </p>
       <el-input v-model="query" class="picker-search" clearable placeholder="搜索文件夹或文件名" aria-label="搜索文件夹或文件名" prefix-icon="el-icon-search" :disabled="busy" @input="search" />
       <div v-if="error" class="knowledge-dialog-error" role="alert">{{ error }} <el-button type="text" @click="reload">重试</el-button></div>
       <div class="picker-tree" v-loading="loading" :aria-busy="loading ? 'true' : 'false'">
-        <el-tree v-if="visible" :key="treeKey" ref="tree" node-key="key" lazy show-checkbox check-strictly :load="loadNode" :props="treeProps" :indent="12" :empty-text="emptyText" aria-label="可挂载的文件夹和文件" :default-checked-keys="selectedKeys" :expand-on-click-node="false" @check-change="checkFile" @node-click="clickNode">
+        <el-tree v-if="visible" :key="treeKey" ref="tree" node-key="key" lazy show-checkbox check-strictly :load="loadNode" :props="treeProps" :indent="12" :empty-text="emptyText" aria-label="可挂载的文件夹和文件" :default-checked-keys="selectedKeys" :expand-on-click-node="false" @check="checkFile" @node-click="clickNode">
           <div slot-scope="{ data, node }" class="picker-row" :class="{ 'picker-row-folder': data.kind === 'folder', 'picker-row-more': data.kind === 'more' }">
             <i class="knowledge-entry-icon" :class="entryIcon(data)" aria-hidden="true" />
             <button v-if="data.kind === 'more'" type="button" class="picker-name" :disabled="data.loading" @click.stop="clickNode(data, node)">{{ data.loading ? '正在加载…' : '加载更多…' }}</button>
@@ -38,8 +38,9 @@
       </div>
       <p v-if="saveError" class="knowledge-dialog-error" role="alert">{{ saveError }}</p>
       <span slot="footer" class="knowledge-dialog-actions">
+        <el-button v-if="editing && selectedFiles.length > 1 && !readonly" type="text" :disabled="busy" @click="clearSelection">清空选择</el-button>
         <el-button :disabled="busy" @click="$emit('close')">关闭</el-button>
-        <el-button v-if="!readonly" type="primary" :loading="busy" :disabled="selectedFiles.length > maxFiles" @click="$emit('choose', selectedFiles)">保存挂载（{{ selectedFiles.length }}）</el-button>
+        <el-button v-if="!readonly" type="primary" :loading="busy" :disabled="!changed || selectedFiles.length > maxFiles" @click="$emit('choose', selectedFiles)">{{ addOnly ? '添加挂载' : '保存挂载' }}（{{ selectedFiles.length }}）</el-button>
       </span>
     </el-dialog>
     <KnowledgeFileBrowser :entries="previewEntries" :visible="previewVisible" @close="previewVisible = false" />
@@ -52,11 +53,23 @@ import { MAX_KNOWLEDGE_FILES } from '@/utils/knowledgeFiles'
 import KnowledgeFileBrowser from './KnowledgeFileBrowser.vue'
 export default {
   name: 'KnowledgeFilePicker', components: { KnowledgeFileBrowser },
-  props: { visible: Boolean, busy: Boolean, readonly: Boolean, attachedFiles: { type: Array, default: () => [] }, saveError: { type: String, default: '' } },
+  props: { visible: Boolean, busy: Boolean, readonly: Boolean, addOnly: Boolean, attachedFiles: { type: Array, default: () => [] }, saveError: { type: String, default: '' } },
   data: () => ({ query: '', selected: {}, loading: false, error: '', treeKey: 0, request: 0, previewEntries: [], previewVisible: false, maxFiles: MAX_KNOWLEDGE_FILES }),
   computed: {
     selectedFiles() { return Object.values(this.selected) },
     selectedKeys() { return this.selectedFiles.map(this.selectionKey) },
+    editing() { return !this.addOnly && this.attachedFiles.length > 0 },
+    title() { return this.editing ? '编辑知识库挂载' : '挂载文件知识库' },
+    hint() {
+      if (this.readonly) return '当前为只读权限，可以浏览文件。'
+      if (this.addOnly) return `向所选节点添加文件或文件夹，每个节点最多挂载 ${this.maxFiles} 项。`
+      if (this.editing) return '勾选新项目或移除已选项目，保存后更新当前节点的挂载。'
+      return `最多挂载 ${this.maxFiles} 项。文件夹包含子目录，读取时会自动纳入有权限的新文件。`
+    },
+    changed() {
+      const original = new Set(this.attachedFiles.map(this.selectionKey))
+      return original.size !== this.selectedKeys.length || this.selectedKeys.some(key => !original.has(key))
+    },
     emptyText() {
       if (this.loading || this.error) return ''
       return this.query.trim() ? '未找到匹配的文件夹或文件' : '暂无可挂载的文件夹或文件'
@@ -114,15 +127,25 @@ export default {
       } catch (error) { if (request === this.request) this.error = error.message || '加载更多文件失败' }
       finally { data.loading = false }
     },
-    checkFile(file, checked) {
+    checkFile(file, { checkedKeys }) {
       if (!['file', 'folder'].includes(file.kind) || this.busy || this.readonly) return
       const key = this.selectionKey(file)
-      if (checked) {
+      if (checkedKeys.includes(key)) {
         if (!this.selected[key] && this.selectedFiles.length >= this.maxFiles) { this.$refs.tree.setChecked(key, false); this.$message.warning(`最多选择 ${this.maxFiles} 项`); return }
         this.$set(this.selected, key, file)
       } else this.$delete(this.selected, key)
     },
-    remove(file) { const key = this.selectionKey(file); this.$delete(this.selected, key); if (this.$refs.tree) this.$refs.tree.setChecked(key, false) }
+    remove(file) {
+      if (this.busy || this.readonly) return
+      const key = this.selectionKey(file)
+      this.$delete(this.selected, key)
+      if (this.$refs.tree) this.$refs.tree.setChecked(key, false)
+    },
+    clearSelection() {
+      if (this.busy || this.readonly) return
+      this.selected = {}
+      if (this.$refs.tree) this.$refs.tree.setCheckedKeys([])
+    }
   },
   created() { this.moreSequence = 0 }
 }

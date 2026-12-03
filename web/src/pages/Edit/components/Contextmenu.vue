@@ -370,9 +370,23 @@
           <MenuIcon name="attachment" />
           <span class="name">{{ $t('toolbar.attachment') }}</span>
         </div>
-        <div class="item" data-testid="node-knowledge-file" :class="{ disabled: isGeneralization }" @click="useNodeTool('knowledgeFile')">
+        <div
+          class="item"
+          data-testid="node-knowledge-file"
+          :class="{ disabled: isGeneralization }"
+          @click="hasNodeKnowledgeFiles && hasExplicitNodeContext ? manageNodeKnowledgeFiles('edit') : useNodeTool('knowledgeFile')"
+        >
           <MenuIcon name="knowledge" />
-          <span class="name">文件知识库</span>
+          <span class="name">{{ hasNodeKnowledgeFiles && hasExplicitNodeContext ? '编辑知识库挂载' : '挂载文件知识库' }}</span>
+        </div>
+        <div
+          v-if="hasNodeKnowledgeFiles && hasExplicitNodeContext && !isGeneralization"
+          class="item danger"
+          data-testid="clear-node-knowledge-files"
+          @click="manageNodeKnowledgeFiles('clear')"
+        >
+          <MenuIcon name="unlink" />
+          <span class="name">清除知识库挂载</span>
         </div>
         <div class="item" data-testid="mapref" @click="openMapRef">
           <MenuIcon name="network" />
@@ -706,6 +720,10 @@ export default {
           data.attachmentName ||
           data.attachmentStatus)
       )
+    },
+    hasNodeKnowledgeFiles() {
+      const entries = this.node && this.node.getData && this.node.getData('knowledgeFiles')
+      return Array.isArray(entries) && entries.some(entry => entry && entry.id)
     },
     nodeAttachmentErrorIgnored() {
       const data = this.node && this.node.getData && this.node.getData()
@@ -1190,6 +1208,20 @@ export default {
       if (!this.hasExplicitNodeContext || !node || !(await this.canExecuteCommand('SET_NODE_HYPERLINK'))) return
       this.hide()
       this.$bus.$emit('showNodeLink', node)
+    },
+    async manageNodeKnowledgeFiles(action) {
+      const node = this.node
+      if (
+        this.submenuClickGate ||
+        !this.hasExplicitNodeContext ||
+        !node ||
+        node.isGeneralization ||
+        !this.hasNodeKnowledgeFiles ||
+        !(await this.canExecuteCommand('SET_NODE_DATA')) ||
+        this.node !== node
+      ) return
+      this.hide()
+      this.$bus.$emit('manageNodeKnowledgeFiles', { node, action })
     },
 
     async manageNodeAttachment(action) {

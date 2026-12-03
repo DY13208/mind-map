@@ -13,7 +13,8 @@
         </template>
       </nav>
       <p v-if="error" class="knowledge-dialog-error" role="alert">{{ error }} <el-button type="text" @click="load(false)">重试</el-button></p>
-      <div v-loading="loading" class="knowledge-browser-list" :aria-busy="loading ? 'true' : 'false'">
+      <p v-if="fileError" class="knowledge-dialog-error" role="alert">{{ fileError }} <el-button type="text" @click="openFile(requestedFile)">重试</el-button></p>
+      <div v-loading="loading || fileLoading" class="knowledge-browser-list" :aria-busy="loading || fileLoading ? 'true' : 'false'">
         <p v-if="!loading && !error && !displayItems.length" class="knowledge-browser-empty">{{ path.length ? '此文件夹暂无可查看的内容' : '暂无挂载内容' }}</p>
         <button v-for="item in displayItems" :key="(item.kind || 'file') + ':' + item.id" type="button" class="knowledge-browser-row" @click="open(item)">
           <i class="knowledge-entry-icon" :class="item.kind === 'folder' ? 'el-icon-folder' : 'el-icon-document'" aria-hidden="true" />
@@ -21,35 +22,88 @@
         </button>
         <el-button v-if="path.length && (folderCursor || fileCursor)" type="text" class="knowledge-browser-more" :loading="loading" @click="load(true)">加载更多</el-button>
       </div>
-      <span slot="footer"><el-button @click="$emit('close')">关闭</el-button></span>
+      <div slot="footer" class="knowledge-dialog-actions">
+        <el-button v-if="editable" type="primary" icon="el-icon-edit" aria-label="编辑知识库挂载" @click="$emit('edit')">编辑知识库挂载</el-button>
+        <el-button @click="$emit('close')">关闭</el-button>
+      </div>
     </el-dialog>
-    <KnowledgeFileDetails :file="file" :visible="fileVisible" initial-tab="source" @close="fileVisible = false" />
+    <KbQuickLook
+      dialog-class="node-knowledge-preview"
+      :visible="fileVisible"
+      :file="file"
+      :files="previewFiles"
+      @update:visible="closeFile"
+      @select="openFile"
+      @parse="openParsed"
+    >
+      <el-button v-if="editable" slot="actions" type="text" icon="el-icon-edit" aria-label="编辑知识库挂载" @click="$emit('edit')">编辑知识库挂载</el-button>
+    </KbQuickLook>
   </div>
 </template>
 <script>
 import kbApi from '@/features/knowledge-base/services/kbApi'
-import KnowledgeFileDetails from './KnowledgeFileDetails.vue'
+import KbQuickLook from '@/features/knowledge-base/components/KbQuickLook.vue'
 export default {
   name: 'KnowledgeFileBrowser',
-  components: { KnowledgeFileDetails },
-  props: { visible: Boolean, entries: { type: Array, default: () => [] } },
-  data: () => ({ path: [], items: [], folderCursor: '', fileCursor: '', loading: false, error: '', request: 0, file: null, fileVisible: false }),
-  computed: { displayItems() { return this.path.length ? this.items : this.entries } },
+  components: { KbQuickLook },
+  props: { visible: Boolean, editable: Boolean, entries: { type: Array, default: () => [] } },
+  data: () => ({
+    path: [], items: [], folderCursor: '', fileCursor: '', loading: false, error: '', request: 0,
+    file: null, fileVisible: false, fileLoading: false, fileError: '', fileRequest: 0, requestedFile: null
+  }),
+  computed: {
+    displayItems() { return this.path.length ? this.items : this.entries },
+    previewFiles() { return this.displayItems.filter(item => item.kind !== 'folder') }
+  },
   watch: {
     visible(value) {
       this.home()
       if (value && this.entries.length === 1) this.open(this.entries[0])
     }
   },
-  beforeDestroy() { this.request++ },
+  beforeDestroy() { this.request++; this.fileRequest++ },
   methods: {
-    home() { this.request++; this.path = []; this.items = []; this.folderCursor = ''; this.fileCursor = ''; this.error = ''; this.loading = false; this.fileVisible = false },
+    home() { this.request++; this.path = []; this.items = []; this.folderCursor = ''; this.fileCursor = ''; this.error = ''; this.loading = false; this.closeFile() },
     open(item) {
       if (item.kind === 'folder') return this.enter(item)
-      this.file = item; this.fileVisible = true
+      return this.openFile(item)
     },
-    enter(folder) { this.path = this.path.concat(folder); return this.load(false) },
-    back(index) { this.path = this.path.slice(0, index + 1); return this.load(false) },
+    closeFile() {
+      this.fileRequest++
+      this.file = null
+      this.fileVisible = false
+      this.fileLoading = false
+      this.fileError = ''
+      this.requestedFile = null
+    },
+    async openFile(item) {
+      if (!item || !item.id || (this.fileLoading && this.requestedFile.id === item.id)) return
+      const request = ++this.fileRequest
+      this.requestedFile = item
+      this.fileLoading = true
+      this.fileError = ''
+      try {
+        const file = await kbApi.getFile(item.id)
+        if (request !== this.fileRequest) return
+        this.file = file
+        this.fileVisible = true
+      } catch (error) {
+        if (request !== this.fileRequest) return
+        this.file = null
+        this.fileVisible = false
+        this.fileError = error.message || '读取文件失败'
+      } finally {
+        if (request === this.fileRequest) this.fileLoading = false
+      }
+    },
+    openParsed(file) {
+      const { href } = this.$router.resolve({
+        name: 'FileKb', params: { tab: 'parse' }, query: { file: file.id, shell: 'full' }
+      })
+      window.open(href, '_blank', 'noopener')
+    },
+    enter(folder) { this.closeFile(); this.path = this.path.concat(folder); return this.load(false) },
+    back(index) { this.closeFile(); this.path = this.path.slice(0, index + 1); return this.load(false) },
     async load(append = false) {
       if (!this.path.length) return
       const request = ++this.request

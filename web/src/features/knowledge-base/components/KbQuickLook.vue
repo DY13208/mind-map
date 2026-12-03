@@ -1,6 +1,6 @@
 <template>
   <div class="kb-quicklook-root">
-    <el-dialog :visible="visible" :style="theme" :title="name" width="min(1180px, 94vw)" top="5vh" append-to-body :fullscreen="maximized" custom-class="kb-quicklook-window" :show-close="false" @open="captureTheme" @update:visible="close">
+    <el-dialog :visible="visible" :style="theme" :title="name" width="min(1180px, 94vw)" top="5vh" append-to-body :fullscreen="maximized" :custom-class="'kb-quicklook-window ' + dialogClass" :show-close="false" @open="captureTheme" @update:visible="close">
       <div slot="title" class="kb-quicklook-titlebar">
         <div class="kb-window-controls">
           <button class="close" type="button" aria-label="关闭文件预览" title="关闭" @click="close"><i class="el-icon-close" /></button>
@@ -15,7 +15,14 @@
         </div>
       </div>
       <div v-if="visible && file" class="kb-quicklook-content"><KnowledgeSourcePreview :key="file.id" :file="file" /></div>
-      <div class="kb-quicklook-status"><span>{{ file && file.ext ? file.ext.toUpperCase() + ' · ' : '' }}{{ size }}</span><span v-if="files.length > 1">{{ index + 1 }} / {{ files.length }}</span><el-button v-if="file" type="text" size="mini" @click="$emit('parse', file)">查看解析结果<i class="el-icon-arrow-right" /></el-button></div>
+      <div class="kb-quicklook-status">
+        <span>{{ file && file.ext ? file.ext.toUpperCase() + ' · ' : '' }}{{ size }}</span>
+        <span v-if="files.length > 1">{{ index + 1 }} / {{ files.length }}</span>
+        <div class="kb-quicklook-status-actions">
+          <slot name="actions" />
+          <el-button v-if="file" type="text" size="mini" @click="$emit('parse', file)">查看解析结果<i class="el-icon-arrow-right" /></el-button>
+        </div>
+      </div>
     </el-dialog>
   </div>
 </template>
@@ -26,7 +33,10 @@ import { formatSize } from '../utils/format'
 export default {
   name: 'KbQuickLook',
   components: { KnowledgeSourcePreview },
-  props: { visible: Boolean, file: { type: Object, default: null }, files: { type: Array, default: () => [] } },
+  props: {
+    visible: Boolean, file: { type: Object, default: null }, files: { type: Array, default: () => [] },
+    dialogClass: { type: String, default: '' }
+  },
   data: () => ({ maximized: false, theme: {} }),
   computed: {
     name() { return this.file && (this.file.name || this.file.fileName) || '文件预览' },
@@ -68,7 +78,8 @@ export default {
   .kb-quicklook-title { display: flex; align-items: center; justify-content: center; gap: 7px; min-width: 0; font-size: 13px; strong { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } i { color: var(--ui-text-muted, #748078); } }
   .kb-quicklook-actions { display: flex; justify-content: flex-end; align-items: center; gap: 4px; button, a { width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; border: 0; border-radius: 6px; background: transparent; color: inherit; text-decoration: none; cursor: pointer; &:hover { background: var(--ui-hover-overlay, #e7ece9); } &:disabled { opacity: .3; cursor: default; } } }
   .kb-quicklook-content { display: flex; flex: 1; min-height: 0; overflow: hidden; background: var(--ui-surface, #fff); .knowledge-source-preview { display: flex; flex: 1; min-width: 0; height: 100%; min-height: 0; overflow: hidden; background: var(--ui-surface, #fff); } .kb-preview { width: 100%; height: 100%; min-height: 0; border-radius: 0; background: var(--ui-surface, #fff); } .attachmentPresentationLayout { height: 100%; } }
-  .kb-quicklook-status { display: flex; align-items: center; gap: 16px; min-height: 36px; padding: 0 16px; border-top: 1px solid var(--ui-border, #e5e9e6); color: var(--ui-text-muted, #748078); font-size: 11px; flex-shrink: 0; .el-button { margin-left: auto; color: var(--ui-primary, #087854); font-size: 11px; } }
+  .kb-quicklook-status { display: flex; flex-wrap: wrap; align-items: center; gap: 0 16px; min-height: 36px; padding: 0 16px; border-top: 1px solid var(--ui-border, #e5e9e6); color: var(--ui-text-muted, #748078); font-size: 11px; flex-shrink: 0; .el-button { margin: 0; color: var(--ui-primary, #087854); font-size: 11px; } }
+  .kb-quicklook-status-actions { display: flex; align-items: center; gap: 12px; margin-left: auto; }
   .kb-preview-markdown, .kb-preview-text { display: flex; flex-direction: column; flex: 1; min-height: 0; }
   .kb-markdown-box { flex: 1; min-height: 0; max-height: none; padding: 0; background: var(--ui-surface, #fff); }
   .kb-markdown-body { box-sizing: border-box; width: 100%; min-height: 100%; max-width: 1040px; margin: 0 auto; padding: 28px 40px 48px; }

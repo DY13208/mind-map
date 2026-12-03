@@ -1,7 +1,7 @@
 <template>
   <div>
-  <KnowledgeFilePicker :visible="knowledgeVisible" :busy="knowledgeBusy" :readonly="knowledgeReadonly" :attached-files="knowledgeFiles" :save-error="knowledgeError" @close="closeKnowledgePicker" @choose="onKnowledgeFilePicked" />
-  <KnowledgeFileBrowser :visible="knowledgePreviewVisible" :entries="knowledgePreviewEntries" @close="knowledgePreviewVisible = false" />
+  <KnowledgeFilePicker :visible="knowledgeVisible" :busy="knowledgeBusy" :readonly="knowledgeReadonly" :add-only="knowledgeAddOnly" :attached-files="knowledgeFiles" :save-error="knowledgeError" @close="closeKnowledgePicker" @choose="onKnowledgeFilePicked" />
+  <KnowledgeFileBrowser :visible="knowledgePreviewVisible" :entries="knowledgePreviewEntries" :editable="canEditKnowledgePreview" @close="closeKnowledgePreview" @edit="editKnowledgePreview" />
   <input
     ref="fileInput"
     class="node-attachment-input"
@@ -123,6 +123,14 @@ function waitForAttachmentWriteRetry(attempt) {
   })
 }
 
+function knowledgeKey(item) {
+  return `${item.kind === 'folder' ? 'folder' : 'file'}:${item.id}`
+}
+
+function knowledgeEntries(value) {
+  return Array.isArray(value) ? value.filter(entry => entry && entry.id) : []
+}
+
 export default {
   name: 'NodeAttachment',
   components: { KnowledgeFilePicker, KnowledgeFileBrowser },
@@ -136,6 +144,10 @@ export default {
     fileAccept() {
       const extensions = ARCHIVE_EXTENSIONS.map(ext => ext.startsWith('.') ? ext : '.' + ext)
       return [BASE_ATTACHMENT_ACCEPT, ...extensions].join(',')
+    },
+    canEditKnowledgePreview() {
+      return !!this.knowledgePreviewTarget && !this.knowledgeBusy &&
+        !(this.mindMap && this.mindMap.opt && this.mindMap.opt.readonly)
     }
   },
   data() {
@@ -144,10 +156,12 @@ export default {
       knowledgeVisible: false,
       knowledgePreviewVisible: false,
       knowledgePreviewEntries: [],
+      knowledgePreviewTarget: null,
       knowledgeBusy: false,
       knowledgeTargets: [],
       knowledgeFiles: [],
       knowledgeReadonly: false,
+      knowledgeAddOnly: false,
       knowledgeError: '',
       inflight: {},
       operationEpochs: {},
@@ -178,6 +192,7 @@ export default {
     this._onBeforeMindMapSetData = null
     this.$bus.$on('selectAttachment', this.onSelectAttachment)
     this.$bus.$on('selectKnowledgeFile', this.onSelectKnowledgeFile)
+    this.$bus.$on('manageNodeKnowledgeFiles', this.onManageKnowledgeFiles)
     this.$bus.$on('node_knowledgeFilesClick', this.onViewKnowledgeFiles)
     this.$bus.$on('manageNodeAttachment', this.onManageAttachment)
     this.$bus.$on('attachLocalFiles', this.onAttachLocalFiles)
@@ -194,6 +209,7 @@ export default {
     this.unbindMindMapLocalFileEvents()
     this.$bus.$off('selectAttachment', this.onSelectAttachment)
     this.$bus.$off('selectKnowledgeFile', this.onSelectKnowledgeFile)
+    this.$bus.$off('manageNodeKnowledgeFiles', this.onManageKnowledgeFiles)
     this.$bus.$off('node_knowledgeFilesClick', this.onViewKnowledgeFiles)
     this.$bus.$off('manageNodeAttachment', this.onManageAttachment)
     this.$bus.$off('attachLocalFiles', this.onAttachLocalFiles)
@@ -201,29 +217,65 @@ export default {
   },
   methods: {
     onViewKnowledgeFiles(node, kind) {
-      const entries = node && node.getData ? node.getData('knowledgeFiles') : null
-      if (!Array.isArray(entries)) return
-      const matching = entries.filter(entry => entry && entry.id &&
+      const entries = knowledgeEntries(node && node.getData && node.getData('knowledgeFiles'))
+      const matching = entries.filter(entry =>
         (entry.kind === 'folder' ? 'folder' : 'file') === kind)
       if (!matching.length) return
+      this.knowledgePreviewTarget = this.captureKnowledgeTarget(node, roomFromLocation(this.$route))
       this.knowledgePreviewEntries = matching
       this.knowledgePreviewVisible = true
     },
-    onSelectKnowledgeFile(nodes) {
-      this.openKnowledgePicker(nodes, false)
+    closeKnowledgePreview() {
+      this.knowledgePreviewVisible = false
+      this.knowledgePreviewEntries = []
+      this.knowledgePreviewTarget = null
     },
-    openKnowledgePicker(nodes, allowReadonly) {
-      if (this.knowledgeBusy) return
-      if (!this.mindMap || (!allowReadonly && this.mindMap.opt && this.mindMap.opt.readonly)) {
+    editKnowledgePreview() {
+      const target = this.knowledgePreviewTarget
+      if (!this.canEditKnowledgePreview) return
+      const node = this.liveKnowledgeNode(target)
+      if (!node) {
+        this.closeKnowledgePreview()
+        this.$message.warning('目标节点已发生变化，请重新打开')
+        return
+      }
+      this.closeKnowledgePreview()
+      this.openKnowledgePicker([node])
+    },
+    onSelectKnowledgeFile(nodes) {
+      this.openKnowledgePicker(nodes)
+    },
+    async onManageKnowledgeFiles({ node, action } = {}) {
+      if (action === 'edit') return this.openKnowledgePicker([node])
+      if (action !== 'clear' || this.knowledgeBusy || this.knowledgeVisible ||
+          !this.mindMap || this.mindMap.opt && this.mindMap.opt.readonly) return
+      const target = this.captureKnowledgeTarget(node, roomFromLocation(this.$route))
+      if (!target || !target.entries.length) return
+      try {
+        await this.$confirm('清除当前节点的全部知识库挂载。知识库中的原文件和文件夹会保留。', '清除知识库挂载', {
+          confirmButtonText: '清除挂载',
+          cancelButtonText: '取消',
+          type: 'warning'
+        })
+      } catch (_) {
+        return
+      }
+      if (this.knowledgeVisible) return
+      await this.saveKnowledgeFiles([], [target], false)
+    },
+    openKnowledgePicker(nodes) {
+      if (this.knowledgeBusy || this.knowledgeVisible) return
+      if (!this.mindMap || this.mindMap.opt && this.mindMap.opt.readonly) {
         this.$message.warning('当前为只读权限，无法挂载文件')
         return
       }
       const roomKey = roomFromLocation(this.$route)
       if (!roomKey) { this.$message.warning('请先打开已保存的脑图'); return }
-      this.knowledgeTargets = (Array.isArray(nodes) ? nodes : []).filter(Boolean).map(node => this.captureTarget(node, roomKey)).filter(Boolean)
+      const targets = (Array.isArray(nodes) ? nodes : []).map(node => this.captureKnowledgeTarget(node, roomKey)).filter(Boolean)
+      this.knowledgeTargets = Array.from(new Map(targets.map(target => [target.uid, target])).values())
       if (!this.knowledgeTargets.length) { this.$message.warning('请先选中节点'); return }
-      this.knowledgeTargets.forEach(target => { target.knowledgeSignature = JSON.stringify(target.node.getData('knowledgeFiles') || []) })
-      this.knowledgeFiles = this.knowledgeTargets[0].node.getData('knowledgeFiles') || []
+      this.knowledgeAddOnly = this.knowledgeTargets.length > 1
+      this.knowledgeFiles = this.knowledgeAddOnly ? [] : this.knowledgeTargets[0].entries
       this.knowledgeReadonly = !!(this.mindMap.opt && this.mindMap.opt.readonly)
       this.knowledgeError = ''
       this.knowledgeVisible = true
@@ -233,44 +285,116 @@ export default {
       this.knowledgeVisible = false
       this.knowledgeTargets = []
     },
-    async onKnowledgeFilePicked(files) {
+    onKnowledgeFilePicked(files) {
       if (this.knowledgeBusy || !Array.isArray(files) || this.knowledgeReadonly) return
-      const uniqueFiles = Array.from(new Map(files.map(file => [`${file.kind === 'folder' ? 'folder' : 'file'}:${file.id}`, file])).values())
-      if (uniqueFiles.length > MAX_KNOWLEDGE_FILES) { this.$message.warning(`最多选择 ${MAX_KNOWLEDGE_FILES} 项`); return }
-      const targets = this.knowledgeTargets.slice()
-      if (!targets.length || !targets.every(target => this.targetIsCurrent(target))) {
-        this.$message.warning('目标节点或附件已发生变化，请重新选择节点')
-        return
+      return this.saveKnowledgeFiles(files, this.knowledgeTargets.slice(), this.knowledgeAddOnly)
+    },
+    knowledgeBaseline(node) {
+      const uid = this.nodeUid(node)
+      const cooperate = this.mindMap && this.mindMap.cooperate
+      const snapshot = cooperate && cooperate.getEditSessionSnapshot && cooperate.getEditSessionSnapshot(uid)
+      const data = (snapshot && snapshot.data) || node.getData() || {}
+      const entries = knowledgeEntries(data.knowledgeFiles)
+      const versions = (snapshot && snapshot.fieldVersions) || data.__fv || {}
+      return { entries, signature: JSON.stringify(entries), version: Number(versions.knowledgeFiles || 0) }
+    },
+    captureKnowledgeTarget(item, roomKey) {
+      const uid = this.nodeUid(item)
+      const node = this.liveNode(uid)
+      if (!roomKey || !node || node.isGeneralization) return null
+      return {
+        uid, roomKey, navigationEpoch: this.navigationEpoch,
+        generation: this.attachmentTargetGeneration,
+        ...this.knowledgeBaseline(node)
       }
+    },
+    liveKnowledgeNode(target) {
+      return target && target.generation === this.attachmentTargetGeneration &&
+        this.roomIsCurrent(target.roomKey, target.navigationEpoch)
+        ? this.liveNode(target.uid)
+        : null
+    },
+    assertKnowledgeTarget(target) {
+      const node = this.liveKnowledgeNode(target)
+      if (!node) throw new Error('目标节点或房间已发生变化，请重新操作')
+      if (this.mindMap.opt && this.mindMap.opt.readonly) throw new Error('当前为只读权限，无法修改知识库挂载')
+      const current = this.knowledgeBaseline(node)
+      if (current.version !== target.version || current.signature !== target.signature) {
+        throw new Error('知识库挂载已被其他操作修改，请重新打开')
+      }
+      return node
+    },
+    async saveKnowledgeFiles(files, targets, addOnly) {
+      if (this.knowledgeBusy || !targets.length) return
+      const selected = new Map(knowledgeEntries(files).map(item => [knowledgeKey(item), item]))
       const requestGeneration = this.attachmentTargetGeneration
+      const current = () => !this.destroyed && requestGeneration === this.attachmentTargetGeneration
+      const completed = new Set()
       this.knowledgeBusy = true
       this.knowledgeError = ''
       try {
-        const references = []
-        for (const file of uniqueFiles) references.push(await readKnowledgeFileReference(file))
-        if (!targets.every(target => this.targetIsCurrent(target))) throw new Error('目标节点或房间已发生变化，请重新操作')
-        if (this.mindMap.opt && this.mindMap.opt.readonly) throw new Error('当前为只读权限，无法挂载文件')
-        if (!targets.every(target => JSON.stringify(this.liveNode(target.uid).getData('knowledgeFiles') || []) === target.knowledgeSignature)) throw new Error('知识库挂载已被其他操作修改，请重新打开')
-        for (const target of targets) {
-          const node = this.liveNode(target.uid)
-          this.mindMap.execCommand('SET_NODE_DATA', node, { knowledgeFiles: references })
-          if (JSON.stringify(node.getData('knowledgeFiles')) !== JSON.stringify(references)) throw new Error('节点挂载未生效，请重试')
-          const renderer = this.mindMap.renderer
-          if (renderer && typeof renderer.reRenderNodeCheckChange === 'function') renderer.reRenderNodeCheckChange(node)
+        const plans = targets.map(target => {
+          this.assertKnowledgeTarget(target)
+          const previous = new Map(target.entries.map(item => [knowledgeKey(item), item]))
+          const keys = Array.from(new Set([...(addOnly ? previous.keys() : []), ...selected.keys()]))
+          if (keys.length > MAX_KNOWLEDGE_FILES) throw new Error(`每个节点最多挂载 ${MAX_KNOWLEDGE_FILES} 项`)
+          return { target, keys, previous }
+        })
+        const resolved = new Map()
+        for (const [key, item] of selected) {
+          if (!current()) return
+          // An existing reference may have been deleted or made private. Reuse
+          // retained entries so that editing or removing it needs no file read.
+          if (plans.some(plan => !plan.previous.has(key))) {
+            resolved.set(key, await readKnowledgeFileReference(item))
+          }
         }
-        this.knowledgeVisible = false
-        this.knowledgeTargets = []
-        this.$message.success(references.length ? `已挂载 ${references.length} 项知识库资料` : '已清除知识库挂载')
+        if (!current()) return
+        plans.forEach(({ target }) => this.assertKnowledgeTarget(target))
+        for (const { target, keys, previous } of plans) {
+          if (!current()) return
+          const node = this.assertKnowledgeTarget(target)
+          const references = keys.map(key => previous.get(key) || resolved.get(key))
+          if (JSON.stringify(references) !== target.signature) {
+            await this.commitKnowledgeFiles(target, node, references)
+          }
+          completed.add(target.uid)
+        }
+        if (!current()) return
+        this.knowledgeBusy = false
+        this.closeKnowledgePicker()
+        this.$message.success(addOnly ? `已向 ${completed.size} 个节点添加知识库挂载` : selected.size ? '知识库挂载已保存' : '已清除知识库挂载')
       } catch (error) {
-        if (!this.destroyed && requestGeneration === this.attachmentTargetGeneration) {
-          this.knowledgeError = error.message || '读取知识库解析信息失败，请重试'
+        if (current()) {
+          const reason = error.code === 'REPLACE_CONFLICT'
+            ? '知识库挂载已被其他操作修改，请重新打开'
+            : error.message || '保存知识库挂载失败，请重试'
+          const message = completed.size ? `已保存 ${completed.size} 个节点。其余节点未确认保存。 ${reason}` : reason
+          if (this.knowledgeVisible) {
+            this.knowledgeTargets = targets.filter(target => !completed.has(target.uid))
+            this.knowledgeError = message
+          } else this.$message.error(message)
         }
       } finally {
-        // A stale request must not clear the busy state of a newer selection.
-        if (requestGeneration === this.attachmentTargetGeneration) {
-          this.knowledgeBusy = false
-        }
+        if (current()) this.knowledgeBusy = false
       }
+    },
+    async commitKnowledgeFiles(target, node, knowledgeFiles) {
+      const cooperate = this.mindMap.cooperate
+      if (cooperate && cooperate.httpCollabMode && cooperate.collabV2Adapter) {
+        await cooperate.submitV2('node.update', {
+          uid: target.uid,
+          patch: { knowledgeFiles },
+          expected: { uid: target.uid, '__fv.knowledgeFiles': target.version }
+        })
+        return
+      }
+      this.mindMap.execCommand('SET_NODE_DATA', node, { knowledgeFiles })
+      if (JSON.stringify(node.getData('knowledgeFiles')) !== JSON.stringify(knowledgeFiles)) {
+        throw new Error('节点挂载未生效，请重试')
+      }
+      const renderer = this.mindMap.renderer
+      if (renderer && typeof renderer.reRenderNodeCheckChange === 'function') renderer.reRenderNodeCheckChange(node)
     },
     abortInflight(uid, expectedAttachmentId = '') {
       const job = this.inflight[uid]
@@ -382,8 +506,7 @@ export default {
       this.knowledgeTargets = []
       this.knowledgeFiles = []
       this.knowledgeVisible = false
-      this.knowledgePreviewVisible = false
-      this.knowledgePreviewEntries = []
+      this.closeKnowledgePreview()
       this.knowledgeBusy = false
       this.knowledgeError = ''
       Object.keys(this.inflight).forEach(uid => this.abortInflight(uid))

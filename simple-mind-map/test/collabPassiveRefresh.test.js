@@ -2,6 +2,9 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const vm = require('node:vm')
 const test = require('node:test')
+const { FV_KEY, readFieldVersions } = require('../bin/fieldMerge')
+const collabNodeFeatures = require('../src/utils/collabNodeFeatures')
+const p1PerfPlan = require('../src/utils/p1PerfPlan')
 const source = fs.readFileSync(require.resolve('../src/plugins/Cooperate.js'), 'utf8')
 function method(start, end) {
   return source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)))
@@ -17,12 +20,11 @@ ${method('  scheduleRemoteGeometryRender(uid) {', '  scheduleRemoteRecover(')}
   console,
   setTimeout: fn => { renderTimers.push(fn); return renderTimers.length },
   REMOTE_GEOMETRY_RENDER_MS: 120,
-  FV_KEY: '_fv',
+  FV_KEY,
+  readFieldVersions,
   checkIsNodeStyleDataKey: () => false,
-  collabNodeFeatures: {
-    recreateTypesFromPatch: () => [],
-    needsGeometryRefresh: () => true
-  }
+  collabNodeFeatures,
+  p1PerfPlan
 })
 
 test('passive path hydration keeps collapsed ancestors; explicit reveal expands them', async () => {
@@ -70,4 +72,28 @@ test('unchanged HTTP records do not recreate nodes; changed batch defers layout'
   assert.equal(layouts, 0)
   renderTimers.shift()()
   assert.equal(layouts, 1)
+})
+
+test('committed knowledge mount changes refresh the node and preserve its attachment', () => {
+  const folder = { id: 'folder', kind: 'folder' }
+  const firstFile = { id: 'old', kind: 'file' }
+  const nextFile = { id: 'new', kind: 'file' }
+  const data = { uid: 'node', knowledgeFiles: [folder, firstFile], attachmentId: 'original' }
+  const recreated = []
+  const layouts = []
+  const renderer = { requestRemoteRender: uid => layouts.push(uid) }
+  const node = {
+    nodeData: { data },
+    getData: key => key ? data[key] : data,
+    reRender: types => recreated.push(types)
+  }
+  const context = { ...methods, mindMap: { renderer, render() {} } }
+
+  assert.equal(context.applyHttpRemoteNodeFields(node, { knowledgeFiles: [folder, nextFile] }), true)
+  assert.deepEqual(data.knowledgeFiles, [folder, nextFile])
+  assert.equal(context.applyHttpRemoteNodeFields(node, { knowledgeFiles: [] }), true)
+  assert.deepEqual(data.knowledgeFiles, [])
+  assert.equal(data.attachmentId, 'original')
+  assert.deepEqual(recreated, [['knowledgeFiles'], ['knowledgeFiles']])
+  assert.deepEqual(layouts, ['node', 'node'])
 })
