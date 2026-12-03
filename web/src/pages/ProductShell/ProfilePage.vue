@@ -14,10 +14,14 @@
       <div v-if="profile.superAdmin" class="adminMode">
         <div class="adminModeControl">
           <span id="adminModeLabel">超级管理员模式</span>
+          <span class="adminModeSwitchHousing">
           <button type="button" role="switch" aria-labelledby="adminModeLabel"
             :aria-checked="profile.adminViewMode ? 'true' : 'false'"
+            :aria-busy="adminModeBusy ? 'true' : 'false'"
             :disabled="adminModeBusy" :class="['adminModeSwitch', { active: profile.adminViewMode }]"
-            @click="toggleAdminMode">{{ adminModeBusy ? '切换中…' : profile.adminViewMode ? '已开启' : '已关闭' }}</button>
+            @click="toggleAdminMode"><span class="adminModeThumb" aria-hidden="true"></span></button>
+          </span>
+          <span class="adminModeState" aria-live="polite">{{ adminModeBusy ? '切换中…' : profile.adminViewMode ? '已开启' : '已关闭' }}</span>
         </div>
         <p>{{ profile.adminViewMode ? '已开启全局管理，可查看所有用户的 WCPD' : '按当前账号的正常权限访问' }}</p>
         <p v-if="adminModeError" class="profileError" role="alert">{{ adminModeError }}</p>
@@ -51,7 +55,7 @@ export default {
   },
   async created() {
     try {
-      this.profile = await productService.getProfile()
+      this.profile = await productService.getProfile({ refresh: true })
     } catch (err) {
       this.profileError = (err && err.message) || '无法获取用户信息'
     }
@@ -153,13 +157,43 @@ export default {
   margin-left: auto;
   p { margin: 8px 0 0; font-size: 12px; color: #6b7280; }
 }
-.adminModeControl { display: flex; align-items: center; gap: 12px; font-size: 14px; }
+.adminModeControl { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; font-size: 14px; }
+.adminModeSwitchHousing { display: inline-flex; flex: 0 0 auto; padding: 4px 24px; }
+.adminModeState { min-width: 42px; font-size: 12px; color: #64727d; }
 .adminModeSwitch {
-  padding: 7px 12px; border: 1px solid #cbd5d1; border-radius: 18px;
-  background: #f1f3f4; color: #52665f; cursor: pointer;
-  &.active { background: #087854; color: #fff; border-color: #087854; }
+  position: relative; box-sizing: border-box; width: 120px; height: 48px;
+  padding: 0; border: 4px solid rgba(58, 58, 58, .1); border-radius: 30px;
+  background: rgba(0, 0, 0, .2); box-shadow: inset 0 0 6px rgba(0, 0, 0, .5);
+  cursor: pointer; user-select: none;
+  &::before, &::after {
+    content: ''; position: absolute; top: 15px; width: 10px; height: 10px;
+    box-sizing: border-box; border: 1px solid #111; border-radius: 50%;
+    background: radial-gradient(circle at 45%, #616161, #969696);
+    box-shadow: 0 2px 5px rgba(20, 20, 20, .5);
+    transition: background .2s, border-color .2s, box-shadow .2s;
+  }
+  &::before { left: -24px; background: radial-gradient(circle at 45%, #ff3a3a, #ff7171); border-color: #742323; box-shadow: 0 2px 5px rgba(255, 67, 48, .6), inset 0 0 5px rgba(255, 159, 109, .5); }
+  &::after { right: -24px; }
+  &.active {
+    .adminModeThumb { transform: translateX(57px); }
+    &::before { background: radial-gradient(circle at 45%, #616161, #969696); border-color: #111; box-shadow: 0 2px 5px rgba(20, 20, 20, .5); }
+    &::after { background: radial-gradient(circle at 45%, #b5ffb5, #79e379); border-color: #225d32; box-shadow: 0 2px 5px green, inset 0 0 5px green; }
+  }
   &:disabled { opacity: .65; cursor: wait; }
   &:focus-visible { outline: 2px solid #087854; outline-offset: 3px; }
+}
+.adminModeThumb {
+  position: absolute; top: 1px; left: 1px; width: 53px; height: 38px;
+  box-sizing: border-box; border: 1px solid #1a1a1a; border-radius: 30px;
+  background: linear-gradient(#4f4f4f, #2b2b2b);
+  box-shadow: 0 0 4px rgba(0, 0, 0, .5), inset 0 1px 1px rgba(255, 255, 255, .1), inset 0 -2px rgba(0, 0, 0, .2);
+  transition: transform .2s linear;
+  &::before, &::after { content: ''; position: absolute; top: 2px; width: 21px; height: 32px; background: linear-gradient(to right, rgba(48, 48, 48, .4), rgba(34, 34, 34, .4)); }
+  &::before { left: 2px; border-radius: 30px 10px 10px 30px; box-shadow: inset -2px 0 5px rgba(0, 0, 0, .2); }
+  &::after { right: 2px; border-radius: 10px 30px 30px 10px; box-shadow: inset 2px 0 5px rgba(0, 0, 0, .2); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .adminModeThumb, .adminModeSwitch::before, .adminModeSwitch::after { transition: none; }
 }
 .metaLabel {
   margin-right: 8px;
@@ -180,6 +214,7 @@ export default {
 @media (max-width: 560px) {
   .profileCard { flex-wrap: wrap; }
   .adminMode { margin-left: 0; width: 100%; }
+  #adminModeLabel { flex-basis: 100%; }
   .profilePage {
     padding: 14px 14px 30px;
   }
@@ -200,7 +235,8 @@ export default {
     color: #b4bac0;
   }
   .adminMode p { color: #9aa0a6; }
-  .adminModeSwitch:not(.active) { background: #2c3036; color: #b4bac0; border-color: #52665f; }
+  .adminModeSwitch { background: rgba(0, 0, 0, .35); border-color: rgba(255, 255, 255, .1); }
+  .adminModeState { color: #b4bac0; }
   .profileBack {
     color: #b4bac0;
     &:hover {

@@ -13,7 +13,12 @@ export default {
   },
   getMyActivity: (days = 371) =>
     productRequest('/api/users/me/activity?days=' + encodeURIComponent(days)),
-  getProfile: async () => {
+  getProfile: async ({ refresh = false } = {}) => {
+    // 个人页重新确认服务端身份，避免沿用登录时缓存的管理员资格。
+    if (refresh) {
+      const result = await productRequest('/api/auth/me')
+      setCurrentUser(result.user || null)
+    }
     const user = getCurrentUser()
     if (!user || !user.id) {
       const err = new Error('请先使用企业微信登录')
