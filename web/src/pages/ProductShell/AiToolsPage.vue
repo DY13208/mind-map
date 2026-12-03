@@ -141,9 +141,26 @@ export default {
             if (!this._isDestroyed) this.$message.warning(error.message)
           })
         }
-        for (const account of accounts) {
-          const parent = account.parentElement
-          if (parent && this.builtinAgentId && !parent.querySelector('.mind-map-approval-agent')) {
+        // These controls used to be inserted into LibreChat's own nav. React then
+        // failed its next render and replaced the chat with a blank page.
+        const account = accounts[0]
+        let rail = doc.getElementById('mind-map-ai-rail')
+        if (account) {
+          if (!rail) {
+            rail = doc.createElement('div')
+            rail.id = 'mind-map-ai-rail'
+            rail.style.cssText = 'position:fixed;z-index:30;display:flex;flex-direction:column;gap:4px;width:36px;'
+            doc.body.appendChild(rail)
+          }
+          const rect = account.getBoundingClientRect()
+          const view = doc.defaultView
+          const height = rail.offsetHeight || 76
+          const width = 36
+          rail.hidden = rect.width === 0
+          rail.style.transform = 'none'
+          rail.style.left = Math.min(Math.max(8, rect.left), Math.max(8, view.innerWidth - width - 8)) + 'px'
+          rail.style.top = Math.min(Math.max(8, rect.top - height - 8), Math.max(8, view.innerHeight - height - 8)) + 'px'
+          if (this.builtinAgentId && !rail.querySelector('.mind-map-approval-agent')) {
             const builtin = doc.createElement('a')
             builtin.className = 'mind-map-ai-window mind-map-approval-agent'
             builtin.href = '/ai-workspace/c/new?agent_id=' + encodeURIComponent(this.builtinAgentId)
@@ -161,30 +178,31 @@ export default {
             shape.setAttribute('d', 'M9 6h11M9 12h11M9 18h11M3 6l1 1 2-2M3 12l1 1 2-2M3 18l1 1 2-2')
             icon.appendChild(shape)
             builtin.appendChild(icon)
-            parent.insertBefore(builtin, parent.querySelector('.mind-map-ai-window') || account)
+            rail.appendChild(builtin)
           }
-          if (!parent || parent.querySelector('.mind-map-ai-window:not(.mind-map-approval-agent)')) continue
-          const link = doc.createElement('a')
-          link.className = 'mind-map-ai-window'
-          link.href = '/ai-workspace/c/new'
-          link.target = '_blank'
-          link.rel = 'noopener noreferrer'
-          link.title = '独立窗口打开 AI 工具'
-          link.setAttribute('aria-label', '独立窗口打开 AI 工具')
-          link.setAttribute('data-testid', 'ai-tools-window')
-          const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg')
-          svg.setAttribute('width', '20')
-          svg.setAttribute('height', '20')
-          svg.setAttribute('viewBox', '0 0 24 24')
-          svg.setAttribute('fill', 'none')
-          svg.setAttribute('stroke', 'currentColor')
-          svg.setAttribute('stroke-width', '1.8')
-          svg.setAttribute('aria-hidden', 'true')
-          const path = doc.createElementNS('http://www.w3.org/2000/svg', 'path')
-          path.setAttribute('d', 'M7 17 17 7M7 7h10v10')
-          svg.appendChild(path)
-          link.appendChild(svg)
-          parent.insertBefore(link, account)
+          if (!rail.querySelector('.mind-map-ai-window:not(.mind-map-approval-agent)')) {
+            const link = doc.createElement('a')
+            link.className = 'mind-map-ai-window'
+            link.href = '/ai-workspace/c/new'
+            link.target = '_blank'
+            link.rel = 'noopener noreferrer'
+            link.title = '独立窗口打开 AI 工具'
+            link.setAttribute('aria-label', '独立窗口打开 AI 工具')
+            link.setAttribute('data-testid', 'ai-tools-window')
+            const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg')
+            svg.setAttribute('width', '20')
+            svg.setAttribute('height', '20')
+            svg.setAttribute('viewBox', '0 0 24 24')
+            svg.setAttribute('fill', 'none')
+            svg.setAttribute('stroke', 'currentColor')
+            svg.setAttribute('stroke-width', '1.8')
+            svg.setAttribute('aria-hidden', 'true')
+            const path = doc.createElementNS('http://www.w3.org/2000/svg', 'path')
+            path.setAttribute('d', 'M7 17 17 7M7 7h10v10')
+            svg.appendChild(path)
+            link.appendChild(svg)
+            rail.appendChild(link)
+          }
         }
         const nodes = doc.querySelectorAll('a, span, div, p')
         for (let i = 0; i < nodes.length; i++) {

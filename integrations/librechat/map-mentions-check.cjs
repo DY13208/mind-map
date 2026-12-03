@@ -72,7 +72,7 @@ test('browser search, native @ compatibility, scoped send and failed-send recove
   await area.fill('请优化 @wcpd 项目')
   await page.locator('.wcpd-map-option').nth(1).waitFor()
   assert.equal(await page.locator('.wcpd-map-popover').evaluate(e => getComputedStyle(e).backgroundColor), 'rgb(255, 255, 255)')
-  assert.equal(await page.locator('.wcpd-map-reference-bar').evaluate(e => e.parentElement.className), 'bg-surface-composer')
+  assert.equal(await page.locator('.wcpd-map-reference-bar').evaluate(e => e.parentElement.tagName), 'BODY')
   assert.ok(searches.includes('项目'))
   if (process.env.WCPD_MAP_MENTIONS_SCREENSHOT) await page.screenshot({ path: process.env.WCPD_MAP_MENTIONS_SCREENSHOT })
   await page.locator('.wcpd-map-option').nth(1).locator('.wcpd-map-drill').click()

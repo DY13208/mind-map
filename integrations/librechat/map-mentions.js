@@ -51,7 +51,37 @@
     let current, panel, list, note, nodeInput, back, children, request, timer, revision = 0, results = [], active = 0, mode = 'maps', selectedMap, nodes = [], cursor = '', nativeArea, route = win.location.pathname + win.location.search
     const el = (tag, text, cls) => { const n = doc.createElement(tag); if (text) n.textContent = text; if (cls) n.className = cls; return n }
     const stateOf = area => states.get(area)
-    const hostFor = area => area.closest('.bg-surface-composer') || area.closest('form') || area.parentElement
+    // Keep this bar on document.body. Inserting it into the composer makes React
+    // drop the whole chat on its next render, which is the white screen after load.
+    function plusButton(area) {
+      const form = area.closest('form') || area.parentElement
+      if (!form) return null
+      const areaRect = area.getBoundingClientRect()
+      let best = null
+      let bestLeft = Infinity
+      for (const button of form.querySelectorAll('button')) {
+        if (button.closest('.wcpd-map-reference-bar')) continue
+        const rect = button.getBoundingClientRect()
+        if (rect.width < 8 || rect.width > 56 || rect.height < 8) continue
+        if (rect.left > areaRect.left + areaRect.width * 0.45) continue
+        if (rect.top < areaRect.top + areaRect.height * 0.35) continue
+        if (rect.left < bestLeft) { best = button; bestLeft = rect.left }
+      }
+      return best
+    }
+    function placeBar(state) {
+      const areaRect = state.area.getBoundingClientRect()
+      const visible = areaRect.width > 40 && areaRect.bottom > 0 && areaRect.top < win.innerHeight
+      state.host.hidden = !visible
+      if (!visible) return
+      const plus = plusButton(state.area)
+      const anchor = plus ? plus.getBoundingClientRect() : { right: areaRect.left + 8, top: areaRect.bottom - 34, height: 32 }
+      const size = Math.max(28, Math.min(36, anchor.height || 32))
+      state.host.style.left = Math.max(8, Math.min(win.innerWidth - size - 8, anchor.right + 6)) + 'px'
+      state.host.style.top = Math.max(8, anchor.top + ((anchor.height || size) - size) / 2) + 'px'
+      state.trigger.style.width = size + 'px'
+      state.trigger.style.height = size + 'px'
+    }
     const areaOf = target => target && target.matches && target.matches('textarea[data-testid="text-input"]') ? target : null
     function setArea(area, value, caret) {
       Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype, 'value').set.call(area, value)
@@ -205,17 +235,18 @@
       for (const area of doc.querySelectorAll('textarea[data-testid="text-input"]')) {
         if (states.has(area)) {
           const state = stateOf(area)
-          if (!state.host.isConnected) {
-            hostFor(area).prepend(state.host)
-          }
+          if (!state.host.isConnected) doc.body.append(state.host)
+          placeBar(state)
           continue
         }
         const host = el('div', '', 'wcpd-map-reference-bar'), chips = el('div', '', 'wcpd-map-chips')
-        const trigger = el('button', '引用 WCPD', 'wcpd-map-trigger'); trigger.type = 'button'; trigger.title = '输入 @wcpd 或 @WCPD 后搜索名称，大小写不限'
-        const state = { area, host, chips, refs: [] }; states.set(area, state)
+        const trigger = el('button', '', 'wcpd-map-trigger'); trigger.type = 'button'; trigger.title = '引用 WCPD'; trigger.setAttribute('aria-label', '引用 WCPD')
+        trigger.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none" aria-hidden="true"><g stroke="currentColor" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"><path d="M198 48h12a25 25 0 0 1 25 25v146a25 25 0 0 1-25 25H76a25 25 0 0 1-25-25v-13"/><rect x="22" y="14" width="176" height="192" rx="28"/><path d="m61 124 36-44 28 68 35-39" stroke-width="12"/></g><g fill="currentColor"><circle cx="61" cy="124" r="14"/><circle cx="97" cy="80" r="14"/><circle cx="125" cy="148" r="14"/><circle cx="160" cy="109" r="14"/></g></svg>'
+        const state = { area, host, chips, trigger, refs: [] }; states.set(area, state)
         trigger.addEventListener('click', () => { const at = area.selectionStart; const text = area.value; const prefix = at && !/\s$/.test(text.slice(0, at)) ? ' ' : ''; setArea(area, text.slice(0, at) + prefix + COMMAND + text.slice(at), at + prefix.length + COMMAND.length); inspect(area) })
         host.append(trigger, chips)
-        hostFor(area).prepend(host)
+        doc.body.append(host)
+        placeBar(state)
       }
       for (const input of doc.querySelectorAll('input[role="combobox"]')) {
         if (!nativeMention(input) || input.parentElement.querySelector('[data-wcpd-map-entry]')) continue
@@ -240,7 +271,7 @@
     }
     function start() {
       const style = el('style')
-      style.textContent = `.wcpd-map-reference-bar{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:8px 14px 0;color:var(--text-secondary,#666);font:13px/1.5 system-ui}.wcpd-map-trigger,.wcpd-map-native-entry{border:0;background:transparent;color:var(--text-secondary,#666);cursor:pointer;padding:3px 7px;border-radius:6px}.wcpd-map-trigger:hover,.wcpd-map-native-entry:hover{background:var(--surface-hover,#eef5f1);color:#087f5b}.wcpd-map-chips{display:flex;flex-wrap:wrap;gap:6px}.wcpd-map-chip{display:inline-flex;align-items:center;gap:5px;background:var(--surface-tertiary,#edf7f2);color:var(--text-primary,#164c3e);border-radius:7px;padding:3px 7px;max-width:340px}.wcpd-map-chip>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.wcpd-map-chip button{border:0;background:none;color:inherit;cursor:pointer}.wcpd-map-popover{position:fixed;z-index:1000;box-sizing:border-box;border:1px solid var(--border-light,#ddd);border-radius:14px;box-shadow:0 8px 30px #0002;background:var(--surface-primary,#fff);color:var(--text-primary,#202531);padding:10px;overflow:auto;font:14px/1.5 system-ui}.wcpd-map-popover[hidden],.wcpd-map-popover [hidden]{display:none!important}.wcpd-map-popover header{display:flex;justify-content:space-between;align-items:center;font-weight:600;padding:2px 4px 8px}.wcpd-map-popover header button,.wcpd-map-back{border:0;background:none;color:inherit;cursor:pointer}.wcpd-map-help{font-size:12px;color:var(--text-secondary,#777);padding:6px 4px}.wcpd-map-list{max-height:245px;overflow:auto}.wcpd-map-option{display:flex;align-items:center;border-radius:9px}.wcpd-map-option[aria-selected=true],.wcpd-map-option:hover{background:var(--surface-hover,#f1f6f3)}.wcpd-map-pick{flex:1;text-align:left;min-width:0;border:0;background:none;color:inherit;padding:9px;cursor:pointer}.wcpd-map-pick strong,.wcpd-map-pick small{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.wcpd-map-pick strong{font-weight:500}.wcpd-map-pick small{color:var(--text-secondary,#777);font-size:12px}.wcpd-map-drill,.wcpd-map-more{border:1px solid var(--border-light,#ddd);background:transparent;color:inherit;border-radius:7px;padding:4px 9px;margin-right:7px;cursor:pointer}.wcpd-map-popover input[type=search]{width:100%;background:transparent;color:inherit;border:1px solid var(--border-light,#ddd);border-radius:8px;padding:7px;margin:6px 0}.wcpd-map-popover label{font-size:12px;display:block;padding:4px}.wcpd-map-native-entry{display:block;text-align:left;width:100%;font-size:13px}`
+      style.textContent = `.wcpd-map-reference-bar{position:fixed;z-index:40;display:flex;align-items:center;gap:6px;width:max-content;max-width:min(240px,calc(100vw - 16px));padding:0;background:transparent;color:var(--text-secondary,#666);font:13px/1.5 system-ui}.wcpd-map-reference-bar[hidden]{display:none!important}.wcpd-map-trigger,.wcpd-map-native-entry{border:0;background:transparent;color:inherit;cursor:pointer;padding:0;border-radius:8px}.wcpd-map-trigger{display:inline-flex;align-items:center;justify-content:center}.wcpd-map-trigger svg{width:18px;height:18px}.wcpd-map-trigger:hover,.wcpd-map-native-entry:hover{background:var(--surface-hover,#eef5f1);color:#087f5b}.wcpd-map-chips:empty{display:none}.wcpd-map-chips{display:flex;flex-wrap:wrap;gap:4px}.wcpd-map-chip{display:inline-flex;align-items:center;gap:5px;background:var(--surface-tertiary,#edf7f2);color:var(--text-primary,#164c3e);border-radius:7px;padding:3px 7px;max-width:340px}.wcpd-map-chip>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.wcpd-map-chip button{border:0;background:none;color:inherit;cursor:pointer}.wcpd-map-popover{position:fixed;z-index:1000;box-sizing:border-box;border:1px solid var(--border-light,#ddd);border-radius:14px;box-shadow:0 8px 30px #0002;background:var(--surface-primary,#fff);color:var(--text-primary,#202531);padding:10px;overflow:auto;font:14px/1.5 system-ui}.wcpd-map-popover[hidden],.wcpd-map-popover [hidden]{display:none!important}.wcpd-map-popover header{display:flex;justify-content:space-between;align-items:center;font-weight:600;padding:2px 4px 8px}.wcpd-map-popover header button,.wcpd-map-back{border:0;background:none;color:inherit;cursor:pointer}.wcpd-map-help{font-size:12px;color:var(--text-secondary,#777);padding:6px 4px}.wcpd-map-list{max-height:245px;overflow:auto}.wcpd-map-option{display:flex;align-items:center;border-radius:9px}.wcpd-map-option[aria-selected=true],.wcpd-map-option:hover{background:var(--surface-hover,#f1f6f3)}.wcpd-map-pick{flex:1;text-align:left;min-width:0;border:0;background:none;color:inherit;padding:9px;cursor:pointer}.wcpd-map-pick strong,.wcpd-map-pick small{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.wcpd-map-pick strong{font-weight:500}.wcpd-map-pick small{color:var(--text-secondary,#777);font-size:12px}.wcpd-map-drill,.wcpd-map-more{border:1px solid var(--border-light,#ddd);background:transparent;color:inherit;border-radius:7px;padding:4px 9px;margin-right:7px;cursor:pointer}.wcpd-map-popover input[type=search]{width:100%;background:transparent;color:inherit;border:1px solid var(--border-light,#ddd);border-radius:8px;padding:7px;margin:6px 0}.wcpd-map-popover label{font-size:12px;display:block;padding:4px}.wcpd-map-native-entry{display:block;text-align:left;width:100%;font-size:13px}`
       // Native theme variables contain RGB channels (e.g. "255 255 255").
       style.textContent = style.textContent.replace(/var\((--[\w-]+),#([0-9a-f]{3}|[0-9a-f]{6})\)/g, (_match, name, hex) => {
         const full = hex.length === 3 ? hex.split('').map(c => c + c).join('') : hex
@@ -275,7 +306,8 @@
         }
       }, true)
       doc.addEventListener('pointerdown', e => { if (current && !panel.contains(e.target) && e.target !== current.area && !current.host.contains(e.target)) close() }, true)
-      win.addEventListener('resize', position); win.addEventListener('scroll', position, true)
+      const placeBars = () => { for (const state of states.values()) if (state.area.isConnected) placeBar(state) }
+      win.addEventListener('resize', () => { position(); placeBars() }); win.addEventListener('scroll', () => { position(); placeBars() }, true)
       const originalFetch = win.fetch.bind(win)
       win.fetch = async (input, init = {}) => {
         const patch = decorate(typeof input === 'string' ? input : input.url, init.method || input.method, init.body)
