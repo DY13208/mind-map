@@ -25,6 +25,10 @@ const api = {
   maxAttachmentBytes: () => 1000000,
   formatAttachmentMaxMb: () => '1'
 }
+const knowledge = {
+  MAX_KNOWLEDGE_FILES: 20,
+  readKnowledgeFileReference: async file => file
+}
 
 function loadNodeAttachment() {
   const parsed = compiler.parseComponent(fs.readFileSync(sourcePath, 'utf8'))
@@ -40,13 +44,12 @@ function loadNodeAttachment() {
       attachmentUploadNotice: () => ({ type: 'info', message: '' })
     },
     './KnowledgeFilePicker.vue': {},
+    './KnowledgeFileBrowser.vue': {},
+    'simple-mind-map/src/utils/attachmentFileType': { ARCHIVE_EXTENSIONS: [] },
     'simple-mind-map/src/utils/attachmentFileName': {
       normalizeAttachmentFileName: value => value
     },
-    '@/utils/knowledgeFiles': {
-      MAX_KNOWLEDGE_FILES: 10,
-      readKnowledgeFileReference: async file => file
-    },
+    '@/utils/knowledgeFiles': knowledge,
     '@/utils/nodeAttachmentApi': api
   }
   const module = { exports: {} }
@@ -354,6 +357,77 @@ async function testStaleDetachDoesNotAbortRestoredSameIdWatcher() {
   api.waitForAttachmentReady = previousWait
 }
 
+async function testKnowledgeEditWaitsForAcknowledgementAndKeepsOldReferences() {
+  const retained = { id: 'private-folder', kind: 'folder' }
+  const old = { id: 'old-file', kind: 'file' }
+  const replacement = { id: 'new-file', kind: 'file' }
+  const node = makeNode({ uid: 'target', knowledgeFiles: [retained, old], attachmentId: 'attachment', __fv: { knowledgeFiles: 4 } })
+  const map = makeMindMap(node)
+  const context = makeContext(component, map, false)
+  const ack = deferred()
+  const submitted = []
+  const fetched = []
+  knowledge.readKnowledgeFileReference = async file => { fetched.push(file.id); return file }
+  map.cooperate = { httpCollabMode: true, collabV2Adapter: {}, submitV2: (type, payload) => {
+    submitted.push({ type, payload })
+    return ack.promise.then(() => {
+      Object.assign(node.nodeData.data, payload.patch, { __fv: { knowledgeFiles: 5 } })
+    })
+  } }
+  try {
+    context.openKnowledgePicker([node])
+    const saved = context.onKnowledgeFilePicked([retained, replacement])
+    await Promise.resolve()
+    assert.deepEqual(fetched, ['new-file'])
+    assert.deepEqual(submitted, [{
+      type: 'node.update',
+      payload: { uid: 'target', patch: { knowledgeFiles: [retained, replacement] }, expected: { uid: 'target', '__fv.knowledgeFiles': 4 } }
+    }])
+    assert.equal(context.knowledgeVisible, true)
+    assert.equal(context.messages.some(item => item.type === 'success'), false)
+    ack.resolve()
+    await saved
+    assert.equal(context.knowledgeVisible, false)
+    assert.deepEqual(node.getData('knowledgeFiles'), [retained, replacement])
+    assert.equal(node.getData('attachmentId'), 'attachment')
+
+    context.openKnowledgePicker([node])
+    node.nodeData.data.__fv.knowledgeFiles = 6
+    await context.onKnowledgeFilePicked([])
+    assert.equal(submitted.length, 1)
+    assert.match(context.knowledgeError, /挂载已被其他操作修改/)
+  } finally {
+    knowledge.readKnowledgeFileReference = async file => file
+  }
+}
+
+async function testKnowledgeBatchRetryOnlySavesUnfinishedNodes() {
+  const retained = { id: 'existing-file', kind: 'file' }
+  const addition = { id: 'new-folder', kind: 'folder' }
+  const root = makeNode({ uid: 'first', knowledgeFiles: [retained], children: [{ uid: 'second' }] })
+  const second = root.children[0]
+  const map = makeMindMap(root)
+  const context = makeContext(component, map, false)
+  let failSecond = true
+  const updates = []
+  map.cooperate = { httpCollabMode: true, collabV2Adapter: {}, async submitV2(_type, payload) {
+    updates.push(payload.uid)
+    if (payload.uid === 'second' && failSecond) throw new Error('临时写入失败')
+    Object.assign(map.renderer.findNodeByUid(payload.uid).nodeData.data, payload.patch)
+  } }
+  context.openKnowledgePicker([root, second])
+  assert.deepEqual(context.knowledgeFiles, [], 'bulk add picker must not reuse a single node’s selection')
+  await context.onKnowledgeFilePicked([addition])
+  assert.deepEqual(root.getData('knowledgeFiles'), [retained, addition])
+  assert.equal(second.getData('knowledgeFiles'), undefined)
+  assert.deepEqual(context.knowledgeTargets.map(target => target.uid), ['second'])
+  assert.match(context.knowledgeError, /已保存 1 个节点/)
+  failSecond = false
+  await context.onKnowledgeFilePicked([addition])
+  assert.deepEqual(updates, ['first', 'second', 'second'])
+  assert.deepEqual(second.getData('knowledgeFiles'), [addition])
+}
+
 async function main() {
   await testRestoreInvalidatesDelayedUpload()
   await testNewUploadAndOrdinaryRerenderRemainUsable()
@@ -361,6 +435,10 @@ async function main() {
   await testStaleHydrationLoopStopsAfterRestore()
   await testStaleDetachDoesNotAbortRestoredSameIdWatcher()
   console.log('PASS NodeAttachment restore race: delayed upload invalidation, same-ID restore ABA, ordinary node recreation, post-restore upload, stale multi-node hydration, stale detach response, map switch and destroy cleanup')
+  await testKnowledgeEditWaitsForAcknowledgementAndKeepsOldReferences()
+  console.log('PASS knowledge mount editing waits for acknowledgement, preserves unavailable references and detects stale field versions')
+  await testKnowledgeBatchRetryOnlySavesUnfinishedNodes()
+  console.log('PASS knowledge mount batch add preserves existing references and only retries unfinished nodes')
 }
 
 main().catch(error => {

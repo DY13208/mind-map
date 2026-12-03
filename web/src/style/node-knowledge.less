@@ -1,6 +1,6 @@
-// These editor dialogs are appended to body. Scope the preview tokens here so
-// the same file preview component also works outside the product shell.
-.node-knowledge-dialog.el-dialog {
+// These editor dialogs are appended to body, outside the editor theme scope.
+.node-knowledge-dialog.el-dialog,
+.node-knowledge-preview {
   --ui-surface: #ffffff;
   --ui-surface-muted: #f4f6f7;
   --ui-text: #20252b;
@@ -19,7 +19,9 @@
   --ui-card-spotlight: var(--ui-primary-soft);
   --knowledge-mask: rgba(255, 255, 255, .8);
   --knowledge-shadow: 0 16px 48px rgba(20, 29, 37, .18);
+}
 
+.node-knowledge-dialog.el-dialog {
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -128,7 +130,7 @@
   ::selection { color: var(--ui-on-primary); background: var(--ui-primary); }
 }
 
-:is(body.isDark, html.shellDark) .node-knowledge-dialog.el-dialog {
+:is(body.isDark, html.shellDark) :is(.node-knowledge-dialog.el-dialog, .node-knowledge-preview) {
   color-scheme: dark;
   --ui-surface: #25292d;
   --ui-surface-muted: #1d2125;
@@ -313,30 +315,6 @@
     .el-icon-folder { color: var(--ui-primary); }
   }
   .knowledge-browser-more { display: block; width: 100%; min-height: 44px; }
-}
-
-.node-knowledge-details.el-dialog {
-  .details-content { min-height: 120px; }
-  .details-meta { margin: 0 0 6px; color: var(--ui-text-secondary); font-size: 13px; }
-  .el-tabs__item { color: var(--ui-text-secondary); }
-  .el-tabs__item.is-active, .el-tabs__item:hover { color: var(--ui-primary); }
-  .el-tabs__active-bar { background: var(--ui-primary); }
-  .el-tabs__nav-wrap::after { background: var(--ui-border); }
-  .details-blocks {
-    max-height: 55vh;
-    max-height: 55dvh;
-    overflow: auto;
-    section { padding: 12px 0; border-bottom: 1px solid var(--ui-border); }
-    small { color: var(--ui-text-secondary); }
-    pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.65; }
-  }
-  .knowledge-source-preview {
-    height: 56vh;
-    height: 56dvh;
-    min-height: 0;
-    .kb-preview { min-height: 0; }
-    .kb-markdown-box { min-height: 0; }
-  }
 }
 
 @media (max-width: 600px) {

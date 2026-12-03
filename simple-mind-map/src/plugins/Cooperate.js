@@ -6340,6 +6340,7 @@ class Cooperate {
       hyperlinkOpenMode: next.hyperlinkOpenMode,
       outerFrame: next.outerFrame,
       mapRef: next.mapRef,
+      knowledgeFiles: next.knowledgeFiles,
       associativeLineTargets: next.associativeLineTargets,
       associativeLineTargetControlOffsets: next.associativeLineTargetControlOffsets,
       associativeLinePoint: next.associativeLinePoint,
