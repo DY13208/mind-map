@@ -103,6 +103,7 @@ class MindMapNode {
     this.noteEl = null
     this.noteContentIsShow = false
     this._attachmentData = null
+    this._knowledgeFilesData = null
     this._commentData = null
     this._prefixData = null
     this._postfixData = null
@@ -236,7 +237,7 @@ class MindMapNode {
   }
 
   //  创建节点的各个内容对象数据
-  // recreateTypes：[] custom、image、icon、text、hyperlink、tag、note、attachment、numbers、prefix、postfix、checkbox
+  // recreateTypes 指定需要重新生成的内容，省略时全部生成。
   createNodeData(recreateTypes) {
     // 自定义节点内容
     const {
@@ -257,6 +258,7 @@ class MindMapNode {
       'tag',
       'note',
       'attachment',
+      'knowledgeFiles',
       'comment',
       'prefix',
       'postfix',
@@ -302,6 +304,8 @@ class MindMapNode {
     if (createTypes.note) this._noteData = this.createNoteNode()
     if (createTypes.attachment)
       this._attachmentData = this.createAttachmentNode()
+    if (createTypes.knowledgeFiles)
+      this._knowledgeFilesData = this.createKnowledgeFilesNode()
     if (createTypes.comment) this._commentData = this.createCommentNode()
     this.mindMap.nodeInnerPrefixList.forEach(item => {
       if (createTypes[item.name]) {

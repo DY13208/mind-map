@@ -198,7 +198,7 @@ export default {
         'File KB 与脑图 MCP 使用同一种 Streamable HTTP。服务器条目是 type=http，url=' + this.endpoint + '，headers.Authorization 为 Bearer 令牌。',
         '令牌只从我单独提供的配置或环境变量 FILE_KB_MCP_TOKEN 读取，默认权限是 kb:read 和 kb:write。不要把令牌写进回复、日志、命令行参数或 Git。',
         '读取并备份现有文件，按它实际的格式合并 file-kb。若文件使用 mcpServers，就把条目放进该字段。已有 file-kb 时只更新这一项。',
-        '写入后检查配置格式，并用 list_knowledge_files 做只读查询。七个工具都能被发现、而且返回了真实文件数据之后，才算接入成功。',
+        '写入后检查配置格式，并用 list_knowledge_entries 查询当前账号可见的文件和文件夹。工具发现和查询均成功后确认接入。',
         '如果这个 WorkBuddy 版本只有本地 stdio、没有远程 HTTP 或请求头，请直接说明，不要改成别的协议。'
       ].join('\n\n')
     },
@@ -384,7 +384,7 @@ export default {
         this.probeSteps.push({ name: '工具发现', ok: EXPECTED.every(name => names.includes(name)), detail: names.length + ' 个工具' })
         const called = await post({
           jsonrpc: '2.0', id: 3, method: 'tools/call',
-          params: { name: 'list_knowledge_files', arguments: {} }
+          params: { name: 'list_knowledge_entries', arguments: { limit: 10 } }
         }, init.sessionId)
         const data = toolData(called.payload)
         const items = data && (data.items || data.files) || []

@@ -1,13 +1,11 @@
 const { commandError } = require('./conflictErrors')
 const { stripSearchHtml } = require('./roomNodes')
-const { fieldGroupOf } = require('./fieldMerge')
-const { preflightNodeWritePreconditions } = require('./nodeWritePreflight')
+const { preflightNodeWritePreconditions, protectedGroupsForPatch } = require('./nodeWritePreflight')
 
 const PRECONDITION_REQUIRED = 'PRECONDITION_REQUIRED'
 const PRECONDITION_INVALID = 'PRECONDITION_INVALID'
 const PRECONDITION_UNSUPPORTED = 'PRECONDITION_UNSUPPORTED'
 const REPLACE_CONFLICT = 'REPLACE_CONFLICT'
-const PROTECTED_FIELD_GROUPS = new Set(['text', 'note', 'hyperlink'])
 const MOVE_EXPECTED_KEYS = [
   ['target_uid', 'target_parent_uid', 'target_position'],
   ['anchor_uid', 'anchor_parent_uid', 'anchor_position', 'anchor_side']
@@ -42,11 +40,6 @@ function expectedFor(payload = {}) {
 
 function patchFor(payload = {}) {
   return payload.patch || payload.data || payload
-}
-
-function protectedGroupsForPatch(patch = {}) {
-  return Array.from(new Set(Object.keys(patch || {}).map(fieldGroupOf)
-    .filter(group => PROTECTED_FIELD_GROUPS.has(group))))
 }
 
 function assertExpectedUid(expected, uid) {
@@ -206,7 +199,7 @@ function assertNodeWritePreconditions({
   const normalizedType = String(type || '')
   const expected = expectedFor(payload)
   const patch = patchFor(payload)
-  const groups = protectedGroupsForPatch(patch)
+  const groups = protectedGroupsForPatch(patch, expected)
   const moving = ['node.move', 'node.reorder'].includes(normalizedType) ||
     (normalizedType === 'node.update' && (
       payload.parentUid !== undefined || payload.parent_uid !== undefined ||

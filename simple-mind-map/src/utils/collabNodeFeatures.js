@@ -369,7 +369,7 @@ const UNDO_CONTROL_KEYS = [
 ]
 
 const FEATURE_RECREATE_KEYS = {
-  knowledgeFiles: ['attachment'],
+  knowledgeFiles: ['knowledgeFiles'],
   text: ['text'],
   richText: ['text'],
   resetRichText: ['text'],
@@ -398,7 +398,7 @@ const FEATURE_RECREATE_KEYS = {
   fontFamily: ['text'],
   fontWeight: ['text'],
   fontStyle: ['text'],
-  color: ['text']
+  color: ['text', 'knowledgeFiles']
 }
 
 const GEOMETRY_KEYS = {

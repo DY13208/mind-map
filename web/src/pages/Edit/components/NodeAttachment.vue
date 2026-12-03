@@ -178,7 +178,7 @@ export default {
     this._onBeforeMindMapSetData = null
     this.$bus.$on('selectAttachment', this.onSelectAttachment)
     this.$bus.$on('selectKnowledgeFile', this.onSelectKnowledgeFile)
-    this.$bus.$on('viewKnowledgeFiles', this.onViewKnowledgeFiles)
+    this.$bus.$on('node_knowledgeFilesClick', this.onViewKnowledgeFiles)
     this.$bus.$on('manageNodeAttachment', this.onManageAttachment)
     this.$bus.$on('attachLocalFiles', this.onAttachLocalFiles)
   },
@@ -194,15 +194,19 @@ export default {
     this.unbindMindMapLocalFileEvents()
     this.$bus.$off('selectAttachment', this.onSelectAttachment)
     this.$bus.$off('selectKnowledgeFile', this.onSelectKnowledgeFile)
-    this.$bus.$off('viewKnowledgeFiles', this.onViewKnowledgeFiles)
+    this.$bus.$off('node_knowledgeFilesClick', this.onViewKnowledgeFiles)
     this.$bus.$off('manageNodeAttachment', this.onManageAttachment)
     this.$bus.$off('attachLocalFiles', this.onAttachLocalFiles)
     this.invalidateAttachmentTargets()
   },
   methods: {
-    onViewKnowledgeFiles(node) {
-      const entries = node && node.getData ? node.getData('knowledgeFiles') || [] : []
-      this.knowledgePreviewEntries = entries
+    onViewKnowledgeFiles(node, kind) {
+      const entries = node && node.getData ? node.getData('knowledgeFiles') : null
+      if (!Array.isArray(entries)) return
+      const matching = entries.filter(entry => entry && entry.id &&
+        (entry.kind === 'folder' ? 'folder' : 'file') === kind)
+      if (!matching.length) return
+      this.knowledgePreviewEntries = matching
       this.knowledgePreviewVisible = true
     },
     onSelectKnowledgeFile(nodes) {

@@ -59,7 +59,7 @@ const MOVE_EXPECTED_KEYS = new Set([
 ])
 const DELETE_EXPECTED_KEYS = new Set(['uid', 'subtree_token'])
 
-function isDirectNodeShape(command, knownUids = new Set()) {
+function isDirectNodeShape(command, knownUids = new Set(), verifiedKnowledgeMount = false) {
   if (!command) return false
   const payload = command.payload || {}
   if (command.type === 'node.insert') {
@@ -101,11 +101,14 @@ function isDirectNodeShape(command, knownUids = new Set()) {
     const allowedPayload = new Set([
       'uid', 'patch', 'data', 'expected', 'confirm_sop_change', '__fv', ...structuralKeys
     ])
+    const expectedKeys = verifiedKnowledgeMount ? new Set(['uid', '__fv.knowledgeFiles']) : FIELD_EXPECTED_KEYS
+    const patchKeys = verifiedKnowledgeMount ? new Set(['knowledgeFiles'])
+      : new Set(['text', 'note', 'hyperlink', 'hyperlinkTitle', '__fv'])
     return (
       isUidReference(payload.uid, knownUids) &&
       Object.keys(payload).every(key => allowedPayload.has(key)) &&
-      isExpectedShape(payload.expected, FIELD_EXPECTED_KEYS) &&
-      isPlainData(patch, new Set(['text', 'note', 'hyperlink', 'hyperlinkTitle', '__fv']))
+      isExpectedShape(payload.expected, expectedKeys) &&
+      isPlainData(patch, patchKeys)
     )
   }
   if (command.type === 'node.delete') {
@@ -189,8 +192,8 @@ function isMcpDirectBatch(command) {
   })
 }
 
-function isMcpDirectShape(command, source, knownUids = new Set()) {
-  return !!(source && source.principalId) && isDirectNodeShape(command, knownUids)
+function isMcpDirectShape(command, source, knownUids = new Set(), verifiedKnowledgeMount = false) {
+  return !!(source && source.principalId) && isDirectNodeShape(command, knownUids, verifiedKnowledgeMount)
 }
 
 module.exports = {

@@ -19,13 +19,14 @@ const hasExtraTextContent = node =>
   !!node._mapRefData ||
   !!node._noteData ||
   !!node._attachmentData ||
+  !!node._knowledgeFilesData ||
   !!(node._tagData && node._tagData.length) ||
   node.mindMap.nodeInnerPrefixList.some(item => node[`_${item.name}Data`]) ||
   node.mindMap.nodeInnerPostfixList.some(item => node[`_${item.name}Data`])
 
 // 只有富文本 foreignObject 这一种内容时，textContentNested.bbox() 与 getNodeRect
 // 已经算好的 _rectInfo 完全一致，可直接复用以免触发 getBBox；只要存在前后缀、
-// 图标、标签、超链接、备注、附件、子脑图等可能溢出的内容，就保留原始 bbox。
+// 图标、标签、超链接、备注、附件、知识库、子脑图等可能溢出的内容，就保留原始 bbox。
 const canUseRectInfoForTextContent = node =>
   !!node.getData('richText') &&
   !!node._textData &&
@@ -160,6 +161,11 @@ function getNodeRect() {
   if (this._attachmentData) {
     textContentWidth += this._attachmentData.width
     textContentHeight = Math.max(textContentHeight, this._attachmentData.height)
+    spaceCount++
+  }
+  if (this._knowledgeFilesData) {
+    textContentWidth += this._knowledgeFilesData.width
+    textContentHeight = Math.max(textContentHeight, this._knowledgeFilesData.height)
     spaceCount++
   }
   // 自定义后置内容
@@ -487,6 +493,13 @@ function layout() {
       .y((textContentHeight - this._attachmentData.height) / 2)
     textContentNested.add(this._attachmentData.node)
     textContentOffsetX += this._attachmentData.width + textContentMargin
+  }
+  if (this._knowledgeFilesData) {
+    this._knowledgeFilesData.node
+      .x(textContentOffsetX)
+      .y((textContentHeight - this._knowledgeFilesData.height) / 2)
+    textContentNested.add(this._knowledgeFilesData.node)
+    textContentOffsetX += this._knowledgeFilesData.width + textContentMargin
   }
   // 自定义后置内容
   if (this._postfixData) {

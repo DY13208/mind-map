@@ -11,6 +11,7 @@ const {
 } = require('./exportRoomTree')
 const { applyNodeCommand, dataFields } = require('./roomCommands')
 const { withExpectedCondition } = require('./nodeUpdateExpected')
+const { knowledgeMountPayload, prepareKnowledgeMount } = require('./nodeKnowledgeMount')
 const { readLegacyPreconditionBaseline } = require('./nodePreconditions')
 const roomAcl = require('./roomAcl')
 const accessRequests = require('./accessRequests')
@@ -434,10 +435,13 @@ async function commitLargeRoomDirect(roomKey, command, internalOptions = {}) {
         }
         const store = require('./collabV2/directStore').createPgStore(client, roomKey)
         store.setMeta((room && room.metadata) || {})
+        const prepared = internalOptions.prepareCommand
+          ? await internalOptions.prepareCommand(client, command)
+          : command
         const applied = await require('./collabV2/directApplier').applyDirect(
           store,
           {
-            ...command,
+            ...prepared,
             roomKey,
             targetId: payload.uid || '',
             opId: command.operationId
@@ -507,6 +511,7 @@ async function executeTrustedOperation(roomKey, command, internalOptions = {}) {
       })
       return committed
     }
+    let prepared = command
     const committed = await withRoomMutation(roomKey, async () => {
       return commitRoomOperation(
         roomKey,
@@ -538,10 +543,11 @@ async function executeTrustedOperation(roomKey, command, internalOptions = {}) {
                 base
               )
             : null
+          if (internalOptions.prepareCommand) prepared = await internalOptions.prepareCommand(client, command)
           const tempDoc = new Y.Doc()
           try {
             mindDoc.applyObjectToDoc(tempDoc, base, { replace: true })
-            const applied = applyNodeCommand(tempDoc, command, {
+            const applied = applyNodeCommand(tempDoc, prepared, {
               version: currentVersion + 1,
               deletedUids: deletedUids || new Set(),
               allowUidReuse: !!allowUidReuse,
@@ -559,7 +565,7 @@ async function executeTrustedOperation(roomKey, command, internalOptions = {}) {
         }
       )
     })
-    const live = await applyCommittedLive(roomKey, command, committed)
+    const live = await applyCommittedLive(roomKey, prepared, committed)
     const version = Number(
       (live.operation && live.operation.version) ||
         (committed.operation && committed.operation.version) ||
@@ -612,7 +618,7 @@ function mcpDirectFallbackReason() {
   return null
 }
 
-async function executeDirectOperation(roomKey, command, source, mcpRequest, httpActorId, preflightMeta) {
+async function executeDirectOperation(roomKey, command, source, mcpRequest, httpActorId, preflightMeta, prepareCommand) {
   const disabledReason = mcpRequest ? mcpDirectFallbackReason() : null
   if (disabledReason) return { committed: null, fallbackReason: disabledReason }
   const meta = preflightMeta || await getRoomMeta(roomKey)
@@ -661,7 +667,7 @@ async function executeDirectOperation(roomKey, command, source, mcpRequest, http
       knownUids = classified.knownUids
     }
     const supported = mcpRequest
-      ? policy.isMcpDirectShape(command, source, knownUids)
+      ? policy.isMcpDirectShape(command, source, knownUids, prepareCommand === prepareKnowledgeMount)
       : !!httpActorId && policy.isDirectNodeShape(command, knownUids)
     if (!supported) {
       return { committed: null, fallbackReason: 'direct_policy_unsupported' }
@@ -688,10 +694,13 @@ async function executeDirectOperation(roomKey, command, source, mcpRequest, http
           roomKey
         )
         store.setMeta((room && room.metadata) || {})
+        // Resolve trusted metadata only when applying a new operation. The
+        // stored idempotency identity remains based on the requested IDs.
+        const prepared = prepareCommand ? await prepareCommand(client, command) : command
         const applied = await require('./collabV2/directApplier').applyDirect(
           store,
           {
-            ...command,
+            ...prepared,
             roomKey,
             targetId: payload.uid || '',
             opId: command.operationId
@@ -755,12 +764,14 @@ async function executeOperation(req, roomKey, command, internalOptions = {}) {
     const preflight = directPreflightMeta.get(req)
     const preflightMeta = preflight && preflight.roomKey === roomKey ? preflight.meta : null
     let fallbackReason = mcpRequest ? mcpDirectFallbackReason() : null
-    if (mcpRequest && Object.keys(internalOptions || {}).length) {
+    const { prepareCommand, ...validationOptions } = internalOptions
+    const hasAdditionalValidation = Object.keys(validationOptions).length > 0
+    if (mcpRequest && hasAdditionalValidation) {
       fallbackReason = 'internal_validation_required'
     }
     if (
       mcpRequest &&
-      !Object.keys(internalOptions || {}).length
+      !hasAdditionalValidation
     ) {
       const directAttempt = await executeDirectOperation(
         roomKey,
@@ -768,7 +779,8 @@ async function executeOperation(req, roomKey, command, internalOptions = {}) {
         req.verifiedMcpSource,
         mcpRequest,
         null,
-        preflightMeta
+        preflightMeta,
+        prepareCommand
       )
       fallbackReason = directAttempt.fallbackReason
       if (directAttempt.committed) {
@@ -3296,6 +3308,39 @@ async function handleApi(req, res) {
         error: err.message || '保存输入规则失败',
         code: err.code || 'OUTPUT_RULES_SAVE_ERROR'
       })
+    }
+    return true
+  }
+
+  const knowledgeMountMatch = pathname.match(/^\/api\/files\/([^/]+)\/nodes\/([^/]+)\/knowledge-files$/)
+  if (knowledgeMountMatch && req.method === 'PATCH') {
+    try {
+      const source = req.verifiedMcpSource
+      if (source?.kind !== 'user' || !req.authUser?.mcp || req.authUser.id !== source.principalId) {
+        const error = new Error('挂载文件知识库需要个人脑图 MCP 账号')
+        error.statusCode = 403
+        error.code = 'KB_MOUNT_USER_REQUIRED'
+        throw error
+      }
+      if (!/^(1|true|on)$/i.test(String(process.env.FILE_KB_ENABLED || '').trim())) {
+        const error = new Error('文件知识库未启用')
+        error.statusCode = 503
+        error.code = 'FILE_KB_UNAVAILABLE'
+        throw error
+      }
+      const roomKey = safeRoomKey(decodeURIComponent(knowledgeMountMatch[1]))
+      const nodeUid = decodeURIComponent(knowledgeMountMatch[2])
+      const body = await readBody(req, { maxBytes: 16384 })
+      const payload = knowledgeMountPayload(nodeUid, body)
+      const command = normalizeCommand(req, roomKey, {
+        baseVersion: body.baseVersion,
+        operationId: body.operationId
+      }, 'node.update', payload)
+      const committed = await executeOperation(req, roomKey, command, { prepareCommand: prepareKnowledgeMount })
+      sendJson(res, 200, operationResponse(roomKey, committed))
+    } catch (err) {
+      const response = serializeMapOperationError(err)
+      sendJson(res, response.status, response.body)
     }
     return true
   }

@@ -111,7 +111,17 @@ scope="level" level=1 level_mode="relative"
 
 ### 文件知识库搜索
 
+文件知识库 MCP 的 `list_knowledge_entries` 按名称查找可见的文件和文件夹。可指定 `kind` 只查一类，或指定 `folderId` 浏览直属内容。使用分页结果中的 `kind` 和 `id` 挂载。文件正文用 `read_knowledge_document` 读取，文件夹中的递归文件列表用 `list_knowledge_folder_files`。
+
 文件知识库 MCP 的 `search_knowledge` 可指定 `folderId` 搜索该目录直属文件，`limit` 控制每页条数。只需要命中片段和来源时，传 `compact: true`，响应使用 `results` 和 `nextCursor`，可以省去总数查询。续页把 `nextCursor` 原样传给 `cursor`，查询词、目录、检索方式和 `compact` 保持一致。
+
+### 节点挂载文件知识库
+
+1. 在文件知识库 MCP 查到所需文件或文件夹的 `kind` 和 `id`。
+2. 在脑图 MCP 按 UID 调用 `query_nodes(scope=self, include_write_hints=true)`，查看现有的 `data.knowledgeFiles` 和 `write_hints.update.knowledgeFiles`。
+3. 用个人账号调用 `set_node_knowledge_files`，传 `room_key`、`node_uid`、保存后的完整 `items` 和原样复制的 `expected`。每项只提供 `kind` 和 `id`，最多 20 项。清空挂载传空数组。
+
+例如 `expected` 形如 `{"uid":"目标节点 UID","__fv.knowledgeFiles":0}`，实际版本取自当前查询结果。服务端同时校验脑图编辑权与每个知识库对象的查看权。挂载只写引用和显示信息，阅读正文时仍需使用当前账号通过文件知识库 MCP 的权限检查。
 
 ### 批量写入与核对回执
 

@@ -1522,6 +1522,7 @@ export default {
         'translate',
         'node_attachmentClick',
         'node_attachmentContextmenu',
+        'node_knowledgeFilesClick',
         'node_hyperlinkClick',
         'node_commentClick',
         'demonstrate_jump',

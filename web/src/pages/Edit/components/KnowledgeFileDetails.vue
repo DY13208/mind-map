@@ -1,13 +1,17 @@
 <template>
-  <el-dialog :title="file ? (file.name || file.fileName) : '文件解析信息'" :visible="visible" append-to-body width="920px" custom-class="node-knowledge-details" @close="$emit('close')">
-    <div v-loading="loading">
-      <p v-if="error" role="alert">{{ error }} <el-button type="text" @click="load">重试</el-button></p>
+  <el-dialog :title="file ? (file.name || file.fileName) : '文件解析信息'" :visible="visible" append-to-body width="920px" top="6vh" custom-class="node-knowledge-dialog node-knowledge-details" @close="$emit('close')">
+    <div slot="title" class="knowledge-dialog-title">
+      <i class="el-icon-document knowledge-dialog-icon" aria-hidden="true" />
+      <span class="el-dialog__title" :title="file && (file.name || file.fileName)">{{ file ? (file.name || file.fileName) : '文件解析信息' }}</span>
+    </div>
+    <div v-loading="loading" class="details-content">
+      <p v-if="error" class="knowledge-dialog-error" role="alert">{{ error }} <el-button type="text" @click="load">重试</el-button></p>
       <template v-if="current">
         <p class="details-meta">{{ current.status }} · {{ size(current.size) }}<span v-if="current.parseVersion"> · 解析版本 {{ current.parseVersion }}</span></p>
         <el-tabs v-model="tab">
           <el-tab-pane label="原文预览" name="source" lazy><KnowledgeSourcePreview v-if="visible && tab === 'source'" :key="current.id" :file="current" /></el-tab-pane>
           <el-tab-pane label="解析内容" name="parsed">
-            <p v-if="parsedError" role="alert">{{ parsedError }} <el-button type="text" @click="loadParsed(request)">重试</el-button></p>
+            <p v-if="parsedError" class="knowledge-dialog-error" role="alert">{{ parsedError }} <el-button type="text" @click="loadParsed(request)">重试</el-button></p>
             <p v-if="!parsedLoading && !parsedError && !blocks.length">暂无解析结果，请在文件知识库中检查解析状态。</p>
             <div v-loading="parsedLoading" class="details-blocks" tabindex="0" aria-label="文件解析内容">
               <section v-for="(block, index) in blocks" :key="block.id || index"><small>{{ block.type }}<span v-if="block.page"> · 第 {{ block.page }} 页</span><span v-if="block.sheet"> · {{ block.sheet }}</span></small><pre>{{ block.text || (block.data ? json(block.data) : '') }}</pre></section>
@@ -64,9 +68,3 @@ export default {
   }
 }
 </script>
-<style lang="less">
-.node-knowledge-details { max-width: calc(100vw - 24px); border-radius: 12px;
-  .details-meta { color: var(--ui-text-secondary); font-size: 13px; }
-  .details-blocks { max-height: 55vh; overflow: auto; section { padding: 12px 0; border-bottom: 1px solid var(--ui-border); } small { color: var(--ui-text-secondary); } pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.7; } }
-}
-</style>

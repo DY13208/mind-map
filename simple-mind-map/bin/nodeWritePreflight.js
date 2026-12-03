@@ -21,9 +21,10 @@ function patchFor(payload = {}) {
   return payload.patch || payload.data || payload
 }
 
-function protectedGroupsForPatch(patch = {}) {
+function protectedGroupsForPatch(patch = {}, expected) {
   return Array.from(new Set(Object.keys(patch || {}).map(fieldGroupOf)
-    .filter(group => PROTECTED_FIELD_GROUPS.has(group))))
+    .filter(group => PROTECTED_FIELD_GROUPS.has(group) ||
+      (group === 'knowledgeFiles' && expected && Object.prototype.hasOwnProperty.call(expected, '__fv.knowledgeFiles')))))
 }
 
 function assertExpectedUid(expected, uid) {
@@ -115,7 +116,7 @@ function assertMoveTargetMode(expected, payload) {
 function preflightNodeWritePreconditions({ type, payload = {}, uid, allowNewUid = false } = {}) {
   const normalizedType = String(type || '')
   const expected = expectedFor(payload)
-  const groups = protectedGroupsForPatch(patchFor(payload))
+  const groups = protectedGroupsForPatch(patchFor(payload), expected)
   const moving = ['node.move', 'node.reorder'].includes(normalizedType) ||
     (normalizedType === 'node.update' && (
       payload.parentUid !== undefined || payload.parent_uid !== undefined ||
@@ -180,4 +181,4 @@ function assertOperationPreconditions(op, inserted = new Set()) {
     throw error
   }
 }
-module.exports = { preflightNodeWritePreconditions, assertOperationPreconditions }
+module.exports = { preflightNodeWritePreconditions, assertOperationPreconditions, protectedGroupsForPatch }

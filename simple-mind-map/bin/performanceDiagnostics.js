@@ -17,7 +17,7 @@ const MCP_READ_TOOLS = new Set([
   'list_maps', 'list_automatic_d_nodes', 'search_nodes', 'query_nodes',
   'export_room_tree', 'read_room_export', 'build_sop_context'
 ])
-const MCP_WRITE_TOOLS = new Set(['add_node', 'update_node', 'move_node', 'delete_node', 'apply_nodes'])
+const MCP_WRITE_TOOLS = new Set(['add_node', 'update_node', 'set_node_knowledge_files', 'move_node', 'delete_node', 'apply_nodes'])
 const MCP_COLLECTION_ROUTES = new Set(['/api/files', '/api/automation/d-nodes'])
 // Only fixed, known first segments can become route labels. Unknown paths are
 // deliberately grouped as `other` so a caller-controlled suffix cannot create

@@ -242,7 +242,30 @@ export default {
 <style lang="less" src="../mobile.less"></style>
 <style lang="less">
 /* 下拉弹层挂载在 body 下，无法被 scoped 覆盖；只作用于 KB 自有 popper-class */
+.kb-popper.el-popper {
+  --ui-surface: #ffffff;
+  --ui-text: #17261f;
+  --ui-text-muted: #66756e;
+  --ui-border: #a7b4ad;
+  --ui-primary: #087854;
+  --ui-primary-soft: #e8f4ef;
+  --ui-on-primary: #ffffff;
+  color: var(--ui-text);
+}
+html.shellDark .kb-popper.el-popper {
+  color-scheme: dark;
+  --ui-surface: #232c34;
+  --ui-text: #e8eef4;
+  --ui-text-muted: #a8b6c4;
+  --ui-border: #778593;
+  --ui-primary: #2dd4bf;
+  --ui-primary-soft: #22403f;
+  --ui-on-primary: #0b1a1c;
+}
 .kb-popper .popper__arrow { display: none !important; }
+.kb-popper .el-select-dropdown__item:not(.is-disabled) { color: var(--ui-text); }
+.kb-popper .el-select-dropdown__item:not(.is-disabled):hover,
+.kb-popper .el-select-dropdown__item.hover { background: var(--ui-primary-soft); }
 .kb-popper .el-select-dropdown__item.selected { color: var(--ui-primary); }
 .kb-popper .el-date-table td.today span,
 .kb-popper .el-date-table td.available:hover { color: var(--ui-primary); }

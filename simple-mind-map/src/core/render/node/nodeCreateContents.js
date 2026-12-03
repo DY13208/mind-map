@@ -1144,6 +1144,61 @@ function createAttachmentNode() {
   }
 }
 
+const KNOWLEDGE_ICON_PATHS = {
+  folder: 'M3 6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
+  file: 'M6 3h8l4 4v14H6zM14 3v5h4M9 12h6M9 16h6'
+}
+
+function createKnowledgeFilesNode() {
+  const entries = this.getData('knowledgeFiles')
+  if (!Array.isArray(entries) || !entries.length) return
+  const counts = { folder: 0, file: 0 }
+  for (const entry of entries) {
+    if (entry && entry.id) counts[entry.kind === 'folder' ? 'folder' : 'file']++
+  }
+  const kinds = Object.keys(counts).filter(kind => counts[kind] > 0)
+  if (!kinds.length) return
+
+  // One action per kind, even when up to 20 references are mounted.
+  const iconSize = Math.max(20, this.mindMap.themeConfig.iconSize)
+  const gap = 3
+  const width = iconSize * kinds.length + gap * (kinds.length - 1)
+  const node = new SVG().size(width, iconSize)
+  const color = this.style.merge('color')
+  kinds.forEach((kind, index) => {
+    const label = `文件知识库 · ${counts[kind]} 个${kind === 'folder' ? '文件夹' : '文件'}`
+    const badge = new SVG().size(iconSize, iconSize).attr({
+      x: index * (iconSize + gap),
+      viewBox: '0 0 24 24',
+      role: 'button',
+      tabindex: 0,
+      'aria-label': label,
+      'data-smm-knowledge-kind': kind
+    })
+    badge.addClass('smm-knowledge-icon').css('cursor', 'pointer')
+    badge.add(SVG(`<title>${label}</title>`))
+    // Keep the whole icon clickable and reveal the same hit area on focus.
+    const hit = badge.rect(24, 24).radius(5).fill(color).attr('fill-opacity', 0.08)
+    badge.path(KNOWLEDGE_ICON_PATHS[kind]).fill('none').stroke({
+      color, width: 1.65, linecap: 'round', linejoin: 'round'
+    }).attr({ 'pointer-events': 'none', 'aria-hidden': 'true' })
+    badge.on('mouseenter focus', () => hit.attr('fill-opacity', 0.22))
+    badge.on('mouseleave blur', () => hit.attr('fill-opacity', 0.08))
+    badge.on('mousedown dblclick', event => event.stopPropagation())
+    const open = event => {
+      event.preventDefault()
+      event.stopPropagation()
+      this.mindMap.emit('node_knowledgeFilesClick', this, kind)
+    }
+    badge.on('click', open)
+    badge.on('keydown', event => {
+      if (event.key === 'Enter' || event.key === ' ') open(event)
+    })
+    node.add(badge)
+  })
+  return { node, width, height: iconSize }
+}
+
 const COMMENT_BUBBLE_ICON =
   '<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M12 3.5c4.97 0 9 3.36 9 7.5s-4.03 7.5-9 7.5c-1.1 0-2.15-.16-3.12-.46L4 20l1.33-3.6C3.89 15.04 3 13.12 3 11c0-4.14 4.03-7.5 9-7.5Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>'
 
@@ -1351,6 +1406,7 @@ export default {
   createTagNode,
   createNoteNode,
   createAttachmentNode,
+  createKnowledgeFilesNode,
   createCommentNode,
   renderCommentTab,
   updateAttachmentIconState,

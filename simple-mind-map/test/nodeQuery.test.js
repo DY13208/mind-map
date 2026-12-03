@@ -113,7 +113,8 @@ function testLegacyWriteHints() {
     update: {
       text: { uid: 'target', '__fv.text': 12 },
       note: { uid: 'target', '__fv.note': 4 },
-      hyperlink: { uid: 'target', '__fv.hyperlink': 2 }
+      hyperlink: { uid: 'target', '__fv.hyperlink': 2 },
+      knowledgeFiles: { uid: 'target', '__fv.knowledgeFiles': 0 }
     }
   })
   assert.ok(hinted.items[0].data.hyperlinkTitle === '链接')
@@ -125,7 +126,8 @@ function testLegacyWriteHints() {
   assert.deepStrictEqual(invalid.items[0].write_hints, {
     update: {
       note: { uid: 'bad', '__fv.note': 0 },
-      hyperlink: { uid: 'bad', '__fv.hyperlink': 0 }
+      hyperlink: { uid: 'bad', '__fv.hyperlink': 0 },
+      knowledgeFiles: { uid: 'bad', '__fv.knowledgeFiles': 0 }
     }
   })
   assert.ok(invalid.warnings.some(warning => warning.includes('text 字段版本异常')))
@@ -156,14 +158,14 @@ function testLegacyWriteHints() {
 
   const large = {
     root: { isRoot: true, data: { uid: 'root', text: '根' }, children: ['large'] },
-    large: { data: { uid: 'large', text: '文字'.repeat(6000), __fv: { text: 'bad', note: 'bad', hyperlink: 'bad' } }, children: [] }
+    large: { data: { uid: 'large', text: '文字'.repeat(6000), __fv: { text: 'bad', note: 'bad', hyperlink: 'bad', knowledgeFiles: 'bad' } }, children: [] }
   }
   const fragmented = queryLegacyNodes(large, 'legacy', 3, {
     selector: { type: 'uid', value: 'large' }, scope: 'self', byte_limit: 4096, include_write_hints: true
   })
   assert.ok(fragmented.items[0].content_fragment, 'large text should use the existing fragment response')
   assert.ok(!fragmented.items[0].write_hints, 'no condition should be emitted for invalid field versions')
-  assert.strictEqual(fragmented.warnings.filter(warning => warning.includes('字段版本异常')).length, 3)
+  assert.strictEqual(fragmented.warnings.filter(warning => warning.includes('字段版本异常')).length, 4)
   assert.ok(Buffer.byteLength(JSON.stringify(fragmented), 'utf8') <= fragmented.byte_limit,
     'legacy and field-version warnings must remain inside the response byte budget')
 }
@@ -328,7 +330,8 @@ async function testDatabaseWriteHintsAndFragments() {
   assert.deepStrictEqual(withHints.items[0].write_hints.update, {
     text: { uid: 'target', '__fv.text': 5 },
     note: { uid: 'target', '__fv.note': 6 },
-    hyperlink: { uid: 'target', '__fv.hyperlink': 7 }
+    hyperlink: { uid: 'target', '__fv.hyperlink': 7 },
+    knowledgeFiles: { uid: 'target', '__fv.knowledgeFiles': 0 }
   })
   assert.strictEqual(withHintsDb.calls.length, withoutHintsDb.calls.length,
     'write hints must not add database queries')

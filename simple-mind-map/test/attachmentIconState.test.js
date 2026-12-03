@@ -9,11 +9,15 @@ const {
   attachmentBadgeGeometry,
   isAttachmentErrorActive
 } = require('../src/utils/attachmentIconState')
+const { recreateTypesFromPatch, needsGeometryRefresh } = require('../src/utils/collabNodeFeatures')
 
 assert.equal(hasAttachmentIcon({ attachmentId: 'a1' }), true)
-assert.equal(hasAttachmentIcon({ knowledgeFiles: [{ id: 'kb-a' }, { id: 'kb-b' }] }), true)
-assert.equal(attachmentIconViewState({ knowledgeFiles: [{ id: 'kb-a' }, { id: 'kb-b' }] }).previewable, true)
-assert.ok(attachmentIconViewState({ knowledgeFiles: [{ id: 'kb-a' }] }).title.includes('文件知识库'))
+const knowledgeFiles = [{ id: 'kb-a' }, { id: 'kb-b', kind: 'folder' }]
+assert.equal(hasAttachmentIcon({ knowledgeFiles }), false)
+assert.equal(attachmentIconViewState({ knowledgeFiles }).previewable, false)
+assert.equal(hasAttachmentIcon({ knowledgeFiles, attachmentId: 'a1' }), true)
+assert.deepEqual(recreateTypesFromPatch({ knowledgeFiles: [] }), ['knowledgeFiles'])
+assert.equal(needsGeometryRefresh({ knowledgeFiles: [] }), true)
 assert.equal(
   hasAttachmentIcon({ attachmentName: '表.xlsx', attachmentStatus: 'uploading' }),
   true

@@ -116,7 +116,7 @@ export function presentToolResult(tool, value) {
 }
 
 export const READ_ONLY_TOOLS = new Set([
-  'list_knowledge_files', 'search_knowledge', 'query_knowledge_records',
+  'list_knowledge_entries', 'list_knowledge_files', 'search_knowledge', 'query_knowledge_records',
   'get_knowledge_document', 'get_knowledge_block', 'get_knowledge_source', 'get_knowledge_import_status'
 ])
 

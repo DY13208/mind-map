@@ -39,7 +39,7 @@
           <button type="button" class="finderGhost" :class="{ marked: typeFilters.length || status }" aria-label="筛选" title="筛选">
             <i class="el-icon-s-operation" />
           </button>
-          <el-dropdown-menu slot="dropdown" class="finderFilterMenu">
+          <el-dropdown-menu slot="dropdown" class="kb-popper finderFilterMenu">
             <div class="finderFilterHead">文件类型</div>
             <el-checkbox
               v-for="group in typeOptions"
@@ -49,13 +49,14 @@
             >{{ group }}</el-checkbox>
             <div v-if="!typeOptions.length" class="finderFilterEmpty">当前没有可筛选的类型</div>
             <div class="finderFilterHead">解析状态</div>
-            <button type="button" class="finderFilterChoice" :class="{ on: !status }" @click="$emit('update:status', '')">全部状态</button>
+            <button type="button" class="finderFilterChoice" :class="{ on: !status }" :aria-pressed="!status" @click="$emit('update:status', '')">全部状态</button>
             <button
               v-for="(meta, key) in statuses"
               :key="key"
               type="button"
               class="finderFilterChoice"
               :class="{ on: status === key }"
+              :aria-pressed="status === key"
               @click="$emit('update:status', status === key ? '' : key)"
             >{{ meta.label }}</button>
           </el-dropdown-menu>
@@ -900,9 +901,18 @@ export default {
 .finderFilterMenu .finderFilterHead { margin: 8px 0 4px; font-size: 11px; color: var(--ui-text-muted); }
 .finderFilterMenu .finderFilterChoice {
   display: block; width: 100%; text-align: left; border: 0; background: transparent;
-  padding: 4px 0; cursor: pointer; color: var(--ui-text); font-size: 13px;
+  min-height: 30px; padding: 4px 6px; border-radius: 6px; cursor: pointer; color: var(--ui-text); font-size: 13px;
+  &:hover, &:focus-visible { background: var(--ui-primary-soft); }
+  &:focus-visible { outline: 2px solid var(--ui-primary); outline-offset: -2px; }
 }
 .finderFilterMenu .finderFilterChoice.on { color: var(--ui-primary); font-weight: 600; }
 .finderFilterMenu .finderFilterEmpty { font-size: 12px; color: var(--ui-text-muted); }
-.finderFilterMenu .el-checkbox { display: flex; margin: 0 0 4px; }
+.finderFilterMenu .el-checkbox { display: flex; align-items: center; min-height: 26px; margin: 0 0 4px; color: var(--ui-text); }
+.finderFilterMenu .el-checkbox__inner { border-color: var(--ui-border); background: var(--ui-surface); }
+.finderFilterMenu .el-checkbox__input.is-checked .el-checkbox__inner { border-color: var(--ui-primary); background: var(--ui-primary); }
+.finderFilterMenu .el-checkbox__input.is-checked .el-checkbox__inner::after { border-color: var(--ui-on-primary); }
+.finderFilterMenu .el-checkbox__input.is-checked + .el-checkbox__label { color: var(--ui-primary); }
+@media (pointer: coarse) {
+  .finderFilterMenu .finderFilterChoice, .finderFilterMenu .el-checkbox { min-height: 44px; }
+}
 </style>

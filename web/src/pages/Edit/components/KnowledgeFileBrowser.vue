@@ -1,18 +1,25 @@
 <template>
   <div>
-    <el-dialog title="知识库文件预览" :visible="visible" append-to-body width="920px" custom-class="node-knowledge-browser" @close="$emit('close')">
+    <el-dialog title="知识库文件预览" :visible="visible" append-to-body width="920px" top="6vh" custom-class="node-knowledge-dialog node-knowledge-browser" @close="$emit('close')">
+      <div slot="title" class="knowledge-dialog-title">
+        <i class="el-icon-notebook-2 knowledge-dialog-icon" aria-hidden="true" />
+        <span class="el-dialog__title">知识库文件预览</span>
+      </div>
       <nav class="knowledge-breadcrumb" aria-label="文件夹路径">
-        <el-button type="text" @click="home">已挂载内容</el-button>
-        <template v-for="(folder, index) in path"><span :key="folder.id + ':separator'">/</span><el-button :key="folder.id" type="text" @click="back(index)">{{ folder.name || folder.fileName }}</el-button></template>
+        <el-button type="text" :aria-current="!path.length ? 'location' : null" @click="home">已挂载内容</el-button>
+        <template v-for="(folder, index) in path">
+          <i :key="folder.id + ':separator'" class="el-icon-arrow-right" aria-hidden="true" />
+          <el-button :key="folder.id" type="text" :aria-current="index === path.length - 1 ? 'location' : null" @click="back(index)">{{ folder.name || folder.fileName }}</el-button>
+        </template>
       </nav>
-      <p v-if="error" role="alert">{{ error }} <el-button type="text" @click="load(false)">重试</el-button></p>
-      <div v-loading="loading" class="knowledge-browser-list">
+      <p v-if="error" class="knowledge-dialog-error" role="alert">{{ error }} <el-button type="text" @click="load(false)">重试</el-button></p>
+      <div v-loading="loading" class="knowledge-browser-list" :aria-busy="loading ? 'true' : 'false'">
         <p v-if="!loading && !error && !displayItems.length" class="knowledge-browser-empty">{{ path.length ? '此文件夹暂无可查看的内容' : '暂无挂载内容' }}</p>
         <button v-for="item in displayItems" :key="(item.kind || 'file') + ':' + item.id" type="button" class="knowledge-browser-row" @click="open(item)">
-          <i :class="item.kind === 'folder' ? 'el-icon-folder' : 'el-icon-document'" />
-          <span>{{ item.name || item.fileName }}</span><small>{{ item.kind === 'folder' ? '打开文件夹' : '预览文件' }}</small><i class="el-icon-arrow-right" />
+          <i class="knowledge-entry-icon" :class="item.kind === 'folder' ? 'el-icon-folder' : 'el-icon-document'" aria-hidden="true" />
+          <span>{{ item.name || item.fileName }}</span><small>{{ item.kind === 'folder' ? '打开文件夹' : '预览文件' }}</small><i class="el-icon-arrow-right" aria-hidden="true" />
         </button>
-        <el-button v-if="path.length && (folderCursor || fileCursor)" :loading="loading" @click="load(true)">加载更多</el-button>
+        <el-button v-if="path.length && (folderCursor || fileCursor)" type="text" class="knowledge-browser-more" :loading="loading" @click="load(true)">加载更多</el-button>
       </div>
       <span slot="footer"><el-button @click="$emit('close')">关闭</el-button></span>
     </el-dialog>
@@ -63,15 +70,4 @@ export default {
   }
 }
 </script>
-<style lang="less">
-.node-knowledge-browser { max-width: calc(100vw - 24px); border-radius: 12px;
-  .knowledge-breadcrumb { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
-  .knowledge-browser-list { min-height: 180px; max-height: 58vh; overflow: auto; }
-  .knowledge-browser-empty { padding: 40px 12px; text-align: center; color: var(--ui-text-secondary); }
-  .knowledge-browser-row { display: flex; align-items: center; gap: 12px; width: 100%; padding: 14px 12px; border: 0; border-bottom: 1px solid var(--ui-border); background: transparent; color: var(--ui-text-primary); text-align: left; cursor: pointer; font: inherit;
-    &:hover, &:focus-visible { background: var(--ui-primary-soft); }
-    > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-    > small { color: var(--ui-text-secondary); white-space: nowrap; }
-  }
-}
-</style>
+<style lang="less" src="../../../style/node-knowledge.less"></style>

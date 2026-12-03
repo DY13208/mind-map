@@ -371,7 +371,7 @@
           <span class="name">{{ $t('toolbar.attachment') }}</span>
         </div>
         <div class="item" data-testid="node-knowledge-file" :class="{ disabled: isGeneralization }" @click="useNodeTool('knowledgeFile')">
-          <MenuIcon name="attachment" />
+          <MenuIcon name="knowledge" />
           <span class="name">文件知识库</span>
         </div>
         <div class="item" data-testid="mapref" @click="openMapRef">

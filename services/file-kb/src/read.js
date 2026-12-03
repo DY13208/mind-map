@@ -2,10 +2,12 @@
 const { httpError } = require('./errors')
 const { visibleSql, requireRole, loadVisibleFile } = require('./access')
 const { createDirectLinks } = require('./directLinks')
+const { listBrowser } = require('./browser')
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 const TOOLS = [
+  { name: 'list_knowledge_entries', description: 'Find visible files and folders by name (q), optionally filter by kind=file or folder. Pass folderId to browse direct contents. Returns kind and id for mind-map node binding. Pass nextCursor as cursor with the same filters until null. Use search_knowledge to search document text instead.', inputSchema: { type: 'object', properties: { folderId: { type: 'string' }, q: { type: 'string', maxLength: 200 }, kind: { type: 'string', enum: ['file', 'folder'] }, cursor: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 100 } } } },
   { name: 'list_knowledge_folder_files', description: 'Resolve a mounted knowledgeFiles entry with kind=folder into current visible files, including descendants. Pass folderId=entry.id and paginate nextCursor until null, then read each file with read_knowledge_document. New files are included on the next listing; permissions are checked on every call.', inputSchema: { type: 'object', properties: { folderId: {type:'string'}, cursor: {type:'string'}, limit: {type:'integer'} }, required: ['folderId'] } },
   { name: 'list_knowledge_files', description: 'List files the caller can view.', inputSchema: { type: 'object', properties: { folderId: { type: 'string' }, q: { type: 'string' }, page: { type: 'integer' }, pageSize: { type: 'integer' } } } },
   { name: 'search_knowledge', description: 'Search visible files by keyword or full text. Use folderId to search a specific folder and limit to select up to 50 hits. Pass nextCursor back as cursor with the same query, scope and options. compact=true returns results and nextCursor with source locations, without computing the total count.', inputSchema: { type: 'object', properties: { q: { type: 'string' }, mode: { type: 'string', enum: ['keyword', 'hybrid'] }, limit: { type: 'integer' }, folderId: { type: 'string' }, cursor: { type: 'string' }, compact: { type: 'boolean' } }, required: ['q'] } },
@@ -43,6 +45,18 @@ function fileItem(f) {
     sha256: f.sha256, processingKind:f.processing_kind, status: f.status, statusDetail: f.status_detail, error: f.error,
     parseVersion: f.parse_version, currentRunId: f.current_run_id, createdAt: f.created_at, updatedAt: f.updated_at
   }
+}
+
+async function listKnowledgeEntries(db, user, { folderId, q, kind, cursor, limit = 50 } = {}) {
+  if (folderId) {
+    if (!UUID.test(folderId)) throw httpError(400, 'bad_folder_id')
+    await requireRole(db, user, 'folder', folderId, 'viewer')
+  }
+  const result = await listBrowser(db, user, { folderId, q, kind, cursor, limit: Math.min(limit, 100) })
+  const items = result.rows.map(({ id, name, kind, resource }) => kind === 0
+    ? { id, kind: 'folder', name, parentId: resource.parent_id }
+    : { id, kind: 'file', name, folderId: resource.folder_id, ext: resource.ext, status: resource.status })
+  return { items, nextCursor: result.nextCursor }
 }
 
 async function listFolderFiles(db, user, { folderId, cursor, limit = 100 } = {}) {
@@ -335,6 +349,7 @@ async function callTool(db, user, name, args = {}, options = {}) {
   delete input.ownerId
   delete input.actorId
   delete input.subjectId
+  if (name === 'list_knowledge_entries') return listKnowledgeEntries(db, user, input)
   if (name === 'list_knowledge_files') return listFiles(db, user, input)
   if (name === 'list_knowledge_folder_files') return listFolderFiles(db, user, input)
   if (name === 'search_knowledge') return search(db, user, input)

@@ -13,7 +13,7 @@ function buildNodeWriteHints(uid, data = {}) {
   const warnings = []
   const raw = data && data.__fv
   const malformed = raw !== undefined && (!raw || typeof raw !== 'object' || Array.isArray(raw))
-  for (const group of GROUPS) {
+  for (const group of [...GROUPS, 'knowledgeFiles']) {
     const value = raw && raw[group]
     const missing = !malformed && (raw === undefined || value === undefined)
     const number = missing ? 0 : Number(value)
@@ -50,8 +50,9 @@ function buildWriteGuidance(error = {}, context = {}) {
   }
   if (!['PRECONDITION_REQUIRED', 'PRECONDITION_INVALID', 'REPLACE_CONFLICT'].includes(code)) return null
   const args = context.args || {}
-  const isUpdate = context.tool === 'update_node' || args.op === 'update'
-  const groups = isUpdate ? GROUPS.filter(group => group === 'hyperlink'
+  const isKnowledgeMount = context.tool === 'set_node_knowledge_files'
+  const isUpdate = isKnowledgeMount || context.tool === 'update_node' || args.op === 'update'
+  const groups = isKnowledgeMount ? ['knowledgeFiles'] : isUpdate ? GROUPS.filter(group => group === 'hyperlink'
     ? args.hyperlink !== undefined || args.hyperlinkTitle !== undefined
     : args[group] !== undefined) : []
   const expected = args.expected && typeof args.expected === 'object' ? args.expected : {}

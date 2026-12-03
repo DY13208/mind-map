@@ -1,0 +1,359 @@
+// These editor dialogs are appended to body. Scope the preview tokens here so
+// the same file preview component also works outside the product shell.
+.node-knowledge-dialog.el-dialog {
+  --ui-surface: #ffffff;
+  --ui-surface-muted: #f4f6f7;
+  --ui-text: #20252b;
+  --ui-text-secondary: #545f6b;
+  --ui-text-muted: var(--ui-text-secondary);
+  --ui-border: #dce1e6;
+  --ui-border-strong: #8b98a6;
+  --ui-primary: #07694c;
+  --ui-primary-hover: #05553e;
+  --ui-primary-soft: #e5f3ed;
+  --ui-on-primary: #ffffff;
+  --ui-danger: #a8333d;
+  --ui-hover-overlay: #edf0f3;
+  --ui-preview-bg: var(--ui-surface-muted);
+  --ui-radius-md: 8px;
+  --ui-card-spotlight: var(--ui-primary-soft);
+  --knowledge-mask: rgba(255, 255, 255, .8);
+  --knowledge-shadow: 0 16px 48px rgba(20, 29, 37, .18);
+
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  max-width: calc(100vw - 32px);
+  max-height: 88vh;
+  max-height: 88dvh;
+  margin-bottom: 16px;
+  overflow: hidden;
+  border: 1px solid var(--ui-border);
+  border-radius: 16px;
+  color-scheme: light;
+  color: var(--ui-text);
+  background: var(--ui-surface);
+  box-shadow: var(--knowledge-shadow);
+
+  .el-dialog__header {
+    flex: none;
+    border-bottom: 1px solid var(--ui-border);
+    padding: 14px 66px 14px 20px;
+  }
+  .el-dialog__title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--ui-text);
+    font-weight: 650;
+  }
+  .el-dialog__headerbtn {
+    top: 10px;
+    right: 12px;
+    width: 44px;
+    height: 44px;
+    border-radius: 8px;
+    &:hover { background: var(--ui-hover-overlay); }
+    .el-dialog__close { color: var(--ui-text-secondary); }
+  }
+  .el-dialog__body {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    padding: 16px 20px;
+    color: inherit;
+    background: var(--ui-surface);
+  }
+  .el-dialog__footer {
+    flex: none;
+    border-top: 1px solid var(--ui-border);
+    padding: 12px 20px;
+  }
+  .knowledge-dialog-title,
+  .knowledge-dialog-actions { display: flex; align-items: center; gap: 10px; }
+  .knowledge-dialog-actions { justify-content: flex-end; .el-button { margin: 0; } }
+  .knowledge-dialog-icon {
+    display: grid;
+    flex: none;
+    width: 34px;
+    height: 34px;
+    place-items: center;
+    border-radius: 8px;
+    color: var(--ui-primary);
+    background: var(--ui-primary-soft);
+    font-size: 19px;
+  }
+  .knowledge-entry-icon { flex: none; color: var(--ui-text-secondary); font-size: 17px; }
+  .knowledge-dialog-error {
+    margin: 10px 0;
+    font-size: 13px;
+    overflow-wrap: anywhere;
+    color: var(--ui-danger);
+  }
+  .el-button {
+    border-radius: 8px;
+    &.el-button--default {
+      color: var(--ui-text);
+      border-color: var(--ui-border);
+      background: var(--ui-surface-muted);
+      &:hover:not(.is-disabled), &:focus:not(.is-disabled) { background: var(--ui-hover-overlay); }
+    }
+    &.el-button--text {
+      color: var(--ui-primary);
+      background: transparent;
+      border-color: transparent;
+      &:hover:not(.is-disabled), &:focus:not(.is-disabled) {
+        color: var(--ui-primary-hover);
+        background: var(--ui-primary-soft);
+      }
+    }
+    &.el-button--primary {
+      color: var(--ui-on-primary);
+      border-color: var(--ui-primary);
+      background: var(--ui-primary);
+      &:hover:not(.is-disabled), &:focus:not(.is-disabled) {
+        border-color: var(--ui-primary-hover);
+        background: var(--ui-primary-hover);
+      }
+    }
+    &.is-disabled { opacity: .55; }
+  }
+  .el-loading-mask { background: var(--knowledge-mask); }
+  .el-loading-spinner .path { stroke: var(--ui-primary); }
+
+  button:focus-visible, [tabindex]:focus-visible, a:focus-visible {
+    outline: 2px solid var(--ui-primary);
+    outline-offset: -2px;
+  }
+  ::selection { color: var(--ui-on-primary); background: var(--ui-primary); }
+}
+
+:is(body.isDark, html.shellDark) .node-knowledge-dialog.el-dialog {
+  color-scheme: dark;
+  --ui-surface: #25292d;
+  --ui-surface-muted: #1d2125;
+  --ui-text: #eef1f4;
+  --ui-text-secondary: #b2bcc6;
+  --ui-border: #424a51;
+  --ui-border-strong: #77838f;
+  --ui-primary: #7bd8b9;
+  --ui-primary-hover: #a5e9d0;
+  --ui-primary-soft: #2b403b;
+  --ui-on-primary: #112b22;
+  --ui-danger: #ffa3a8;
+  --ui-hover-overlay: #343c43;
+  --knowledge-mask: rgba(29, 33, 37, .78);
+  --knowledge-shadow: 0 16px 48px rgba(0, 0, 0, .48);
+}
+
+.node-knowledge-picker.el-dialog {
+  .picker-hint { margin: 0 0 12px; color: var(--ui-text-secondary); font-size: 13px; line-height: 1.65; }
+  .picker-search .el-input__inner {
+    height: 42px;
+    border-color: var(--ui-border);
+    border-radius: 8px;
+    color: var(--ui-text);
+    background: var(--ui-surface-muted);
+    &::placeholder { color: var(--ui-text-secondary); }
+    &:focus { border-color: var(--ui-primary); box-shadow: 0 0 0 2px var(--ui-primary-soft); }
+  }
+  .picker-search .el-input__icon { color: var(--ui-text-secondary); }
+  .picker-tree {
+    min-height: 152px;
+    max-height: 42vh;
+    max-height: 42dvh;
+    margin-top: 12px;
+    overflow: auto;
+    border: 1px solid var(--ui-border);
+    border-radius: 10px;
+    background: var(--ui-surface-muted);
+    scrollbar-color: var(--ui-border-strong) transparent;
+    scrollbar-width: thin;
+  }
+  .el-tree {
+    padding: 4px;
+    color: var(--ui-text);
+    background: transparent;
+  }
+  .el-tree-node__content {
+    min-height: 42px;
+    height: auto;
+    border-radius: 6px;
+  }
+  .el-tree-node__content:hover,
+  .el-tree-node:focus > .el-tree-node__content { background: var(--ui-hover-overlay); }
+  .el-tree-node[aria-checked='true'] > .el-tree-node__content { background: var(--ui-primary-soft); }
+  .el-tree-node:focus-visible > .el-tree-node__content { outline: 2px solid var(--ui-primary); outline-offset: -2px; }
+  .el-tree-node__expand-icon { color: var(--ui-text-secondary); font-size: 14px; }
+  .el-tree-node__expand-icon.is-leaf { color: transparent; }
+  .el-tree-node__content > .el-checkbox { display: grid; place-items: center; width: 27px; min-height: 42px; margin-right: 4px; }
+  .el-checkbox__inner { width: 16px; height: 16px; border-color: var(--ui-border-strong); background: var(--ui-surface); }
+  .el-checkbox__inner::after { height: 8px; left: 5px; border-color: var(--ui-on-primary); }
+  .el-checkbox__input.is-checked .el-checkbox__inner { background: var(--ui-primary); border-color: var(--ui-primary); }
+  .el-checkbox__input.is-focus .el-checkbox__inner { outline: 2px solid var(--ui-primary); outline-offset: 2px; }
+  .el-checkbox__input.is-disabled .el-checkbox__inner { opacity: .65; }
+  .el-tree__empty-block { min-height: 140px; }
+  .el-tree__empty-text { color: var(--ui-text-secondary); }
+
+  .picker-row {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    align-items: center;
+    gap: 8px;
+    padding: 0 4px 0 2px;
+    .el-button--text { flex: none; min-width: 46px; min-height: 34px; padding: 0 6px; }
+    small { flex: none; color: var(--ui-text-secondary); white-space: nowrap; }
+  }
+  .picker-name {
+    flex: 1;
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.45;
+  }
+  button.picker-name {
+    min-height: 40px;
+    padding: 4px 0;
+    border: 0;
+    color: inherit;
+    background: transparent;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .picker-row-folder .knowledge-entry-icon, .picker-row-more button { color: var(--ui-primary); }
+  .el-tree-node__content:has(> .picker-row-more) > .el-checkbox { visibility: hidden; }
+  .picker-selected { margin-top: 14px; font-size: 13px; }
+  .picker-selection-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    max-height: 98px;
+    overflow: auto;
+    margin: 6px -2px -2px;
+    padding: 2px;
+    list-style: none;
+  }
+  .picker-selected-file {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    max-width: 100%;
+    border: 1px solid var(--ui-border);
+    border-radius: 8px;
+    background: var(--ui-surface-muted);
+  }
+  .picker-selection-name, .picker-remove {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 32px;
+    border: 0;
+    border-radius: 7px;
+    color: var(--ui-text);
+    background: transparent;
+    font: inherit;
+    cursor: pointer;
+    &:hover:not(:disabled) { background: var(--ui-hover-overlay); }
+  }
+  .picker-selection-name {
+    min-width: 0;
+    padding: 0 7px;
+    span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    i { flex: none; color: var(--ui-primary); }
+  }
+  .picker-remove {
+    flex: 0 0 30px;
+    justify-content: center;
+    padding: 0;
+    color: var(--ui-text-secondary);
+    &:disabled { opacity: .5; cursor: default; }
+  }
+}
+
+.node-knowledge-browser.el-dialog {
+  .knowledge-breadcrumb {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    margin-bottom: 8px;
+    color: var(--ui-text-secondary);
+    .el-button { max-width: 100%; margin: 0; padding: 8px; white-space: normal; overflow-wrap: anywhere; }
+    [aria-current='location'] { color: var(--ui-text); font-weight: 650; }
+  }
+  .knowledge-browser-list {
+    min-height: 144px;
+    max-height: 56vh;
+    max-height: 56dvh;
+    overflow: auto;
+    border: 1px solid var(--ui-border);
+    border-radius: 10px;
+    background: var(--ui-surface-muted);
+  }
+  .knowledge-browser-empty { padding: 40px 12px; text-align: center; color: var(--ui-text-secondary); }
+  .knowledge-browser-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-height: 44px;
+    padding: 10px 12px;
+    border: 0;
+    border-bottom: 1px solid var(--ui-border);
+    background: transparent;
+    color: var(--ui-text);
+    text-align: left;
+    cursor: pointer;
+    font: inherit;
+    &:hover, &:focus-visible { background: var(--ui-hover-overlay); }
+    > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+    > small { color: var(--ui-text-secondary); white-space: nowrap; }
+    .el-icon-folder { color: var(--ui-primary); }
+  }
+  .knowledge-browser-more { display: block; width: 100%; min-height: 44px; }
+}
+
+.node-knowledge-details.el-dialog {
+  .details-content { min-height: 120px; }
+  .details-meta { margin: 0 0 6px; color: var(--ui-text-secondary); font-size: 13px; }
+  .el-tabs__item { color: var(--ui-text-secondary); }
+  .el-tabs__item.is-active, .el-tabs__item:hover { color: var(--ui-primary); }
+  .el-tabs__active-bar { background: var(--ui-primary); }
+  .el-tabs__nav-wrap::after { background: var(--ui-border); }
+  .details-blocks {
+    max-height: 55vh;
+    max-height: 55dvh;
+    overflow: auto;
+    section { padding: 12px 0; border-bottom: 1px solid var(--ui-border); }
+    small { color: var(--ui-text-secondary); }
+    pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.65; }
+  }
+  .knowledge-source-preview {
+    height: 56vh;
+    height: 56dvh;
+    min-height: 0;
+    .kb-preview { min-height: 0; }
+    .kb-markdown-box { min-height: 0; }
+  }
+}
+
+@media (max-width: 600px) {
+  .node-knowledge-dialog.el-dialog {
+    .el-dialog__header { padding-left: 12px; }
+    .el-dialog__body { padding: 12px; }
+    .el-dialog__footer { padding: 10px 12px; }
+  }
+  .node-knowledge-picker.el-dialog {
+    .picker-search .el-input__inner { height: 44px; font-size: 16px; }
+    .picker-row small { display: none; }
+  }
+}
+@media (max-width: 600px), (pointer: coarse) {
+  .node-knowledge-picker.el-dialog {
+    .picker-row .el-button--text, .el-tree-node__content, .el-tree-node__content > .el-checkbox,
+    .picker-selection-name, .picker-remove { min-height: 44px; }
+    .picker-remove { flex-basis: 44px; }
+  }
+}

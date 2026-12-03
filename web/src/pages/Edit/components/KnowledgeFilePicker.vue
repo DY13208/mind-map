@@ -1,22 +1,46 @@
 <template>
   <div>
-    <el-dialog title="文件知识库" :visible="visible" append-to-body width="760px" custom-class="node-knowledge-picker" :close-on-click-modal="!busy" :close-on-press-escape="!busy" :show-close="!busy" @close="$emit('close')">
-      <p class="picker-hint">可勾选文件夹或单个文件，最多 {{ maxFiles }} 项。挂载文件夹会包含其子文件夹，后续新增文件会在读取知识时自动纳入；只读取当前有权限查看的文件。</p>
-      <el-input v-model="query" clearable placeholder="搜索文件夹或文件名" prefix-icon="el-icon-search" :disabled="busy" @input="search" />
-      <div v-if="error" class="picker-error" role="alert">{{ error }} <el-button type="text" @click="reload">重试</el-button></div>
-      <div class="picker-tree" v-loading="loading">
-        <el-tree v-if="visible" :key="treeKey" ref="tree" node-key="key" lazy show-checkbox check-strictly :load="loadNode" :props="treeProps" :default-checked-keys="selectedKeys" :expand-on-click-node="false" @check-change="checkFile" @node-click="clickNode">
-          <span slot-scope="{ data, node }" class="picker-row" :class="{ 'picker-row-folder': data.kind !== 'file' }">
-            <i :class="data.kind === 'folder' ? 'el-icon-folder' : data.kind === 'more' ? 'el-icon-more' : 'el-icon-document'" />
-            <span class="picker-name" :title="data.name" @click="data.kind === 'folder' && (node.expanded ? node.collapse() : node.expand())">{{ data.name }}</span>
-            <template v-if="data.kind === 'file'"><small>{{ size(data.size) }}</small><el-button type="text" size="mini" @click.stop="preview(data)">预览</el-button></template>
-            <el-button v-else-if="data.kind === 'folder'" type="text" size="mini" @click.stop="preview(data)">浏览</el-button>
-          </span>
+    <el-dialog title="文件知识库" :visible="visible" append-to-body width="760px" top="6vh" custom-class="node-knowledge-dialog node-knowledge-picker" :close-on-click-modal="!busy" :close-on-press-escape="!busy" :show-close="!busy" @close="$emit('close')">
+      <div slot="title" class="knowledge-dialog-title">
+        <i class="el-icon-notebook-2 knowledge-dialog-icon" aria-hidden="true" />
+        <span class="el-dialog__title">文件知识库</span>
+      </div>
+      <p class="picker-hint">
+        {{ readonly ? '当前为只读权限，可以浏览文件。' : `最多挂载 ${maxFiles} 项。文件夹包含子目录，读取时会自动纳入有权限的新文件。` }}
+      </p>
+      <el-input v-model="query" class="picker-search" clearable placeholder="搜索文件夹或文件名" aria-label="搜索文件夹或文件名" prefix-icon="el-icon-search" :disabled="busy" @input="search" />
+      <div v-if="error" class="knowledge-dialog-error" role="alert">{{ error }} <el-button type="text" @click="reload">重试</el-button></div>
+      <div class="picker-tree" v-loading="loading" :aria-busy="loading ? 'true' : 'false'">
+        <el-tree v-if="visible" :key="treeKey" ref="tree" node-key="key" lazy show-checkbox check-strictly :load="loadNode" :props="treeProps" :indent="12" :empty-text="emptyText" aria-label="可挂载的文件夹和文件" :default-checked-keys="selectedKeys" :expand-on-click-node="false" @check-change="checkFile" @node-click="clickNode">
+          <div slot-scope="{ data, node }" class="picker-row" :class="{ 'picker-row-folder': data.kind === 'folder', 'picker-row-more': data.kind === 'more' }">
+            <i class="knowledge-entry-icon" :class="entryIcon(data)" aria-hidden="true" />
+            <button v-if="data.kind === 'more'" type="button" class="picker-name" :disabled="data.loading" @click.stop="clickNode(data, node)">{{ data.loading ? '正在加载…' : '加载更多…' }}</button>
+            <template v-else>
+              <button v-if="data.kind === 'folder'" type="button" class="picker-name" :title="data.name" :aria-expanded="node.expanded ? 'true' : 'false'" @click.stop="node.expanded ? node.collapse() : node.expand()">{{ data.name }}</button>
+              <span v-else class="picker-name" :title="data.name">{{ data.name }}</span>
+              <small v-if="data.kind === 'file' && data.size != null">{{ size(data.size) }}</small>
+              <el-button type="text" size="mini" :aria-label="`${data.kind === 'folder' ? '浏览' : '预览'} ${data.name}`" @click.stop="preview(data)">{{ data.kind === 'folder' ? '浏览' : '预览' }}</el-button>
+            </template>
+          </div>
         </el-tree>
       </div>
-      <div class="picker-selected"><strong>已选 {{ selectedFiles.length }} 项（文件夹 / 文件）</strong><div v-for="file in selectedFiles" :key="selectionKey(file)" class="picker-selected-file"><el-tag :closable="!busy && !readonly" @close="remove(file)"><a href="#" @click.prevent="preview(file)" :aria-label="`打开${file.kind === 'folder' ? '文件夹' : '文件'} ${file.name || file.fileName}`"><span v-if="file.kind === 'folder'">文件夹：</span>{{ file.name || file.fileName }}</a></el-tag><small v-if="file.kind === 'folder'">含子文件夹 · 自动纳入新增文件</small><el-button v-else type="text" size="mini" @click="preview(file)">预览</el-button></div></div>
-      <p v-if="saveError" class="picker-error" role="alert">{{ saveError }}</p>
-      <span slot="footer"><el-button :disabled="busy" @click="$emit('close')">关闭</el-button><el-button v-if="!readonly" type="primary" :loading="busy" :disabled="selectedFiles.length > maxFiles" @click="$emit('choose', selectedFiles)">保存挂载（{{ selectedFiles.length }}）</el-button></span>
+      <div class="picker-selected">
+        <strong role="status">已选 {{ selectedFiles.length }} 项</strong>
+        <ul v-if="selectedFiles.length" class="picker-selection-list" aria-label="已选文件夹和文件">
+          <li v-for="file in selectedFiles" :key="selectionKey(file)" class="picker-selected-file">
+            <button type="button" class="picker-selection-name" :title="file.name || file.fileName" :aria-label="`打开${file.kind === 'folder' ? '文件夹' : '文件'} ${file.name || file.fileName}`" @click="preview(file)">
+              <i :class="entryIcon(file)" aria-hidden="true" />
+              <span>{{ file.name || file.fileName }}</span>
+            </button>
+            <button v-if="!readonly" type="button" class="picker-remove" :disabled="busy" :aria-label="`移除 ${file.name || file.fileName}`" @click="remove(file)"><i class="el-icon-close" aria-hidden="true" /></button>
+          </li>
+        </ul>
+      </div>
+      <p v-if="saveError" class="knowledge-dialog-error" role="alert">{{ saveError }}</p>
+      <span slot="footer" class="knowledge-dialog-actions">
+        <el-button :disabled="busy" @click="$emit('close')">关闭</el-button>
+        <el-button v-if="!readonly" type="primary" :loading="busy" :disabled="selectedFiles.length > maxFiles" @click="$emit('choose', selectedFiles)">保存挂载（{{ selectedFiles.length }}）</el-button>
+      </span>
     </el-dialog>
     <KnowledgeFileBrowser :entries="previewEntries" :visible="previewVisible" @close="previewVisible = false" />
   </div>
@@ -33,13 +57,26 @@ export default {
   computed: {
     selectedFiles() { return Object.values(this.selected) },
     selectedKeys() { return this.selectedFiles.map(this.selectionKey) },
-    treeProps() { return { label: 'name', isLeaf: data => data.kind !== 'folder', disabled: data => data.kind === 'more' || this.busy || this.readonly } }
+    emptyText() {
+      if (this.loading || this.error) return ''
+      return this.query.trim() ? '未找到匹配的文件夹或文件' : '暂无可挂载的文件夹或文件'
+    },
+    treeProps() {
+      return {
+        label: 'name',
+        isLeaf: data => data.kind !== 'folder',
+        disabled: data => data.kind !== 'more' && (this.busy || this.readonly)
+      }
+    }
   },
   watch: { visible(value) { clearTimeout(this.timer); this.request++; this.previewVisible = false; if (value) { this.query = ''; this.selected = Object.fromEntries(this.attachedFiles.map(file => [this.selectionKey(file), file])); this.reload() } } },
   beforeDestroy() { clearTimeout(this.timer); this.request++ },
   methods: {
     preview(file) { this.previewEntries = [file]; this.previewVisible = true },
     selectionKey(file) { return `${file.kind === 'folder' ? 'folder' : 'file'}:${file.id}` },
+    entryIcon(item) {
+      return item.kind === 'folder' ? 'el-icon-folder' : item.kind === 'more' ? 'el-icon-more' : 'el-icon-document'
+    },
     size: formatSize,
     search() { clearTimeout(this.timer); this.request++; this.timer = setTimeout(this.reload, 300) },
     reload() { this.request++; this.error = ''; this.treeKey++; },
@@ -68,12 +105,13 @@ export default {
     async clickNode(data, node) {
       if (data.kind !== 'more' || data.loading) return
       const request = this.request
-      data.loading = true
+      this.$set(data, 'loading', true)
+      this.error = ''
       try {
         const children = await this.fetchChildren(data.folderId, data.folderCursor, data.fileCursor, data.foldersDone, data.filesDone)
         if (request !== this.request) return
         children.forEach(child => this.$refs.tree.append(child, node.parent.level ? node.parent : null)); this.$refs.tree.remove(data)
-      } catch (error) { this.error = error.message }
+      } catch (error) { if (request === this.request) this.error = error.message || '加载更多文件失败' }
       finally { data.loading = false }
     },
     checkFile(file, checked) {
@@ -89,17 +127,3 @@ export default {
   created() { this.moreSequence = 0 }
 }
 </script>
-<style lang="less">
-.node-knowledge-picker { max-width: calc(100vw - 24px); border-radius: 12px;
-  .el-dialog__body { padding: 12px 20px; }
-  .picker-hint { margin: 0 0 14px; color: var(--ui-text-secondary); line-height: 1.7; font-size: 13px; }
-  .picker-tree { margin-top: 12px; min-height: 180px; max-height: 38vh; overflow: auto; .el-tree-node__content { height: auto; min-height: 42px; } }
-  .picker-row { display: flex; gap: 8px; align-items: center; min-width: 0; flex: 1; padding-right: 8px; }
-  .picker-name { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; line-height: 1.5; }
-  .picker-row small { color: var(--ui-text-secondary); white-space: nowrap; }
-  .picker-error { color: var(--ui-danger, #e64b50); margin-top: 12px; }
-  .picker-selected { margin-top: 14px; max-height: 130px; overflow: auto; strong { display: block; margin-bottom: 6px; font-size: 13px; } }
-  .picker-selected-file { display: flex; gap: 8px; align-items: center; .el-tag { max-width: 80%; overflow: hidden; text-overflow: ellipsis; } }
-  .picker-selected-file a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
-}
-</style>
