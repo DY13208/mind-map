@@ -22,6 +22,7 @@
 
 <script>
 import { ensureBuiltinApprovalAgent } from './builtinApprovalAgent'
+import { hideRedundantUploadPanel } from './hideRedundantUploadPanel'
 import { installScheduleNodePicker } from './scheduleNodePicker'
 const CHROME_STYLE_ID = 'mind-map-ai-chrome'
 
@@ -195,6 +196,7 @@ export default {
             el.style.setProperty('display', 'none', 'important')
           }
         }
+        hideRedundantUploadPanel(doc)
         installScheduleNodePicker(doc)
       }
       hideStockLines()
