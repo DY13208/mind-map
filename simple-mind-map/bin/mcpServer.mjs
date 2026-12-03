@@ -31,7 +31,10 @@ import mcpSubmitGateModule from './mcpSubmitGate.js'
 import mcpHyperlink from './mcpHyperlink.js'
 import performanceDiagnosticsModule from './performanceDiagnostics.js'
 import { createMcpHttpLifecycle } from './mcpHttpDiagnostics.mjs'
-import { installMcpUsage } from './mcpUsage.mjs'
+import { installMcpUsage, tagUsageError } from './mcpUsage.mjs'
+import { buildErrorHint, errorHintText } from './mcpErrorHints.mjs'
+import { looksLikeUid, normalizeSelector, recoverNodeNotFound } from './mcpSelector.mjs'
+import { createMcpErrorLog } from './mcpErrorLog.mjs'
 import mcpWriteGuidance from './mcpWriteGuidance.js'
 import {
   addMapRef as addMapRefOp,
@@ -64,6 +67,8 @@ const MCP_CLIENT_ID =
     .trim()
     .slice(0, 160) || `mcp-${randomUUID()}`
 
+const logMcpError = createMcpErrorLog()
+
 function ok(data) {
   return {
     content: [{ type: 'text', text: JSON.stringify(data) }]
@@ -83,13 +88,17 @@ function okWrite(data, context) {
 }
 
 function fail(err, context) {
-  const guidance = context ? buildWriteGuidance(err, context) : null
+  const guidance = context && context.tool ? buildWriteGuidance(err, context) : null
+  const hint = guidance || err.outcomeUnknown ? null : buildErrorHint(err, context || {})
   const result = {
     isError: true,
-    content: [{ type: 'text', text: (err.message || String(err)) + (guidance ? `\n${guidance.message}` : '') }]
+    content: [{
+      type: 'text',
+      text: (err.message || String(err)) + (guidance ? `\n${guidance.message}` : errorHintText(hint))
+    }]
   }
   if (
-    guidance || err.operationId ||
+    guidance || hint || err.operationId || err.details ||
     err.code === 'MCP_WRITE_BUSY' ||
     err.code === 'MCP_WRITE_QUEUE_TIMEOUT'
   ) {
@@ -110,64 +119,51 @@ function fail(err, context) {
       outcome: err.outcomeUnknown ? 'unknown' : 'rejected',
       outcomeUnknown: !!err.outcomeUnknown,
       ...(err.details ? { details: err.details } : {}),
-      ...(guidance ? { guidance } : {})
+      ...(guidance ? { guidance } : {}),
+      ...(hint ? { hint } : {})
     }
   }
-  return result
+  return tagUsageError(result, err)
+}
+
+function jsonFail(err, fallbackCode, hint = buildErrorHint(err)) {
+  return tagUsageError({
+    isError: true,
+    content: [
+      {
+        type: 'text',
+        text: JSON.stringify({
+          ok: false,
+          code: err.code || fallbackCode,
+          error: err.message || String(err),
+          statusCode: err.statusCode || 0,
+          ...(err.details ? { details: err.details } : {}),
+          ...(hint ? { hint } : {})
+        })
+      }
+    ]
+  }, { code: err.code || fallbackCode })
 }
 
 function historyFail(err) {
-  return {
-    isError: true,
-    content: [
-      {
-        type: 'text',
-        text: JSON.stringify({
-          ok: false,
-          code: err.code || 'HISTORY_ERROR',
-          error: err.message || String(err),
-          statusCode: err.statusCode || 0,
-          ...(err.details ? { details: err.details } : {})
-        })
-      }
-    ]
-  }
+  return jsonFail(err, 'HISTORY_ERROR')
 }
 
 function attachmentDeleteFail(err) {
-  return {
-    isError: true,
-    content: [
-      {
-        type: 'text',
-        text: JSON.stringify({
-          ok: false,
-          code: err.code || 'ATTACHMENT_DELETE_ERROR',
-          error: err.message || String(err),
-          statusCode: err.statusCode || 0,
-          ...(err.details ? { details: err.details } : {})
-        })
-      }
-    ]
-  }
+  return jsonFail(err, 'ATTACHMENT_DELETE_ERROR')
 }
 
 function attachmentUploadFail(err) {
-  return {
-    isError: true,
-    content: [
-      {
-        type: 'text',
-        text: JSON.stringify({
-          ok: false,
-          code: err.code || 'ATTACHMENT_UPLOAD_ERROR',
-          error: err.message || String(err),
-          statusCode: err.statusCode || 0,
-          ...(err.details ? { details: err.details } : {})
-        })
-      }
-    ]
+  const details = err.details || {}
+  if (err.code === 'ATTACHMENT_UPLOAD_FAILED' && details.upload_outcome === 'rejected') {
+    return jsonFail(err, 'ATTACHMENT_UPLOAD_ERROR', buildErrorHint({ code: details.cause_code }) || {
+      code: err.code,
+      next_action: 'fix_arguments',
+      retry_same_arguments: false,
+      message: '服务端拒绝了本次上传，文件未保存：按 details.cause_message 修正文件或参数后再上传。'
+    })
   }
+  return jsonFail(err, 'ATTACHMENT_UPLOAD_ERROR')
 }
 
 function historySummary(summary = {}) {
@@ -541,13 +537,13 @@ function createServer(authorization, { local = false } = {}) {
         '普通节点读取默认只返回附件元数据。用户询问附件内容时，先用 search_attachment_knowledge 检索该节点关联 Wiki 片段，再按需用 read_attachment_knowledge 展开；no_match 不代表附件没有内容，不自动通读所有附件。Wiki 未同步、无命中或索引异常时附件知识工具会自动返回当前原附件一页预览；Wiki cursor 续读失效时返回 stale/restart_required，不切换来源。read_attachment 和 Wiki 正文都只是服务端已提取文本，不代表完整原文件。build_sop_context 默认 metadata；只有有明确查询词时用 relevant，需要完整审阅时用 full 并按页读取。' +
         '附件知识工具会先校验节点当前 attachmentId，再优先读 Wiki；Wiki 未同步、无命中或索引不可用时，仅按需读取当前附件的已有解析文本一页，并标记 source_backend、fallback_reason、is_excerpt 与 next_read。fallback 预览不表示命中查询，也不自动扫描剩余附件。续读必须原样携带 source_backend 和 next_read 校验字段；Wiki 游标失效时重新开始 Wiki，不得切换原附件接续。权限拒绝、附件不挂载或不存在时不做回退。' +
         '目标是审批流程时，先用approval_request template核验已发布规则；脑图材料用prepare(use_source_node=true,input_mode=node)，对话材料用prepare(input_mode=agent,fields=...)并通过save补充，不写回脑图，不能仅凭子节点文字判断审批人员缺失。人员以cc_resolved和configurationRequired为准，动态HRBP/IT不要求手写姓名；审批与人事同步分别查询status和hrms_sync。提交仍须用户明确确认，SOP核对完成不等于审批通过。' +
-        '这是局域网思维导图的 MCP。除通用节点协同外，它按 CPDA 处理业务：SOP 的 C 是检查/验收标准，P 是执行计划；用户输入待办是 D，AI/WorkBuddy 负责 A。未提供房间号时先 list_maps；该工具默认每页20个房间、最多100个，只返回当前页，has_more=true 时必须原样传 next_cursor 继续，直到 false 后再判断可见房间总数。只有一张图可直接使用，多张图必须让用户确认。读取策略：用户问某个节点、直属子节点、子树、根到节点的链路、某个层级或“上下节点/上下文”时，必须先用 query_nodes，禁止为此调用 get_map；get_map 只用于用户明确要求整图概览/完整大纲。“上”用 scope=path 读取根到目标的链路；要看同级关系，先从目标返回的 parent_uid 定位父节点，再用 scope=children 读取父节点的直属子节点；“下”用 scope=children，需全部后代用 scope=subtree。query_nodes 返回 has_more=true 时必须原样传 next_cursor 继续，直到 false；同名或 fuzzy 候选只展示候选和路径，不可擅自选择。需要完整读取整间房间时只调用一次 export_room_tree，禁止用反复 query_nodes 拼整图。该工具在服务端读完快照；complete 为 true 才表示整图已读完。节点超过 500 时响应只含 export_path 和摘要，完整内容在该文件里；打不开文件时用 read_room_export 按 offset 读这份导出，不要回到 query_nodes。complete 为 false 时查看 incomplete_reason，不得声称已读完。历史版本只提供元数据和新增、修改、删除、移动计数，不提供历史脑图正文。回滚必须依次调用 list_versions、get_version，向用户展示目标版本和变更摘要并获得明确确认，再用列表返回的 currentRevision 调用 restore_version；RESTORE_CONFLICT 后必须重新查询并再次确认，禁止自动重试。Agent审批材料附件只用create_approval_upload_ticket和upload_approval_attachment，归属本次申请、不得挂脑图节点；以下通用节点附件规则不适用于审批材料。附件（与网页工具栏「附件」同一套能力）：生成或拿到普通节点产物后必须调用 upload_attachment 挂到目标节点，节点会出现可点击回形针图标；禁止只把本机路径、挂载说明、「请拖到节点」写进 text/note；禁止用 update_node 的 note 代替挂载。节点超链接在 query_nodes 的 data.hyperlink 和 data.hyperlinkTitle；新增、修改或批量写入时必须原样传回这两个字段，空字符串表示清除。只复制 text/note 会丢掉超链接。upload_attachment 优先 file_path（WorkBuddy 目录或 ./output），否则 content_base64 / source_url。已有附件用 list_attachments / read_attachment；attachmentExtractedText 只是截断预览。子脑图（节点 data.mapRef）：添加用 add_map_ref（可绑定整图或定位到目标节点并镜像植入子树），编辑用 update_map_ref，移除用 remove_map_ref（只清引用、保留本地子节点）；禁止用 update_node 直接手写 mapRef JSON 代替上述工具。处理任务时先 prepare_todo，按 P 执行并在对话中展示缺失信息、进度、错误和人工事项；只有全部 C 通过后才能 complete_todo。未完成的任务始终留在「待办」，完成后才移入「已完成」。不得把过程日志写入导图。单节点意图使用对应单项工具；已知多节点意图必须用 apply_nodes，只有 V2、事件桥、MCP Direct 和房间节点表就绪时可用；能力不可用时报告具体原因并停止，不得循环单项请求代替批量。修改前在既有 query_nodes 中传 include_write_hints=true，按所改字段组复制 write_hints.update 的对象到 expected；点号键保持完整，顶层 version 不能替代字段版本。整批一次请求、有成功修改时版本只加 1、全部失败时不增加版本；检查 outcome 和每项 items；超过 100 项分批提交，逐批核对结果。失败依赖项暂停；遇到 REPLACE_CONFLICT 或 PRECONDITION_REQUIRED 必须报告冲突并等待用户后续指示，禁止自动读取最新条件后重写旧内容。其他失败核实后使用新操作 ID 补处理；不要循环 add_node、update_node 或 delete_node。AI 可以 propose_sop_improvement，但未经用户明确确认不得 apply，也不得借通用节点工具绕过确认修改 SOP。移动节点使用 move_node 的 uid 和 parent_uid，保持原 UID，禁止删除后新增模拟移动。isError 不代表肯定没有写入：outcome=unknown 或 outcomeUnknown=true 表示结果未知，使用原 operation_id、原内容和 base_revision 核实重放，禁止换新 ID 重复新增；确定拒绝或全部失败也不得声称已完成。节点评论用 list_node_comments（单个节点）或 list_comments（全图，可按未解决、@某人、时间筛选并分页）读取；用 add_comment、reply_comment、delete_comment、resolve_comment 写入，禁止用 update_node 或 apply_nodes 直接改 comments 字段。'
+        '这是局域网思维导图的 MCP。除通用节点协同外，它按 CPDA 处理业务：SOP 的 C 是检查/验收标准，P 是执行计划；用户输入待办是 D，AI/WorkBuddy 负责 A。未提供房间号时先 list_maps；该工具默认每页20个房间、最多100个，只返回当前页，has_more=true 时必须原样传 next_cursor 继续，直到 false 后再判断可见房间总数。只有一张图可直接使用，多张图必须让用户确认。读取策略：用户问某个节点、直属子节点、子树、根到节点的链路、某个层级或“上下节点/上下文”时，必须先用 query_nodes，禁止为此调用 get_map；get_map 只用于用户明确要求整图概览/完整大纲。“上”用 scope=path 读取根到目标的链路；要看同级关系，先从目标返回的 parent_uid 定位父节点，再用 scope=children 读取父节点的直属子节点；“下”用 scope=children，需全部后代用 scope=subtree。query_nodes 返回 has_more=true 时必须原样传 next_cursor 继续，直到 false；同名或 fuzzy 候选只展示候选和路径，不可擅自选择。需要完整读取整间房间时只调用一次 export_room_tree，禁止用反复 query_nodes 拼整图。该工具在服务端读完快照；complete 为 true 才表示整图已读完。节点超过 500 时响应只含 export_path 和摘要，完整内容在该文件里；打不开文件时用 read_room_export 按 offset 读这份导出，不要回到 query_nodes。complete 为 false 时查看 incomplete_reason，不得声称已读完。历史版本只提供元数据和新增、修改、删除、移动计数，不提供历史脑图正文。回滚必须依次调用 list_versions、get_version，向用户展示目标版本和变更摘要并获得明确确认，再用列表返回的 currentRevision 调用 restore_version；RESTORE_CONFLICT 后必须重新查询并再次确认，禁止自动重试。Agent审批材料附件只用create_approval_upload_ticket和upload_approval_attachment，归属本次申请、不得挂脑图节点；以下通用节点附件规则不适用于审批材料。附件（与网页工具栏「附件」同一套能力）：生成或拿到普通节点产物后必须调用 upload_attachment 挂到目标节点，节点会出现可点击回形针图标；禁止只把本机路径、挂载说明、「请拖到节点」写进 text/note；禁止用 update_node 的 note 代替挂载。节点超链接在 query_nodes 的 data.hyperlink 和 data.hyperlinkTitle；新增、修改或批量写入时必须原样传回这两个字段，空字符串表示清除。只复制 text/note 会丢掉超链接。upload_attachment 优先 file_path（WorkBuddy 目录或 ./output），否则 content_base64 / source_url。已有附件用 list_attachments / read_attachment；attachmentExtractedText 只是截断预览。子脑图（节点 data.mapRef）：添加用 add_map_ref（可绑定整图或定位到目标节点并镜像植入子树），编辑用 update_map_ref，移除用 remove_map_ref（只清引用、保留本地子节点）；禁止用 update_node 直接手写 mapRef JSON 代替上述工具。处理任务时先 prepare_todo，按 P 执行并在对话中展示缺失信息、进度、错误和人工事项；只有全部 C 通过后才能 complete_todo。未完成的任务始终留在「待办」，完成后才移入「已完成」。不得把过程日志写入导图。单节点意图使用对应单项工具；已知多节点意图必须用 apply_nodes，只有 V2、事件桥、MCP Direct 和房间节点表就绪时可用；能力不可用时报告具体原因并停止，不得循环单项请求代替批量。修改前在既有 query_nodes 中传 include_write_hints=true，按所改字段组复制 write_hints.update 的对象到 expected；点号键保持完整，顶层 version 不能替代字段版本。整批一次请求、有成功修改时版本只加 1、全部失败时不增加版本；检查 outcome 和每项 items；超过 100 项分批提交，逐批核对结果。失败依赖项暂停；遇到 REPLACE_CONFLICT 或 PRECONDITION_REQUIRED 必须报告冲突并等待用户后续指示，禁止自动读取最新条件后重写旧内容。其他失败核实后使用新操作 ID 补处理；不要循环 add_node、update_node 或 delete_node。AI 可以 propose_sop_improvement，但未经用户明确确认不得 apply，也不得借通用节点工具绕过确认修改 SOP。移动节点使用 move_node 的 uid 和 parent_uid，保持原 UID，禁止删除后新增模拟移动。isError 不代表肯定没有写入：outcome=unknown 或 outcomeUnknown=true 表示结果未知，使用原 operation_id、原内容和 base_revision 核实重放，禁止换新 ID 重复新增；确定拒绝或全部失败也不得声称已完成。节点评论用 list_node_comments（单个节点）或 list_comments（全图，可按未解决、@某人、时间筛选并分页）读取；用 add_comment、reply_comment、delete_comment、resolve_comment 写入，禁止用 update_node 或 apply_nodes 直接改 comments 字段。失败结果末尾的「[错误码] 提示」或 hint 字段说明了修正方法：retry_same_arguments=false 时禁止用相同参数重试，按提示修正参数或先调用 next_call；同一错误连续出现两次就停止并向用户报告。'
     }
   )
 
   installMcpUsage(server, events => api('/api/usage/mcp', {
     method: 'POST', body: JSON.stringify({ events }), timeoutMs: 3000
-  }))
+  }), { onError: logMcpError || undefined })
   registerLeaveTools(server, { api, z, ok, fail })
   registerApprovalTools(server, {
     api, z, ok, fail,
@@ -861,15 +857,15 @@ function createServer(authorization, { local = false } = {}) {
     '所有定向阅读的首选且必用工具：某节点、直属子节点、子树、根到目标路径或指定层级都在此读取，不得改用 get_map。selector 用 uid、精确名称或完整路径数组定位；scope 可只读节点、直属子节点、目标子树、根到目标链路，或指定绝对/相对层级。名称 fuzzy 只返回候选，不会擅自选择。超大结果请使用 next_cursor 分页继续。修改前可传 include_write_hints=true，返回 items[i].write_hints.update.text/note/hyperlink，可将对应对象直接用作 expected；提示不代表写权限，内容分片仍须读完。顶层 version 是房间修订号，字段版本位于 data.__fv。不会修改导图。',
     {
       room_key: z.string().describe('房间号'),
-      selector: z
+      selector: z.preprocess(normalizeSelector, z
         .object({
           type: z.enum(['uid', 'name', 'path']).describe('定位方式'),
           value: z.string().describe('uid 或节点名称；path 类型不使用').optional(),
           segments: z.array(z.string()).describe('从根到目标的完整名称路径；仅 path 使用').optional(),
           match: z.enum(['exact', 'fuzzy']).describe('名称匹配方式，默认 exact；fuzzy 只返回候选').optional()
         })
-        .describe('目标节点。scope=level 且 level_mode=absolute 时省略')
-        .optional(),
+        .describe('目标节点，例如 {"type":"uid","value":"<uid>"}。除 scope=level 且 level_mode=absolute 外都必须提供')
+        .optional()),
       scope: z
         .enum(['self', 'children', 'subtree', 'path', 'level'])
         .describe('self=目标自身；children=直属子节点；subtree=目标及后代；path=根到目标；level=层级节点'),
@@ -888,16 +884,22 @@ function createServer(authorization, { local = false } = {}) {
       cursor: z.string().describe('上次返回的 next_cursor，用于继续读取').optional()
     },
     async ({ room_key, ...body }) => {
+      const runQuery = query => api(`/api/files/${encodeURIComponent(room_key)}/nodes/query`, {
+        method: 'POST',
+        body: JSON.stringify({ ...query, attachment_content: query.attachment_content || 'metadata' }),
+        timeoutMs: 25000
+      })
       try {
-        return ok(
-          await api(`/api/files/${encodeURIComponent(room_key)}/nodes/query`, {
-            method: 'POST',
-            body: JSON.stringify({ ...body, attachment_content: body.attachment_content || 'metadata' }),
-            timeoutMs: 25000
-          })
-        )
+        return ok(await runQuery(body))
       } catch (err) {
-        return fail(err)
+        const recovered = await recoverNodeNotFound(err, body, runQuery)
+        if (recovered) return ok(recovered)
+        const uid = body.selector && body.selector.type === 'uid' ? body.selector.value : ''
+        return fail(err, err.code === 'MISSING_SELECTOR' ? {
+          nextCall: { tool: 'query_nodes', args: { room_key, selector: { type: 'name', value: '<节点名称>', match: 'fuzzy' }, scope: 'self' } }
+        } : err.code === 'NODE_NOT_FOUND' && uid ? {
+          nextCall: { tool: 'query_nodes', args: { room_key, scope: 'level', level_mode: 'absolute', level: 1 } }
+        } : undefined)
       }
     }
   )
@@ -2058,7 +2060,7 @@ function createServer(authorization, { local = false } = {}) {
 
   server.tool(
     'delete_node',
-    '删除节点及其全部子节点。不能删根节点。成功只返回 uid，不返回整图。',
+    '删除节点及其全部子节点。不能删根节点。必须先调用 query_nodes(selector={"type":"uid","value":"<uid>"}, scope="self", include_subtree_token=true)，再把返回的 uid 和 subtree_token 作为 expected 传入；缺少时会被拒绝。成功只返回 uid，不返回整图。',
     {
       room_key: z.string().describe('房间号'),
       node: z.string().describe('节点 uid 或文字路径'),
@@ -2092,7 +2094,20 @@ function createServer(authorization, { local = false } = {}) {
           )
         )
       } catch (err) {
-        return fail(err)
+        const uid = String((expected && expected.uid) || node || '')
+        return fail(err, {
+          tool: 'delete_node',
+          args: { op: 'delete', expected },
+          nextCall: /^PRECONDITION_/.test(String(err.code || '')) ? {
+            tool: 'query_nodes',
+            args: {
+              room_key,
+              selector: { type: looksLikeUid(uid) ? 'uid' : 'name', value: uid },
+              scope: 'self',
+              include_subtree_token: true
+            }
+          } : undefined
+        })
       }
     }
   )

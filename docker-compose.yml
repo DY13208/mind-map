@@ -206,6 +206,8 @@ services:
       WORKBUDDY_MOUNT: /workbuddy
       WORKBUDDY_HOST_DIR: ${WORKBUDDY_HOST_DIR:-./data/workbuddy}
       MINDMAP_EXPORT_DIR: /app/.tmp/mindmap-exports
+      # MCP 失败调用（工具、错误码、消息、耗时）写入宿主机 ./data/logs，容器重建不丢
+      MCP_ERROR_LOG_DIR: /app/logs
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
@@ -219,6 +221,7 @@ services:
       # WorkBuddy 产物目录（默认仓库内 ./data/workbuddy；本机可在 .env 改成真实 WorkBuddy 路径）
       - ${WORKBUDDY_HOST_DIR:-./data/workbuddy}:/workbuddy:ro
       - ./.tmp/mindmap-exports:/app/.tmp/mindmap-exports
+      - ./data/logs:/app/logs
       - mind-map-openclaw:/openclaw-data:ro
       # Start-Docker 自动注入的 OpenClaw Token 等（gitignore）
       - ./docker/runtime-config.local.js:/usr/share/nginx/html/runtime-config.js:ro

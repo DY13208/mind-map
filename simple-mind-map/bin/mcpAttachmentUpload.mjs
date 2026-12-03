@@ -77,7 +77,20 @@ export function remapAttachmentFilePath(filePath, env = process.env) {
     return path.posix.join('/app/output', outMatch[1])
   }
 
+  // A host WorkBuddy path whose prefix differs from WORKBUDDY_HOST_DIR (another drive or user).
+  const wbMatch = forward.match(/(?:^|\/)workbuddy\/(.+)$/i)
+  if (wbMatch && /^(?:[a-z]:\/|\/(?:users|home|mnt)\/)/i.test(forward)) {
+    return path.posix.join(mount, wbMatch[1])
+  }
+
   return raw
+}
+
+function uploadInputError(message, code) {
+  const error = new Error(message)
+  error.code = code
+  error.statusCode = 400
+  return error
 }
 
 /**
@@ -102,30 +115,35 @@ export async function resolveAttachmentUploadInput(input = {}) {
   if (uploadId) {
     ticket = getUploadTicket(uploadId)
     if (!ticket) {
-      throw new Error(
-        `上传票据 ${uploadId} 不存在或已过期，请重新调用 create_upload_ticket`
+      throw uploadInputError(
+        `上传票据 ${uploadId} 不存在或已过期，请重新调用 create_upload_ticket`,
+        'UPLOAD_TICKET_INVALID'
       )
     }
     if (!ticket.receivedAt) {
-      throw new Error(
-        `上传票据 ${uploadId} 尚未收到文件，请先把字节直传到 /mcp-upload/${uploadId}`
+      throw uploadInputError(
+        `上传票据 ${uploadId} 尚未收到文件，请先把字节直传到 /mcp-upload/${uploadId}`,
+        'UPLOAD_TICKET_PENDING'
       )
     }
     if (roomKey && ticket.roomKey && roomKey !== ticket.roomKey) {
-      throw new Error(
-        `上传票据绑定的房间是 ${ticket.roomKey}，与本次 room_key=${roomKey} 不一致`
+      throw uploadInputError(
+        `上传票据绑定的房间是 ${ticket.roomKey}，与本次 room_key=${roomKey} 不一致`,
+        'UPLOAD_TICKET_MISMATCH'
       )
     }
     const nodeRef = String(input.node || input.node_uid || '').trim()
     if (nodeRef && ticket.nodeRef && nodeRef !== ticket.nodeRef) {
-      throw new Error(
-        `上传票据绑定的节点是 ${ticket.nodeRef}，与本次 node=${nodeRef} 不一致`
+      throw uploadInputError(
+        `上传票据绑定的节点是 ${ticket.nodeRef}，与本次 node=${nodeRef} 不一致`,
+        'UPLOAD_TICKET_MISMATCH'
       )
     }
     const buf = await readTicketBytes(ticket)
     if (buf.length > MAX_MCP_UPLOAD_BYTES) {
-      throw new Error(
-        `文件过大（${buf.length} 字节，上限 ${MAX_MCP_UPLOAD_BYTES}），请改用较小文件`
+      throw uploadInputError(
+        `文件过大（${buf.length} 字节，上限 ${MAX_MCP_UPLOAD_BYTES}），请改用较小文件`,
+        'UPLOAD_FILE_TOO_LARGE'
       )
     }
     contentBase64 = buf.toString('base64')
@@ -133,21 +151,30 @@ export async function resolveAttachmentUploadInput(input = {}) {
     if (!mimeType) mimeType = ticket.mimeType || ''
   } else if (filePath) {
     let buf
-    try {
-      buf = await fs.readFile(filePath)
-    } catch (err) {
-      const msg = err && err.code === 'ENOENT' ? '文件不存在' : '无法读取文件'
+    let readError
+    for (const candidate of [...new Set([filePath, filePathRaw])]) {
+      try {
+        buf = await fs.readFile(candidate)
+        break
+      } catch (err) {
+        if (!readError || readError.code === 'ENOENT') readError = err
+      }
+    }
+    if (!buf) {
+      const missing = !readError || readError.code === 'ENOENT' || readError.code === 'ENOTDIR'
       const hint =
         filePath !== filePathRaw
           ? `（已映射 ${filePathRaw} → ${filePath}）`
           : ''
-      throw new Error(
-        `${msg}: ${filePath}${hint}。Docker 下请把产物放到 WorkBuddy 目录或 ./output，或改传 content_base64`
+      throw uploadInputError(
+        `${missing ? '文件不存在' : '无法读取文件'}: ${filePath}${hint}。Docker 下请把产物放到 WorkBuddy 目录或 ./output；文件在 Agent 本机时改用 create_upload_ticket 直传，或改传 content_base64`,
+        missing ? 'UPLOAD_FILE_NOT_FOUND' : 'UPLOAD_FILE_UNREADABLE'
       )
     }
     if (buf.length > MAX_MCP_UPLOAD_BYTES) {
-      throw new Error(
-        `文件过大（${buf.length} 字节，上限 ${MAX_MCP_UPLOAD_BYTES}），请改用较小文件`
+      throw uploadInputError(
+        `文件过大（${buf.length} 字节，上限 ${MAX_MCP_UPLOAD_BYTES}），请改用较小文件`,
+        'UPLOAD_FILE_TOO_LARGE'
       )
     }
     contentBase64 = buf.toString('base64')
@@ -160,12 +187,16 @@ export async function resolveAttachmentUploadInput(input = {}) {
   } else if (contentBase64) {
     const approx = Math.floor((contentBase64.replace(/\s/g, '').length * 3) / 4)
     if (approx > MAX_MCP_UPLOAD_BYTES) {
-      throw new Error(
-        `content_base64 过大（约 ${approx} 字节，上限 ${MAX_MCP_UPLOAD_BYTES}）`
+      throw uploadInputError(
+        `content_base64 过大（约 ${approx} 字节，上限 ${MAX_MCP_UPLOAD_BYTES}）`,
+        'UPLOAD_FILE_TOO_LARGE'
       )
     }
   } else if (!sourceUrl) {
-    throw new Error('请提供 file_path、content_base64 或 source_url 之一')
+    throw uploadInputError(
+      '请提供 file_path、content_base64、source_url 或 upload_id 之一',
+      'UPLOAD_SOURCE_REQUIRED'
+    )
   }
 
   if (!fileName) {
@@ -349,6 +380,14 @@ function attachmentWorkflowError(message, code, details, cause) {
   )
 }
 
+// Server-side parsing (PDF/OCR) grows with size; URL sources also include the download.
+export function attachmentUploadTimeoutMs(uploadBody = {}) {
+  const base64Length = String(uploadBody.contentBase64 || '').length
+  if (!base64Length) return uploadBody.sourceUrl ? 180000 : 120000
+  const megabytes = (base64Length * 3) / 4 / (1024 * 1024)
+  return Math.round(Math.min(300000, Math.max(120000, 60000 + megabytes * 10000)))
+}
+
 function wait(ms) {
   return new Promise(resolve => setTimeout(resolve, ms))
 }
@@ -465,7 +504,7 @@ export async function uploadAttachmentAndMountNode({
       {
         method: 'POST',
         body: JSON.stringify(uploadBody),
-        timeoutMs: 120000
+        timeoutMs: attachmentUploadTimeoutMs(uploadBody)
       }
     )
   } catch (error) {

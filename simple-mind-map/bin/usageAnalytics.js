@@ -5,6 +5,7 @@ const SOURCES = new Set(['human', 'mcp', 'unknown'])
 const KINDS = new Set(['visit', 'edit', 'tool'])
 const ID = /^[a-zA-Z0-9_.:@/-]{1,160}$/
 const UUID = /^[a-f0-9-]{36}$/i
+const ERROR_CODE = /^[A-Z][A-Z0-9_]{1,79}$/
 let pool, timer, flushing, starting
 const queue = []
 
@@ -15,6 +16,7 @@ async function initialize(db) {
     outcome text not null, duration_ms integer, created_at timestamptz not null default now(),
     check (source in ('human','mcp','unknown')), check (kind in ('visit','edit','tool'))
   )`)
+  await db.query(`alter table wcpd_usage_events add column if not exists error_code text`)
   await db.query(`create index if not exists wcpd_usage_time_idx on wcpd_usage_events(created_at desc)`)
   await db.query(`create index if not exists wcpd_usage_user_time_idx on wcpd_usage_events(user_id, created_at desc)`)
   await db.query(`create table if not exists wcpd_usage_state (id boolean primary key default true check(id), started_at timestamptz not null default now())`)
@@ -27,9 +29,11 @@ function sanitize(input) {
   if (room && !ID.test(room)) return null
   const key = String(input.eventKey || randomUUID())
   if (!/^[a-zA-Z0-9_.:@/-]{1,240}$/.test(key)) return null
+  const outcome = input.outcome === 'error' ? 'error' : 'success'
+  const code = String(input.errorCode || '')
   return { event_key: key, user_id: String(input.userId), source: input.source,
-    kind: input.kind, action: input.action, room_key: room,
-    outcome: input.outcome === 'error' ? 'error' : 'success',
+    kind: input.kind, action: input.action, room_key: room, outcome,
+    error_code: outcome === 'error' && ERROR_CODE.test(code) ? code : null,
     duration_ms: Number.isFinite(input.durationMs) ? Math.max(0, Math.min(86400000, Math.round(input.durationMs))) : null,
     created_at: new Date().toISOString() }
 }
@@ -45,10 +49,10 @@ async function flush() {
   if (!pool || flushing || !queue.length) return flushing
   const batch = queue.splice(0, 500)
   flushing = pool.query(`insert into wcpd_usage_events
-    (event_key,user_id,source,kind,action,room_key,outcome,duration_ms,created_at)
-    select event_key,user_id,source,kind,action,room_key,outcome,duration_ms,created_at
+    (event_key,user_id,source,kind,action,room_key,outcome,error_code,duration_ms,created_at)
+    select event_key,user_id,source,kind,action,room_key,outcome,error_code,duration_ms,created_at
     from jsonb_to_recordset($1::jsonb) as e(event_key text,user_id text,source text,kind text,action text,
-      room_key text,outcome text,duration_ms integer,created_at timestamptz)
+      room_key text,outcome text,error_code text,duration_ms integer,created_at timestamptz)
     on conflict(event_key) do nothing`, [JSON.stringify(batch)])
     .catch(() => { queue.unshift(...batch.slice(0, Math.max(0, 5000 - queue.length))); console.warn('[usage] persistence delayed') })
     .finally(() => { flushing = null })
@@ -108,7 +112,7 @@ async function historyMetadata(db){
 }
 async function report(db, params) {
   const f = filters(params), args = [f.days, f.user, f.source, f.startDate, f.endDate]
-  const [summary, daily, users, actions, state, hourly, userCount, topUsers, assets, history] = await Promise.all([
+  const [summary, daily, users, actions, state, hourly, userCount, topUsers, assets, history, errorCodes] = await Promise.all([
     db.query(`select count(*) filter(where kind='visit' and source='human')::int as visits,
       count(*) filter(where kind='edit' and source='human')::int as human_edits,
       count(*) filter(where kind='edit' and source='mcp')::int as mcp_edits,
@@ -172,17 +176,27 @@ async function report(db, params) {
       from wcpd_usage_events where ${WHERE} and room_key<>'' group by room_key)
       select a.*,coalesce(r.title,a.room_key) as title from ranked a left join rooms r on r.room_key=a.room_key
       order by a.events desc,a.room_key limit 50`,args),
-    historyMetadata(db)
+    historyMetadata(db),
+    db.query(`select source,kind,action,coalesce(error_code,'UNRECORDED') as code,count(*)::int as count
+      from wcpd_usage_events where ${WHERE} and outcome='error'
+      group by 1,2,3,4 order by count(*) desc limit 200`, args)
   ])
+  const codesByAction = new Map()
+  for (const r of errorCodes.rows) {
+    const key = `${r.source}\u0000${r.kind}\u0000${r.action}`
+    if (!codesByAction.has(key)) codesByAction.set(key, [])
+    codesByAction.get(key).push({ code: r.code, count: r.count })
+  }
+  const actionRows = actions.rows.map(r => ({ ...r, error_codes: codesByAction.get(`${r.source}\u0000${r.kind}\u0000${r.action}`) || [] }))
   return { ...f, timezone: TZ, startedAt: state.rows[0]?.started_at, today: state.rows[0]?.today,
     summary: summary.rows[0], daily: daily.rows, users: users.rows, usersTotal: userCount.rows[0]?.total || 0,
-    actions: actions.rows, hourly: hourly.rows, topUsers:topUsers.rows, assets:assets.rows, history, dataSource:'recorded_events' }
+    actions: actionRows, hourly: hourly.rows, topUsers:topUsers.rows, assets:assets.rows, history, dataSource:'recorded_events' }
 }
 async function timeline(db, params) {
   const f = filters(params), args = [f.days, f.user, f.source, f.startDate, f.endDate]
   const action = String(params.get('action') || '').slice(0, 160), room = String(params.get('room') || '').slice(0,160)
   const result = await db.query(`select e.user_id,coalesce(u.name,e.user_id) as user_name,e.source,e.kind,e.action,
-    e.room_key,r.title as map_title,e.outcome,e.duration_ms,e.created_at
+    e.room_key,r.title as map_title,e.outcome,e.error_code,e.duration_ms,e.created_at
     from (select * from wcpd_usage_events where ${WHERE} and ($7::text='' or action=$7) and ($8::text='' or room_key=$8) order by created_at desc,event_key desc limit 51 offset $6) e
     left join wecom_users u on u.user_id=e.user_id left join rooms r on r.room_key=e.room_key
     order by e.created_at desc,e.event_key desc`, args.concat(f.offset, action, room))
@@ -227,7 +241,8 @@ async function handleApi(req, res, pathname, deps) {
     for (const event of body.events) {
       if (!event || !UUID.test(String(event.id || '')) || !ID.test(String(event.tool || ''))) continue
       if (record({ userId: user.id, source: 'mcp', kind: 'tool', action: event.tool,
-        roomKey: event.roomKey, eventKey: 'tool:' + event.id, outcome: event.outcome, durationMs: event.durationMs })) accepted++
+        roomKey: event.roomKey, eventKey: 'tool:' + event.id, outcome: event.outcome,
+        errorCode: event.errorCode, durationMs: event.durationMs })) accepted++
     }
     return reply(202, { accepted })
   }
