@@ -9,6 +9,10 @@ const DEFAULT_BYTE_LIMIT = 20 * 1024
 const QUERY_TIMEOUT_MS = 20000
 const MAX_CANDIDATES = 200
 const RESPONSE_CURSOR_RESERVE_BYTES = 768
+const SUMMARY_TITLE_BYTES = 256
+const SUMMARY_PATH_LABEL_BYTES = 128
+const SUMMARY_PATH_BYTES = 768
+const SUMMARY_OMITTED_FIELD = 'data.*(except text)'
 const WRITE_HINT_WARNINGS = Symbol('nodeQuery.writeHintWarnings')
 const LEGACY_SNAPSHOT_WARNING = 'legacy_snapshot_fallback：该导图尚未建立 room_nodes，已使用兼容快照读取'
 
@@ -38,6 +42,37 @@ function compactPathLabel(value) {
   return `${utf8Chunk(plain, 509).value}…`
 }
 
+function summaryTitle(text, limit) {
+  if (text.length <= limit && jsonBytes(text) - 2 <= limit) {
+    return { text, text_truncated: false }
+  }
+  return { text: `${utf8Chunk(text, limit - 3, true).value}…`, text_truncated: true }
+}
+
+function projectedPath(path, request) {
+  if (request.projection !== 'summary') return { path }
+
+  const labels = []
+  let pathTruncated = false
+  let bytes = 2
+  for (let index = path.length - 1; index >= 0; index -= 1) {
+    const label = summaryTitle(path[index], SUMMARY_PATH_LABEL_BYTES)
+    const nextBytes = bytes + jsonBytes(label.text) + (labels.length ? 1 : 0)
+    if (nextBytes > SUMMARY_PATH_BYTES) {
+      pathTruncated = true
+      break
+    }
+    labels.push(label.text)
+    bytes = nextBytes
+    pathTruncated ||= label.text_truncated
+  }
+  return { path: labels.reverse(), ...(pathTruncated ? { path_truncated: true } : {}) }
+}
+
+function projectionField(request) {
+  return request.projection === 'summary' ? { projection: 'summary' } : {}
+}
+
 function stableJson(value) {
   if (value == null || typeof value !== 'object') return JSON.stringify(value)
   if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`
@@ -60,6 +95,7 @@ function queryFingerprintForRequest(request) {
   }
   if (request.include_subtree_token) value.include_subtree_token = true
   if (request.include_write_hints) value.include_write_hints = true
+  if (request.projection === 'summary') value.projection = request.projection
   return queryFingerprint(value)
 }
 
@@ -76,6 +112,14 @@ function decodeCursor(value) {
   } catch (_) {
     throw queryError('分页游标无效，请从第一页重新读取', 'INVALID_CURSOR', 400)
   }
+}
+
+function queryCursor(request, fingerprint) {
+  const cursor = decodeCursor(request.cursor)
+  if (cursor && (cursor.q !== fingerprint || (request.projection === 'summary' && cursor.fragment))) {
+    throw queryError('分页游标与当前查询条件不一致，请从第一页重新读取', 'INVALID_CURSOR', 400)
+  }
+  return cursor
 }
 
 function positiveInt(value, fallback, max) {
@@ -102,7 +146,11 @@ function normalizeRequest(input = {}) {
     ? DEFAULT_BYTE_LIMIT
     : positiveInt(input.byte_limit, DEFAULT_BYTE_LIMIT, DEFAULT_BYTE_LIMIT)
   if (!byteLimit) throw queryError('byte_limit 必须大于 0', 'INVALID_QUERY')
-  const attachmentContent = String(input.attachment_content || 'preview')
+  const projection = input.projection == null ? 'full' : input.projection
+  if (projection !== 'full' && projection !== 'summary') {
+    throw queryError('projection 仅支持 full 或 summary', 'INVALID_QUERY')
+  }
+  const attachmentContent = String(input.attachment_content || (projection === 'summary' ? 'metadata' : 'preview'))
   if (!['metadata', 'preview'].includes(attachmentContent)) {
     throw queryError('attachment_content 仅支持 metadata 或 preview', 'INVALID_QUERY')
   }
@@ -139,6 +187,9 @@ function normalizeRequest(input = {}) {
   if (input.include_write_hints != null && typeof input.include_write_hints !== 'boolean') {
     throw queryError('include_write_hints 必须是布尔值', 'INVALID_QUERY')
   }
+  if (projection === 'summary' && (includeWriteHints || includeSubtreeToken || attachmentContent === 'preview')) {
+    throw queryError('写入条件、子树校验值和附件正文预览需要使用 projection=full', 'INVALID_QUERY')
+  }
 
   if (selector) {
     const type = String(selector.type || '')
@@ -171,6 +222,7 @@ function normalizeRequest(input = {}) {
     level_mode: levelMode,
     page_size: pageSize,
     byte_limit: byteLimit,
+    projection,
     attachment_content: attachmentContent,
     cursor: input.cursor ? String(input.cursor) : null,
     include_subtree_token: includeSubtreeToken,
@@ -214,10 +266,16 @@ async function rootUid(db, roomKey) {
   return res.rows[0] ? String(res.rows[0].uid) : ''
 }
 
-async function nodeRows(db, roomKey, uids) {
+function queryDataColumn(request, column = 'data') {
+  return request.projection === 'summary'
+    ? `jsonb_build_object('text', ${column}->'text') as data`
+    : column
+}
+
+async function nodeRows(db, roomKey, uids, request) {
   if (!uids.length) return []
   const res = await db.query(
-    `select uid, parent_uid, position, data, is_root, node_version
+    `select uid, parent_uid, position, ${queryDataColumn(request)}, is_root, node_version
      from room_nodes
      where room_key = $1 and uid = any($2::text[]) and deleted_at is null`,
     [roomKey, uids]
@@ -262,16 +320,17 @@ async function pathsForUids(db, roomKey, uids) {
   return out
 }
 
-async function candidateDetails(db, roomKey, rows) {
+async function candidateDetails(db, roomKey, rows, request) {
   const paths = await pathsForUids(db, roomKey, rows.map(row => String(row.uid)))
   return rows.map(row => {
     const info = paths.get(String(row.uid)) || { path: [], depth: 0 }
+    const text = stripHtml(row.text || (row.data && row.data.text) || '')
     return {
       uid: String(row.uid),
       parent_uid: row.parent_uid || null,
-      path: info.path,
+      ...projectedPath(info.path, request),
       depth: info.depth,
-      text: stripHtml(row.text || (row.data && row.data.text) || '')
+      ...(request.projection === 'summary' ? summaryTitle(text, SUMMARY_TITLE_BYTES) : { text })
     }
   })
 }
@@ -285,16 +344,16 @@ function boundedCandidates(candidates, byteLimit) {
   return { candidates: out, truncated: out.length < (candidates || []).length }
 }
 
-async function resolveSelector(db, roomKey, selector, byteLimit) {
+async function resolveSelector(db, roomKey, selector, request) {
+  const byteLimit = request.byte_limit
   if (!selector) {
     const uid = await rootUid(db, roomKey)
     if (!uid) throw queryError('导图没有可读取的根节点', 'NODE_TABLE_UNINITIALIZED', 409)
     return { uid }
   }
   if (selector.type === 'uid') {
-    const rows = await nodeRows(db, roomKey, [selector.value])
-    if (!rows.length) throw queryError('节点不存在', 'NODE_NOT_FOUND', 404)
-    return { uid: String(rows[0].uid) }
+    // The next read resolves the path and checks that this UID is live.
+    return { uid: selector.value }
   }
   if (selector.type === 'path') {
     const parts = selector.segments.map(normalizeName)
@@ -325,7 +384,7 @@ async function resolveSelector(db, roomKey, selector, byteLimit) {
     if (!res.rows.length) throw queryError('未找到完全匹配的节点链路', 'NODE_NOT_FOUND', 404)
     if (res.rows.length > 1) {
       const bounded = boundedCandidates(
-        await candidateDetails(db, roomKey, res.rows.slice(0, MAX_CANDIDATES)),
+        await candidateDetails(db, roomKey, res.rows.slice(0, MAX_CANDIDATES), request),
         byteLimit
       )
       throw queryError('完整链路仍匹配到多个节点，请使用 UID', 'NODE_AMBIGUOUS', 409, {
@@ -367,7 +426,7 @@ async function resolveSelector(db, roomKey, selector, byteLimit) {
       }
       throw err
     }
-    const candidates = (await candidateDetails(db, roomKey, result.rows)).map((item, index) => ({
+    const candidates = (await candidateDetails(db, roomKey, result.rows, request)).map((item, index) => ({
         ...item,
         score: Number(result.rows[index].score || 0)
       }))
@@ -394,7 +453,7 @@ async function resolveSelector(db, roomKey, selector, byteLimit) {
   if (!res.rows.length) throw queryError('节点不存在', 'NODE_NOT_FOUND', 404)
   if (res.rows.length > 1) {
     const bounded = boundedCandidates(
-      await candidateDetails(db, roomKey, res.rows.slice(0, MAX_CANDIDATES)),
+      await candidateDetails(db, roomKey, res.rows.slice(0, MAX_CANDIDATES), request),
       byteLimit
     )
     throw queryError('存在同名节点，请使用 UID 或完整路径', 'NODE_AMBIGUOUS', 409, {
@@ -409,11 +468,11 @@ async function selectScopeRows(db, roomKey, targetUid, request, offset) {
   const limit = request.page_size + 1
   if (request.scope === 'self') {
     if (offset > 0) return []
-    return nodeRows(db, roomKey, [targetUid]).then(rows => rows.map(row => ({ ...row, relative_depth: 0 })))
+    return nodeRows(db, roomKey, [targetUid], request).then(rows => rows.map(row => ({ ...row, relative_depth: 0 })))
   }
   if (request.scope === 'children') {
     const res = await db.query(
-      `select uid, parent_uid, position, data, is_root, node_version, 1::int as relative_depth
+      `select uid, parent_uid, position, ${queryDataColumn(request)}, is_root, node_version, 1::int as relative_depth
        from room_nodes
        where room_key = $1 and parent_uid = $2 and deleted_at is null
        order by position, uid offset $3 limit $4`,
@@ -437,7 +496,7 @@ async function selectScopeRows(db, roomKey, targetUid, request, offset) {
          join room_nodes n on n.room_key = $1 and n.parent_uid = w.uid and n.deleted_at is null
          where not w.cycle and ($3::int is null or w.relative_depth < $3)
        )
-       select n.uid, n.parent_uid, n.position, n.data, n.is_root, n.node_version, w.relative_depth, w.cycle,
+       select n.uid, n.parent_uid, n.position, ${queryDataColumn(request, 'n.data')}, n.is_root, n.node_version, w.relative_depth, w.cycle,
               bool_or(w.cycle) over() as has_cycle
        from walk w
        join room_nodes n on n.room_key = $1 and n.uid = w.uid and n.deleted_at is null
@@ -464,7 +523,7 @@ async function selectScopeRows(db, roomKey, targetUid, request, offset) {
          join room_nodes p on p.room_key = $1 and p.uid = a.parent_uid and p.deleted_at is null
          where not a.cycle
        )
-       select n.uid, n.parent_uid, n.position, n.data, n.is_root, n.node_version, a.relative_depth, a.cycle
+       select n.uid, n.parent_uid, n.position, ${queryDataColumn(request, 'n.data')}, n.is_root, n.node_version, a.relative_depth, a.cycle
        from ancestors a
        join room_nodes n on n.room_key = $1 and n.uid = a.uid and n.deleted_at is null
        order by a.relative_depth asc
@@ -515,10 +574,16 @@ function itemFromRow(row, pathInfo, targetDepth, omitted, request) {
     relative_depth: targetDepth == null ? Number(row.relative_depth || 0) : absoluteDepth - targetDepth,
     position: row.position || '',
     node_version: Number(row.node_version) || 0,
-    path: (pathInfo && pathInfo.path) || [],
-    data: cleanData(row.data, omitted, request)
+    ...projectedPath((pathInfo && pathInfo.path) || [], request)
   }
-  if (request && request.include_write_hints) {
+  if (request.projection === 'summary') {
+    const title = summaryTitle(stripHtml(row.data && row.data.text), SUMMARY_TITLE_BYTES)
+    item.data = { text: title.text }
+    item.text_truncated = title.text_truncated
+    return item
+  }
+  item.data = cleanData(row.data, omitted, request)
+  if (request.include_write_hints) {
     const result = buildNodeWriteHints(uid, item.data)
     if (result.writeHints) item.write_hints = result.writeHints
     if (result.warnings.length) item[WRITE_HINT_WARNINGS] = result.warnings
@@ -585,19 +650,24 @@ function fragmentItem(item, state, byteLimit, omitted) {
   }
 }
 
-function createResponseBudget({ roomKey, version, target, scope, byteLimit, omitted, warnings = [] }) {
+function createResponseBudget({ roomKey, version, target, request, omitted, warnings = [] }) {
   const envelopeBytes = jsonBytes({
     room_key: roomKey,
     version,
     resolved_target: target,
-    scope,
+    scope: request.scope,
+    ...projectionField(request),
     items: [],
     has_more: true,
     next_cursor: 'x'.repeat(RESPONSE_CURSOR_RESERVE_BYTES),
-    byte_limit: byteLimit,
+    byte_limit: request.byte_limit,
     omitted_fields: [],
     warnings: []
   })
+  if (request.projection === 'summary' &&
+      envelopeBytes + jsonBytes([...omitted]) + jsonBytes(warnings) - 4 > request.byte_limit) {
+    throw summaryBudgetError()
+  }
   let itemBytes = 0
   const acceptedWarnings = new Set(warnings)
   return item => {
@@ -606,31 +676,32 @@ function createResponseBudget({ roomKey, version, target, scope, byteLimit, omit
     const nextItemBytes = itemBytes + (itemBytes ? 1 : 0) + jsonBytes(item)
     // The envelope already includes the brackets for all three arrays.
     const metadataBytes = jsonBytes([...omitted]) + jsonBytes([...nextWarnings]) - 4
-    if (envelopeBytes + nextItemBytes + metadataBytes > byteLimit) return false
+    if (envelopeBytes + nextItemBytes + metadataBytes > request.byte_limit) return false
     itemBytes = nextItemBytes
     itemWarnings.forEach(warning => acceptedWarnings.add(warning))
     return true
   }
 }
 
-async function itemForFragment(db, roomKey, state, targetDepth, omitted, request) {
-  const rows = await nodeRows(db, roomKey, [state.uid])
+async function itemForFragment(db, roomKey, state, targetUid, targetInfo, omitted, request) {
+  const rows = await nodeRows(db, roomKey, [state.uid], request)
   if (!rows.length) throw queryError('节点已不存在，请从第一页重新读取', 'STALE_CURSOR', 409)
-  const paths = await pathsForUids(db, roomKey, [state.uid])
-  return itemFromRow(rows[0], paths.get(state.uid), targetDepth, omitted, request)
+  const info = state.uid === targetUid ? targetInfo : (await pathsForUids(db, roomKey, [state.uid])).get(state.uid)
+  return itemFromRow(rows[0], info, targetInfo.depth, omitted, request)
 }
 
 function cursorFor(fingerprint, version, offset, fragment) {
   return encodeCursor({ v: 1, q: fingerprint, version, offset, ...(fragment ? { fragment } : {}) })
 }
 
+function summaryBudgetError() {
+  return queryError('节点标识和路径超过输出预算，请增大 byte_limit', 'NODE_TOO_LARGE', 413)
+}
+
 async function queryRoomNodes(db, roomKey, input) {
   const request = normalizeRequest(input)
   const fingerprint = queryFingerprintForRequest(request)
-  const cursor = decodeCursor(request.cursor)
-  if (cursor && cursor.q !== fingerprint) {
-    throw queryError('分页游标与当前查询条件不一致，请从第一页重新读取', 'INVALID_CURSOR', 400)
-  }
+  const cursor = queryCursor(request, fingerprint)
 
   return withQueryTimeout(db, async client => {
     const version = await roomVersion(client, roomKey)
@@ -640,12 +711,13 @@ async function queryRoomNodes(db, roomKey, input) {
     const selector = request.scope === 'level' && request.level_mode === 'absolute'
       ? null
       : request.selector
-    const resolved = await resolveSelector(client, roomKey, selector, request.byte_limit)
+    const resolved = await resolveSelector(client, roomKey, selector, request)
     if (resolved.candidates) {
       return {
         room_key: roomKey,
         version,
         scope: request.scope,
+        ...projectionField(request),
         match_status: 'candidates',
         candidates: resolved.candidates,
         has_more: false,
@@ -661,6 +733,7 @@ async function queryRoomNodes(db, roomKey, input) {
     const targetPath = await pathsForUids(client, roomKey, [targetUid])
     const targetInfo = targetPath.get(targetUid)
     if (!targetInfo) throw queryError('节点不存在', 'NODE_NOT_FOUND', 404)
+    const target = { uid: targetUid, ...projectedPath(targetInfo.path, request) }
     let targetSubtreeToken = null
     if (request.include_subtree_token) {
       const tokenRows = await readSubtreeRows(client, roomKey, targetUid)
@@ -672,9 +745,9 @@ async function queryRoomNodes(db, roomKey, input) {
     }
 
     const offset = cursor ? Number(cursor.offset || 0) : 0
-    const omitted = new Set(['data.imgMap'])
+    const omitted = new Set([request.projection === 'summary' ? SUMMARY_OMITTED_FIELD : 'data.imgMap'])
     if (cursor && cursor.fragment) {
-      const item = await itemForFragment(client, roomKey, cursor.fragment, targetInfo.depth, omitted, request)
+      const item = await itemForFragment(client, roomKey, cursor.fragment, targetUid, targetInfo, omitted, request)
       if (targetSubtreeToken && item.uid === targetUid) item.subtree_token = targetSubtreeToken
       const fragmented = fragmentItem(item, cursor.fragment, request.byte_limit, omitted)
       const nextCursor = fragmented.nextFragment
@@ -683,7 +756,7 @@ async function queryRoomNodes(db, roomKey, input) {
       return {
         room_key: roomKey,
         version,
-        resolved_target: { uid: targetUid, path: targetInfo.path },
+        resolved_target: target,
         scope: request.scope,
         items: [fragmented.item],
         has_more: true,
@@ -700,14 +773,18 @@ async function queryRoomNodes(db, roomKey, input) {
     const rows = await selectScopeRows(client, roomKey, targetUid, request, offset)
     const hasSqlMore = rows.length > request.page_size
     const pageRows = rows.slice(0, request.page_size)
-    const paths = await pathsForUids(client, roomKey, pageRows.map(row => String(row.uid)))
+    const paths = await pathsForUids(
+      client,
+      roomKey,
+      pageRows.map(row => String(row.uid)).filter(uid => uid !== targetUid)
+    )
+    paths.set(targetUid, targetInfo)
     const items = []
     const addToBudget = createResponseBudget({
       roomKey,
       version,
-      target: { uid: targetUid, path: targetInfo.path },
-      scope: request.scope,
-      byteLimit: request.byte_limit,
+      target,
+      request,
       omitted
     })
     let pendingFragment = null
@@ -720,6 +797,7 @@ async function queryRoomNodes(db, roomKey, input) {
         continue
       }
       if (!items.length) {
+        if (request.projection === 'summary') throw summaryBudgetError()
         const fragment = fragmentItem(item, {
           uid: item.uid,
           after_offset: offset + 1,
@@ -740,8 +818,9 @@ async function queryRoomNodes(db, roomKey, input) {
     return {
       room_key: roomKey,
       version,
-      resolved_target: { uid: targetUid, path: targetInfo.path },
+      resolved_target: target,
       scope: request.scope,
+      ...projectionField(request),
       items,
       has_more: hasMore,
       next_cursor: hasMore ? cursorFor(fingerprint, version, nextOffset, pendingFragment) : null,
@@ -781,20 +860,21 @@ function legacyPathInfo(obj, uid, parents) {
   }
 }
 
-function legacyCandidates(obj, uids, parents, byteLimit) {
+function legacyCandidates(obj, uids, parents, request) {
   return boundedCandidates(
     uids.map(uid => {
       const node = obj[uid]
       const info = legacyPathInfo(obj, uid, parents)
+      const text = stripHtml(node && node.data && node.data.text)
       return {
         uid,
         parent_uid: parents[uid] || null,
-        path: info.path,
+        ...projectedPath(info.path, request),
         depth: info.depth,
-        text: stripHtml(node && node.data && node.data.text)
+        ...(request.projection === 'summary' ? summaryTitle(text, SUMMARY_TITLE_BYTES) : { text })
       }
     }),
-    byteLimit
+    request.byte_limit
   )
 }
 
@@ -808,7 +888,7 @@ function sortLegacyChildren(obj, uids) {
     })
 }
 
-function resolveLegacySelector(obj, selector, parents, byteLimit) {
+function resolveLegacySelector(obj, selector, parents, request) {
   const root = Object.keys(obj || {}).find(uid => obj[uid] && obj[uid].isRoot) || Object.keys(obj || {})[0]
   if (!root) throw queryError('导图没有可读取的根节点', 'NODE_NOT_FOUND', 404)
   if (!selector) return { uid: root }
@@ -824,7 +904,7 @@ function resolveLegacySelector(obj, selector, parents, byteLimit) {
     const matches = Object.keys(obj).filter(uid => normalizeName(obj[uid].data && obj[uid].data.text) === name)
     if (!matches.length) throw queryError('节点不存在', 'NODE_NOT_FOUND', 404)
     if (matches.length > 1) {
-      const bounded = legacyCandidates(obj, matches, parents, byteLimit)
+      const bounded = legacyCandidates(obj, matches, parents, request)
       throw queryError('存在同名节点，请使用 UID 或完整路径', 'NODE_AMBIGUOUS', 409, {
         candidates: bounded.candidates,
         candidates_truncated: bounded.truncated
@@ -840,7 +920,7 @@ function resolveLegacySelector(obj, selector, parents, byteLimit) {
   }
   if (!candidates.length) throw queryError('未找到完全匹配的节点链路', 'NODE_NOT_FOUND', 404)
   if (candidates.length > 1) {
-    const bounded = legacyCandidates(obj, candidates, parents, byteLimit)
+    const bounded = legacyCandidates(obj, candidates, parents, request)
     throw queryError('完整链路仍匹配到多个节点，请使用 UID', 'NODE_AMBIGUOUS', 409, {
       candidates: bounded.candidates,
       candidates_truncated: bounded.truncated
@@ -896,20 +976,18 @@ function queryLegacyNodes(obj, roomKey, version, input) {
     )
   }
   const fingerprint = queryFingerprintForRequest(request)
-  const cursor = decodeCursor(request.cursor)
-  if (cursor && cursor.q !== fingerprint) {
-    throw queryError('分页游标与当前查询条件不一致，请从第一页重新读取', 'INVALID_CURSOR', 400)
-  }
+  const cursor = queryCursor(request, fingerprint)
   if (cursor && Number(cursor.version) !== Number(version || 0)) {
     throw queryError('导图内容已变化，请从第一页重新读取', 'STALE_CURSOR', 409)
   }
   const parents = legacyParentMap(obj)
   const selector = request.scope === 'level' && request.level_mode === 'absolute' ? null : request.selector
-  const resolved = resolveLegacySelector(obj, selector, parents, request.byte_limit)
+  const resolved = resolveLegacySelector(obj, selector, parents, request)
   const targetInfo = legacyPathInfo(obj, resolved.uid, parents)
+  const target = { uid: resolved.uid, ...projectedPath(targetInfo.path, request) }
   const rows = legacyScopeRows(obj, resolved.uid, request, parents)
   const offset = cursor ? Number(cursor.offset || 0) : 0
-  const omitted = new Set(['data.imgMap'])
+  const omitted = new Set([request.projection === 'summary' ? SUMMARY_OMITTED_FIELD : 'data.imgMap'])
   if (cursor && cursor.fragment) {
     const row = rows.find(item => String(item.uid) === String(cursor.fragment.uid))
     if (!row) throw queryError('节点范围已变化，请从第一页重新读取', 'STALE_CURSOR', 409)
@@ -921,7 +999,7 @@ function queryLegacyNodes(obj, roomKey, version, input) {
     return {
       room_key: roomKey,
       version: Number(version || 0),
-      resolved_target: { uid: resolved.uid, path: targetInfo.path },
+      resolved_target: target,
       scope: request.scope,
       items: [fragmented.item],
       has_more: true,
@@ -936,18 +1014,18 @@ function queryLegacyNodes(obj, roomKey, version, input) {
   const addToBudget = createResponseBudget({
     roomKey,
     version: Number(version || 0),
-    target: { uid: resolved.uid, path: targetInfo.path },
-    scope: request.scope,
-    byteLimit: request.byte_limit,
+    target,
+    request,
     omitted,
-    warnings: request.include_write_hints ? [LEGACY_SNAPSHOT_WARNING] : []
+    warnings: request.projection === 'summary' || request.include_write_hints ? [LEGACY_SNAPSHOT_WARNING] : []
   })
   let pendingFragment = null
   for (const row of pageRows) {
-    const info = legacyPathInfo(obj, row.uid, parents)
+    const info = row.uid === resolved.uid ? targetInfo : legacyPathInfo(obj, row.uid, parents)
     const item = itemFromRow(row, info, targetInfo.depth, omitted, request)
     if (!addToBudget(item)) {
       if (!items.length) {
+        if (request.projection === 'summary') throw summaryBudgetError()
         const fragmented = fragmentItem(item, {
           uid: item.uid,
           after_offset: offset + 1,
@@ -967,8 +1045,9 @@ function queryLegacyNodes(obj, roomKey, version, input) {
   return {
     room_key: roomKey,
     version: Number(version || 0),
-    resolved_target: { uid: resolved.uid, path: targetInfo.path },
+    resolved_target: target,
     scope: request.scope,
+    ...projectionField(request),
     items,
     has_more: hasMore,
     next_cursor: hasMore

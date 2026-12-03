@@ -9,7 +9,8 @@ process.env.PERFORMANCE_DIAGNOSTICS = '1'
 const diagnostics = require('../simple-mind-map/bin/performanceDiagnostics')
 
 async function main() {
-  const { createMcpHttpLifecycle } = await import('../simple-mind-map/bin/mcpHttpDiagnostics.mjs')
+  const { createMcpHttpLifecycle, createMcpReadApi, installMcpToolDiagnostics } = await import('../simple-mind-map/bin/mcpHttpDiagnostics.mjs')
+  await testToolDiagnostics(createMcpReadApi, installMcpToolDiagnostics)
   const headerId = '11111111-2222-4333-8444-555555555555'
   const operationId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
   let abortBodySeenResolve
@@ -30,6 +31,14 @@ async function main() {
     }
 
     const lifecycle = createMcpHttpLifecycle(req, res, diagnostics)
+    if (req.url.startsWith('/denied')) {
+      lifecycle.markAuthorization(401)
+      req.resume()
+      res.writeHead(401)
+      res.end()
+      return
+    }
+    lifecycle.markAuthorization(200)
     if (req.url.startsWith('/abort')) {
       req.on('data', () => abortBodySeenResolve())
       return
@@ -92,9 +101,10 @@ async function main() {
     assert.match(serverRequestId || '', /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i)
     assert(successRows.every(row => row.requestId === serverRequestId), 'server requestId must stay stable across lifecycle stages')
     const stages = successRows.map(row => row.stage)
-    for (const stage of ['request-received', 'body-complete', 'body-parsed', 'transport-dispatched', 'response-finish', 'response-close']) {
+    for (const stage of ['request-received', 'authorization', 'body-complete', 'body-parsed', 'transport-dispatched', 'response-finish', 'response-close']) {
       assert(stages.includes(stage), `success request omitted ${stage}`)
     }
+    assert.equal(successRows.find(row => row.stage === 'authorization').outcome, 'success')
     assert.equal(successRows.find(row => row.stage === 'body-complete').bodyComplete, true)
     assert.equal(successRows.find(row => row.stage === 'body-parsed').bodyParsed, true)
     assert(!stages.includes('request-aborted'), 'normal request close must not be classified as an abort')
@@ -116,6 +126,12 @@ async function main() {
     )
     assert(scopedRows.every(row => row.roomKey === 'room-alpha'), 'room-scoped lifecycle must carry only its parsed room key')
     assert.equal(diagnostics.snapshot({ roomKey: 'room-other', after: before }).events.some(row => row.requestId === serverRequestId), false, 'another room must not see this request')
+
+    const deniedCursor = diagnostics.snapshot().cursor
+    assert.equal(await request('/denied', requestBody), 401)
+    const deniedRows = diagnostics.snapshot({ after: deniedCursor }).events
+    assert.equal(deniedRows.find(row => row.stage === 'authorization').outcome, 'denied')
+    assert(!deniedRows.some(row => row.stage === 'body-parsed'))
 
     const invalidHeaderCursor = diagnostics.snapshot().cursor
     const invalidHeader = 'caller-controlled-correlation-secret'
@@ -181,6 +197,75 @@ async function main() {
     server.close()
     if (previous === undefined) delete process.env.PERFORMANCE_DIAGNOSTICS
     else process.env.PERFORMANCE_DIAGNOSTICS = previous
+  }
+}
+
+async function testToolDiagnostics(createMcpReadApi, installMcpToolDiagnostics) {
+  const callbacks = new Map()
+  const server = {
+    tool(name, callback) { callbacks.set(name, callback) }
+  }
+  const register = server.tool
+  const failingRead = new Error('private-api-error')
+  const privateText = '私有内容'
+  const content = { content: [{ type: 'text', text: privateText }] }
+  let headers
+  const api = async (path, options) => {
+    headers = options.headers
+    if (path === '/fail') throw failingRead
+    return { list: [privateText], items: [privateText, 'more'], matches: [] }
+  }
+  process.env.PERFORMANCE_DIAGNOSTICS = '0'
+  const disabledCursor = diagnostics.snapshot().cursor
+  installMcpToolDiagnostics(server, diagnostics)
+  assert.equal(server.tool, register, 'disabled diagnostics must not wrap registrations')
+  await createMcpReadApi(api, diagnostics)('list_maps', '/private-path')
+  assert.equal(diagnostics.snapshot({ after: disabledCursor }).events.length, 0)
+
+  process.env.PERFORMANCE_DIAGNOSTICS = '1'
+  const before = diagnostics.snapshot().cursor
+  installMcpToolDiagnostics(server, diagnostics)
+  const readApi = createMcpReadApi(api, diagnostics)
+  server.tool('query_nodes', async function ({ secret }) {
+    assert.equal(this, server)
+    assert.equal(secret, 'private-input')
+    await readApi('query_nodes', '/private-path', { headers: { 'x-test': 'secret-header' } })
+    return content
+  })
+  assert.equal(await callbacks.get('query_nodes').call(server, { secret: 'private-input' }), content)
+  assert.deepEqual(headers, { 'x-test': 'secret-header', 'x-mcp-tool': 'query_nodes' })
+  for (const tool of ['list_maps', 'list_automatic_d_nodes', 'search_nodes']) {
+    await readApi(tool, '/private-path')
+  }
+  await assert.rejects(readApi('search_nodes', '/fail'), error => error === failingRead)
+  server.tool('update_node', () => ({ isError: true, ...content }))
+  assert.equal((await callbacks.get('update_node')()).isError, true)
+  server.tool('apply_nodes', () => { throw failingRead })
+  await assert.rejects(callbacks.get('apply_nodes')(), error => error === failingRead)
+  server.tool('private-unknown-tool', () => content)
+  assert.equal(callbacks.get('private-unknown-tool')(), content)
+
+  const snapshot = diagnostics.snapshot({ after: before })
+  const rows = snapshot.events
+  assert.equal(rows.length, 8)
+  assert(rows.every(row => row.kind === 'mcp-tool' && row.durationMs >= 0))
+  for (const [tool, count] of [['query_nodes', 2], ['list_maps', 1], ['list_automatic_d_nodes', 2], ['search_nodes', 0]]) {
+    const row = rows.find(row => row.mcpTool === tool && row.stage === 'backend-roundtrip')
+    assert.equal(row.count, count)
+    assert.equal(row.outcome, 'success')
+  }
+  const query = rows.find(row => row.mcpTool === 'query_nodes' && row.stage === 'handler')
+  assert.equal(query.responseBytes, Buffer.byteLength(privateText))
+  assert.equal(query.outcome, 'success')
+  assert.equal(query.type, 'read')
+  assert.equal(rows.find(row => row.mcpTool === 'update_node').outcome, 'error')
+  assert.equal(rows.find(row => row.mcpTool === 'update_node').type, 'write')
+  assert.equal(rows.find(row => row.mcpTool === 'apply_nodes').responseBytes, undefined)
+  assert.equal(rows.find(row => row.mcpTool === 'search_nodes' && row.outcome === 'error').count, undefined)
+  const group = snapshot.summary.find(row => row.mcpTool === 'query_nodes' && row.stage === 'handler')
+  assert.equal(group.responseBytes.p95, Buffer.byteLength(privateText))
+  for (const secret of [privateText, 'private-api-error', 'private-input', 'private-path', 'secret-header', 'private-unknown-tool']) {
+    assert(!JSON.stringify(snapshot).includes(secret), 'only bounded performance metadata should be retained')
   }
 }
 

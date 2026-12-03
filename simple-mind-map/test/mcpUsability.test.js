@@ -121,6 +121,14 @@ async function main() {
       }
       if (url.pathname.endsWith('/operations')) {
         if (url.pathname.includes('/unknown/')) return json(res, 500, { error: 'upstream failed', code: 'HTTP_500' })
+        if (url.pathname.includes('/unreadable-receipt/') || url.pathname.includes('/broken-receipt/')) {
+          const count = requests.filter(item => item.pathname === url.pathname).length
+          if (count > 1 && url.pathname.includes('/unreadable-receipt/')) {
+            return json(res, 200, { ...receipt, duplicate: true })
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          return res.end('{"outcome":')
+        }
         if (url.pathname.includes('/receipt/')) return json(res, 200, receipt)
         if (url.pathname.includes('/all-failed/')) return json(res, 200, { ...receipt, outcome: 'all_failed', items: receipt.items.slice(1) })
         const fallbackReason = decodeURIComponent(url.pathname.split('/')[3])
@@ -177,6 +185,8 @@ async function main() {
       const update = tools.tools.find(tool => tool.name === 'update_node')
       assert.equal(query.inputSchema.properties.include_write_hints.type, 'boolean')
       assert.ok(!query.inputSchema.required.includes('include_write_hints'))
+      assert.deepEqual(query.inputSchema.properties.projection.enum, ['full', 'summary'])
+      assert.ok(!query.inputSchema.required.includes('projection'))
       assert.ok(update.inputSchema.properties.expected.additionalProperties)
       assert.match(update.inputSchema.properties.expected.description, /"__fv.text":12/)
       assert.match(initialized.instructions, /能力不可用时报告具体原因并停止/)
@@ -236,6 +246,25 @@ async function main() {
       assert.match(mismatched.content[0].text, /分页游标与当前查询条件不一致/)
       assert.equal(chunks.join(''), longText)
       console.log(`query_nodes synthetic first page text: ${Buffer.byteLength(fullQuery.content[0].text)} → ${Buffer.byteLength(firstPage.content[0].text)} bytes; ${pageCount} bounded pages to read the full text`)
+    })
+    const summaryQuery = await call('query_nodes', { ...largeArgs, projection: 'summary' })
+    const unsafeSummary = await call('query_nodes', { ...queryArgs, projection: 'summary', include_write_hints: true })
+    check('compact query bounds title and path without issuing write hints', () => {
+      const summary = content(summaryQuery)
+      assert.equal(summary.projection, 'summary')
+      assert.equal(summary.has_more, false)
+      assert.equal(summary.items[0].uid, 'root')
+      assert.equal(summary.items[0].text_truncated, true)
+      assert.equal(summary.items[0].path_truncated, true)
+      assert.equal(summary.resolved_target.path_truncated, true)
+      assert.deepEqual(Object.keys(summary.items[0].data), ['text'])
+      assert.ok(!summary.items[0].content_fragment)
+      assert.equal(unsafeSummary.isError, true)
+      assert.match(unsafeSummary.content[0].text, /projection=full/)
+      const fullBytes = Buffer.byteLength(fullQuery.content[0].text)
+      const summaryBytes = Buffer.byteLength(summaryQuery.content[0].text)
+      assert.ok(summaryBytes < fullBytes / 10)
+      console.log(`query_nodes synthetic full → summary tool text: ${fullBytes} → ${summaryBytes} bytes`)
     })
     const updateArgs = { room_key: 'test', node: 'node-1', text: 'after', expected: hinted.items[0].write_hints.update.text, base_revision: revision, operation_id: randomUUID() }
     const updated = await call('update_node', updateArgs)
@@ -336,6 +365,27 @@ async function main() {
       assert.ok(attempts.every(attempt => attempt.operationId === unknownId))
       assert.ok(attempts.every(attempt => attempt.body.baseVersion === revision))
       assert.ok(attempts.every(attempt => JSON.stringify(attempt.body) === JSON.stringify(attempts[0].body)))
+    })
+    const unreadableId = randomUUID()
+    const receiptReplay = await call('apply_nodes', { room_key: 'unreadable-receipt', operations, operation_id: unreadableId })
+    check('an incomplete successful HTTP response replays the same write and reads its receipt', () => {
+      const result = content(receiptReplay)
+      assert.equal(result.duplicate, true)
+      const attempts = requests.filter(item => item.pathname === '/api/maps/unreadable-receipt/operations')
+      assert.equal(attempts.length, 2)
+      assert.ok(attempts.every(attempt => attempt.operationId === unreadableId))
+      assert.deepEqual(attempts[0].body, attempts[1].body)
+      const metadataReads = requests.filter(item => item.pathname === '/api/files/unreadable-receipt' && item.method === 'GET')
+      assert.equal(metadataReads.length, 1, 'retry should reuse the original base revision')
+    })
+    const brokenId = randomUUID()
+    const broken = await call('apply_nodes', { room_key: 'broken-receipt', operations, operation_id: brokenId, base_revision: revision })
+    check('permanently unreadable write responses report an unverified outcome', () => {
+      assert.equal(broken.isError, true)
+      assert.equal(broken.structuredContent.outcome, 'unknown')
+      assert.equal(broken.structuredContent.operation_id, brokenId)
+      assert.equal(broken.structuredContent.base_revision, revision)
+      assert.equal(broken.structuredContent.guidance.next_action, 'verify_same_operation')
     })
     console.log(`mcpUsability.test.js: ${checks} checks passed (local HTTP/MCP; not PG/event-bridge acceptance)`)
   } finally {

@@ -105,7 +105,21 @@ scope="level" level=1 level_mode="relative"
 
 只需查看少量搜索候选时，可以给 `search_nodes` 设置 `limit`，例如 `10`。定向读取可用 `query_nodes.byte_limit` 控制每页 JSON 字节数，范围为 4096 到 20480，默认 20480。续页使用相同的预算和查询参数。完整读取需要处理所有分页和正文分片，缩小单页预算可能增加调用次数。
 
+只看节点标题、层级和位置时，用 `query_nodes.projection="summary"`。`text_truncated` 和 `path_truncated` 标记被截短的标题和路径。选中目标后按 UID 读取正文，写入前从完整节点读取写入条件。续页沿用相同的 `projection` 参数。
+
 用户问某节点的“上下节点”时，不需要整图读取：先用 `path` 取上游链路；目标返回的 `parent_uid` 可继续用 `children` 读取同级节点；对目标本身用 `children` 读取直属下游，或用 `subtree` 读取全部下游。
+
+### 文件知识库搜索
+
+文件知识库 MCP 的 `search_knowledge` 可指定 `folderId` 搜索该目录直属文件，`limit` 控制每页条数。只需要命中片段和来源时，传 `compact: true`，响应使用 `results` 和 `nextCursor`，可以省去总数查询。续页把 `nextCursor` 原样传给 `cursor`，查询词、目录、检索方式和 `compact` 保持一致。
+
+### 批量写入与核对回执
+
+修改前用 `query_nodes(include_write_hints=true)` 定向读取最新字段条件。多节点修改用一次 `apply_nodes`，提交后逐项校对结果。收到截断回执或 `outcome=unknown` 时保留原请求、`operation_id` 和 `base_revision`，用同一请求核对回执。版本或字段条件冲突时，重新读取目标并确认变更意图。
+
+### 性能诊断
+
+在脑图后端和 MCP 网关设置 `PERFORMANCE_DIAGNOSTICS=1` 后，超级管理员可调用 `get_performance_diagnostics`。全局视图包含鉴权、工具处理、后端往返和响应字节数；工具字节数按 UTF-8 文本统计。采样保存在进程内，重启后重新采集。
 
 ### 读取附件内容
 

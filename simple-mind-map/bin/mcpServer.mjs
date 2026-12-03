@@ -30,7 +30,7 @@ import { deleteNodeAttachment } from './mcpAttachmentDelete.mjs'
 import mcpSubmitGateModule from './mcpSubmitGate.js'
 import mcpHyperlink from './mcpHyperlink.js'
 import performanceDiagnosticsModule from './performanceDiagnostics.js'
-import { createMcpHttpLifecycle } from './mcpHttpDiagnostics.mjs'
+import { createMcpHttpLifecycle, createMcpReadApi, installMcpToolDiagnostics } from './mcpHttpDiagnostics.mjs'
 import { installMcpUsage } from './mcpUsage.mjs'
 import mcpWriteGuidance from './mcpWriteGuidance.js'
 import {
@@ -217,6 +217,7 @@ async function apiRequest(pathName, options = {}) {
     headers,
     authorization,
     signal: requestSignal,
+    requireWriteReceipt = false,
     ...rest
   } = options
   const timeoutSignal = AbortSignal.timeout(timeoutMs)
@@ -238,6 +239,12 @@ async function apiRequest(pathName, options = {}) {
     signal
   })
   const data = await res.json().catch(() => ({}))
+  if (res.ok && requireWriteReceipt &&
+      (!data || typeof data !== 'object' || Array.isArray(data) || !Object.keys(data).length)) {
+    const error = new Error('写入回执未能完整读取，请用同一 operation_id 核实结果')
+    error.code = 'MCP_WRITE_RESPONSE_UNREADABLE'
+    throw error
+  }
   if (!res.ok) {
     const error = new Error(
       data.error || res.statusText || `HTTP ${res.status}`
@@ -256,9 +263,11 @@ async function apiRequest(pathName, options = {}) {
 function createServer(authorization, { local = false } = {}) {
   const api = (pathName, options = {}) =>
     apiRequest(pathName, { ...options, authorization })
-  const currentMapRevision = async roomKey => {
+  const readApi = createMcpReadApi(api, mcpDiagnostics)
+  const currentMapRevision = async (roomKey, signal) => {
     const data = await api(
-      `/api/files/${encodeURIComponent(roomKey)}?format=meta`
+      `/api/files/${encodeURIComponent(roomKey)}?format=meta`,
+      { signal }
     )
     const revision = Number(
       data.currentRevision != null
@@ -328,7 +337,7 @@ function createServer(authorization, { local = false } = {}) {
             queuedBytes: queue.queuedBytes
           })
           const selectedBaseVersion =
-            baseVersion == null ? await currentMapRevision(roomKey) : Number(baseVersion)
+            baseVersion == null ? await currentMapRevision(roomKey, signal) : Number(baseVersion)
           if (typeof onBaseVersion === 'function') onBaseVersion(selectedBaseVersion)
           try {
             const serializedBody = JSON.stringify({
@@ -340,6 +349,7 @@ function createServer(authorization, { local = false } = {}) {
               method,
               timeoutMs,
               signal,
+              requireWriteReceipt: Boolean(operationId),
               headers: {
                 'x-mcp-queue-depth': String(queue.queuedGlobal),
                 'x-mcp-queue-bytes': String(queue.queuedBytes),
@@ -437,6 +447,7 @@ function createServer(authorization, { local = false } = {}) {
       err.name === 'TypeError' ||
       err.name === 'AbortError' ||
       err.name === 'TimeoutError' ||
+        err.code === 'MCP_WRITE_RESPONSE_UNREADABLE' ||
       ['ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EAI_AGAIN', 'UND_ERR_SOCKET'].includes(
         err.code
       )
@@ -449,19 +460,17 @@ function createServer(authorization, { local = false } = {}) {
         error.name = 'AbortError'
         return reject(error)
       }
-      const timer = setTimeout(resolve, Math.max(1, Math.min(5000, Number(delayMs) || 250)))
-      if (signal) {
-        signal.addEventListener(
-          'abort',
-          () => {
-            clearTimeout(timer)
-            const error = new Error('MCP 写入已取消')
-            error.name = 'AbortError'
-            reject(error)
-          },
-          { once: true }
-        )
+      const onAbort = () => {
+        clearTimeout(timer)
+        const error = new Error('MCP 写入已取消')
+        error.name = 'AbortError'
+        reject(error)
       }
+      const timer = setTimeout(() => {
+        if (signal) signal.removeEventListener('abort', onAbort)
+        resolve()
+      }, Math.max(1, Math.min(5000, Number(delayMs) || 250)))
+      if (signal) signal.addEventListener('abort', onAbort, { once: true })
     })
   const writeNodeMap = async (
     roomKey,
@@ -548,6 +557,7 @@ function createServer(authorization, { local = false } = {}) {
   installMcpUsage(server, events => api('/api/usage/mcp', {
     method: 'POST', body: JSON.stringify({ events }), timeoutMs: 3000
   }))
+  installMcpToolDiagnostics(server, mcpDiagnostics)
   registerLeaveTools(server, { api, z, ok, fail })
   registerApprovalTools(server, {
     api, z, ok, fail,
@@ -562,7 +572,7 @@ function createServer(authorization, { local = false } = {}) {
       room_key: z.string().max(100).optional().describe('按房间过滤；不填则读全进程'),
       after: z.number().int().nonnegative().optional().describe('上次返回的 cursor；只返回其后的事件'),
       since: z.number().int().nonnegative().optional().describe('采样起点 Unix 毫秒时间戳'),
-      writer_after: z.number().int().nonnegative().optional().describe('MCP写入进程独立游标；不能复用服务端 after')
+      writer_after: z.number().int().nonnegative().optional().describe('MCP网关进程独立游标；不能复用服务端 after')
     },
     { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     async ({ room_key, after, since, writer_after }) => {
@@ -600,7 +610,7 @@ function createServer(authorization, { local = false } = {}) {
         const params = new URLSearchParams({ limit: String(limit || 20) })
         if (cursor) params.set('cursor', cursor)
         if (query) params.set('q', query)
-        const data = await api(`/api/files?${params.toString()}`)
+        const data = await readApi('list_maps', `/api/files?${params.toString()}`)
         const nextCursor = data.nextCursor || data.next_cursor || null
         return ok({
           ...data,
@@ -625,7 +635,7 @@ function createServer(authorization, { local = false } = {}) {
       try {
         const params = new URLSearchParams({ limit: String(limit || 50) })
         if (cursor) params.set('cursor', cursor)
-        return ok(await api(`/api/automation/d-nodes?${params}`))
+        return ok(await readApi('list_automatic_d_nodes', `/api/automation/d-nodes?${params}`))
       } catch (err) {
         return { ...fail(err), structuredContent: {
           code: err.code || 'AUTOMATIC_D_QUERY_FAILED', statusCode: Number(err.statusCode || 0),
@@ -845,7 +855,8 @@ function createServer(authorization, { local = false } = {}) {
     async ({ room_key, query, limit = 200 }) => {
       try {
         return ok(
-          await api(
+          await readApi(
+            'search_nodes',
             `/api/files/${encodeURIComponent(
               room_key
             )}/search?q=${encodeURIComponent(query)}&limit=${limit}`
@@ -859,7 +870,7 @@ function createServer(authorization, { local = false } = {}) {
 
   server.tool(
     'query_nodes',
-    '所有定向阅读的首选且必用工具：某节点、直属子节点、子树、根到目标路径或指定层级都在此读取，不得改用 get_map。selector 用 uid、精确名称或完整路径数组定位；scope 可只读节点、直属子节点、目标子树、根到目标链路，或指定绝对/相对层级。名称 fuzzy 只返回候选，不会擅自选择。超大结果请使用 next_cursor 分页继续。修改前可传 include_write_hints=true，返回 items[i].write_hints.update.text/note/hyperlink，可将对应对象直接用作 expected；提示不代表写权限，内容分片仍须读完。顶层 version 是房间修订号，字段版本位于 data.__fv。不会修改导图。',
+    '定向读取使用本工具：按 UID、精确名称或完整路径读取节点、子节点、子树、路径和层级，不得改用 get_map。名称 fuzzy 只返回候选。列清单和找节点时用 projection=summary 节省上下文，正文和修改前校验用默认 full。保持参数并用 next_cursor 续读，内容分片须读完。include_write_hints=true 返回 items[i].write_hints.update.text/note/hyperlink，可直接用作 expected，提示不代表写权限。顶层 version 是房间修订号，字段版本在 data.__fv。只读。',
     {
       room_key: z.string().describe('房间号'),
       selector: z
@@ -879,6 +890,9 @@ function createServer(authorization, { local = false } = {}) {
         .enum(['absolute', 'relative'])
         .describe('absolute=全图层级且不传 selector；relative=目标节点下的层级')
         .optional(),
+      projection: z.enum(['full', 'summary'])
+        .describe('默认 full。summary 返回 UID、层级、限长的纯文本标题与路径，省略备注、附件及其他数据。text_truncated/path_truncated 表示对应内容截短。需要写入条件、子树校验或附件正文时用 full。')
+        .optional(),
       include_write_hints: z.boolean().describe('可选写入条件提示，默认关闭；true 时按字段组返回 write_hints.update，续页保持该选项不变').optional(),
       attachment_content: z.enum(['metadata', 'preview']).describe('附件正文返回模式；MCP默认metadata，只返回附件元数据；preview显式返回原节点预览。翻页时保持相同模式').optional(),
       include_subtree_token: z
@@ -892,7 +906,7 @@ function createServer(authorization, { local = false } = {}) {
     async ({ room_key, ...body }) => {
       try {
         return ok(
-          await api(`/api/files/${encodeURIComponent(room_key)}/nodes/query`, {
+          await readApi('query_nodes', `/api/files/${encodeURIComponent(room_key)}/nodes/query`, {
             method: 'POST',
             body: JSON.stringify({ ...body, attachment_content: body.attachment_content || 'metadata' }),
             timeoutMs: 25000
@@ -2543,10 +2557,12 @@ async function startHttp() {
     const resolved = await resolveMcpAuthorization(req)
     if (!resolved.authorization) {
       const status = resolved.status === 503 ? 503 : 401
+      httpLifecycle?.markAuthorization(status)
       res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
       res.end(JSON.stringify({ error: status === 503 ? 'unavailable' : 'unauthorized' }))
       return
     }
+    httpLifecycle?.markAuthorization(200)
     const authorization = resolved.authorization
     const userId = resolved.userId
     req.authUser = { id: userId }
