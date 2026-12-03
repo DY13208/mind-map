@@ -160,6 +160,47 @@ function testLegacyWriteHints() {
     'legacy and field-version warnings must remain inside the response byte budget')
 }
 
+function testByteBudgetAcrossPages() {
+  const root = { data: { text: '根' }, children: [] }
+  const tree = { root }
+  for (let i = 0; i < 45; i++) {
+    const uid = 'child-' + String(i).padStart(2, '0')
+    root.children.push(uid)
+    tree[uid] = { data: { text: '常规节点😀"\\\n'.repeat(28) }, children: [] }
+  }
+  const input = { selector: { type: 'uid', value: 'root' }, scope: 'children', byte_limit: 4096 }
+  const uids = []
+  let cursor
+  for (let page = 0; page < root.children.length; page++) {
+    const response = queryLegacyNodes(tree, 'legacy', 9, { ...input, cursor })
+    assert.ok(Buffer.byteLength(JSON.stringify(response), 'utf8') <= input.byte_limit)
+    assert.ok(response.items.every(item => !item.content_fragment))
+    uids.push(...response.items.map(item => item.uid))
+    if (!response.next_cursor) break
+    assert.ok(!decodeCursor(response.next_cursor).fragment)
+    cursor = response.next_cursor
+  }
+  assert.deepStrictEqual(uids, root.children)
+
+  const text = '"\\\n\u0001😀'.repeat(3000)
+  tree.large = { data: { text }, children: [] }
+  root.children.push('large')
+  const largeInput = { selector: { type: 'uid', value: 'large' }, scope: 'self', byte_limit: 8192 }
+  let reconstructed = ''
+  cursor = undefined
+  for (let page = 0; page < 30; page++) {
+    const response = queryLegacyNodes(tree, 'legacy', 9, { ...largeInput, cursor })
+    assert.ok(Buffer.byteLength(JSON.stringify(response), 'utf8') <= largeInput.byte_limit)
+    const fragment = response.items[0]?.content_fragment
+    if (!fragment) break
+    assert.strictEqual(fragment.offset, reconstructed.length)
+    reconstructed += fragment.value
+    cursor = response.next_cursor
+    if (fragment.complete) break
+  }
+  assert.strictEqual(reconstructed, text)
+}
+
 function createFakeQueryDb(nodeData) {
   const rows = [
     { uid: 'root', parent_uid: null, position: '', data: { uid: 'root', text: '根' }, is_root: true, node_version: 0 },
@@ -289,6 +330,7 @@ testRequestRules()
 testCursorRoundtrip()
 testLegacyFallbackScopes()
 testLegacyWriteHints()
+testByteBudgetAcrossPages()
 testDatabaseWriteHintsAndFragments()
   .then(testAttachmentContentModes)
   .then(() => console.log('nodeQuery tests passed'))

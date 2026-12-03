@@ -836,18 +836,19 @@ function createServer(authorization, { local = false } = {}) {
 
   server.tool(
     'search_nodes',
-    '在指定导图里按文字搜索节点',
+    '在指定导图里按文字搜索节点。只需要少量候选时传较小的 limit，返回更少结果；默认最多200条。',
     {
       room_key: z.string().describe('房间号'),
-      query: z.string().describe('搜索关键词')
+      query: z.string().describe('搜索关键词'),
+      limit: z.number().int().min(1).max(200).describe('最多返回的候选数，默认200').optional()
     },
-    async ({ room_key, query }) => {
+    async ({ room_key, query, limit = 200 }) => {
       try {
         return ok(
           await api(
             `/api/files/${encodeURIComponent(
               room_key
-            )}/search?q=${encodeURIComponent(query)}&limit=200`
+            )}/search?q=${encodeURIComponent(query)}&limit=${limit}`
           )
         )
       } catch (err) {
@@ -885,6 +886,7 @@ function createServer(authorization, { local = false } = {}) {
         .describe('显式 selector.type=uid 且 scope=self 时返回完整子树校验值；删除前用于并发保护')
         .optional(),
       page_size: z.number().int().min(1).max(5000).describe('每页最多节点数，默认 800').optional(),
+      byte_limit: z.number().int().min(4096).max(20480).describe('单页 JSON 的 UTF-8 字节预算，默认 20480；续页保持相同预算').optional(),
       cursor: z.string().describe('上次返回的 next_cursor，用于继续读取').optional()
     },
     async ({ room_key, ...body }) => {

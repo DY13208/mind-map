@@ -80,6 +80,11 @@ async function main() {
   let revision = 20
   let data = { uid: 'node-1', text: 'before', note: 'note', hyperlink: 'https://example.test/old', __fv: { text: 12, note: 4, hyperlink: 2 } }
   const requests = []
+  const longText = '查询预算校验。'.repeat(720)
+  const largeSnapshot = { root: { isRoot: true, data: { uid: 'root', text: longText }, children: [] } }
+  const searchResults = Array.from({ length: 200 }, (_, index) => ({
+    uid: `candidate-${index}`, text: `计划 + 进度 #${index}`, note: '这是用于测试结果体积的内容。'.repeat(10)
+  }))
   const receipt = { outcome: 'partial', version: 21, items: [
     { index: 0, status: 'applied', result: { uid: 'new' } },
     { index: 1, status: 'failed', code: 'PRECONDITION_REQUIRED', message: 'missing expected' },
@@ -93,8 +98,16 @@ async function main() {
       const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : null
       requests.push({ method: req.method, pathname: url.pathname, body, operationId: req.headers['x-operation-id'] })
       if (req.headers.authorization !== `Bearer ${TOKEN}`) return json(res, 401, { error: 'unauthorized' })
+      if (req.method === 'GET' && url.pathname === '/api/files/test%2Ffolder/search') {
+        const limit = Number(url.searchParams.get('limit'))
+        assert.equal(url.searchParams.get('q'), '计划 + 进度')
+        return json(res, 200, { room_key: 'test/folder', version: revision, matches: searchResults.slice(0, limit), total: searchResults.length, limit, offset: 0 })
+      }
       if (req.method === 'GET' && url.pathname.startsWith('/api/files/')) return json(res, 200, { revision })
       if (url.pathname.endsWith('/nodes/query')) {
+        if (url.pathname === '/api/files/large-response/nodes/query') {
+          return json(res, 200, queryLegacyNodes(largeSnapshot, 'large-response', revision, body))
+        }
         return json(res, 200, queryLegacyNodes({ 'node-1': { isRoot: true, data, children: [] } }, 'test', revision, body))
       }
       if (req.method === 'PATCH') {
@@ -175,6 +188,54 @@ async function main() {
       assert.equal(oldQuery.items[0].write_hints, undefined)
       assert.equal(hinted.items[0].write_hints.update.text['__fv.text'], 12)
       assert.equal(requests.findLast(item => item.pathname.endsWith('/nodes/query')).body.include_write_hints, true)
+    })
+    const searchArgs = { room_key: 'test/folder', query: '计划 + 进度' }
+    const fullSearch = await call('search_nodes', searchArgs)
+    const limitedSearch = await call('search_nodes', { ...searchArgs, limit: 10 })
+    check('search result limit is optional and preserves metadata and ordering', () => {
+      const full = content(fullSearch)
+      const limited = content(limitedSearch)
+      assert.equal(full.limit, 200)
+      assert.equal(full.matches.length, 200)
+      assert.deepEqual(limited, { ...full, limit: 10, matches: full.matches.slice(0, 10) })
+      const fullBytes = Buffer.byteLength(fullSearch.content[0].text)
+      const limitedBytes = Buffer.byteLength(limitedSearch.content[0].text)
+      assert.ok(limitedBytes < fullBytes)
+      console.log(`search_nodes synthetic tool text: ${fullBytes} → ${limitedBytes} bytes`)
+    })
+    const largeArgs = { room_key: 'large-response', scope: 'self', selector: { type: 'uid', value: 'root' } }
+    const fullQuery = await call('query_nodes', largeArgs)
+    const budget = { ...largeArgs, byte_limit: 8192 }
+    const firstPage = await call('query_nodes', budget)
+    const first = content(firstPage)
+    const mismatched = await call('query_nodes', { ...largeArgs, cursor: first.next_cursor })
+    const chunks = []
+    let pageCount = 0
+    let page = firstPage
+    while (true) {
+      assert.ok(++pageCount < 10, 'cursor chain must terminate')
+      const decoded = content(page)
+      assert.equal(decoded.byte_limit, budget.byte_limit)
+      assert.ok(Buffer.byteLength(page.content[0].text) <= budget.byte_limit)
+      for (const item of decoded.items) {
+        assert.equal(item.uid, 'root')
+        assert.equal(item.content_fragment.field, 'text')
+        chunks.push(item.content_fragment.value)
+      }
+      if (!decoded.has_more) break
+      page = await call('query_nodes', { ...budget, cursor: decoded.next_cursor })
+    }
+    check('query byte budget bounds each page; matching cursor reconstructs the original text', () => {
+      const completeResult = content(fullQuery)
+      assert.equal(completeResult.byte_limit, 20480)
+      assert.equal(completeResult.has_more, false)
+      assert.equal(completeResult.items[0].data.text, longText)
+      assert.equal(first.has_more, true)
+      assert.ok(first.next_cursor)
+      assert.equal(mismatched.isError, true)
+      assert.match(mismatched.content[0].text, /分页游标与当前查询条件不一致/)
+      assert.equal(chunks.join(''), longText)
+      console.log(`query_nodes synthetic first page text: ${Buffer.byteLength(fullQuery.content[0].text)} → ${Buffer.byteLength(firstPage.content[0].text)} bytes; ${pageCount} bounded pages to read the full text`)
     })
     const updateArgs = { room_key: 'test', node: 'node-1', text: 'after', expected: hinted.items[0].write_hints.update.text, base_revision: revision, operation_id: randomUUID() }
     const updated = await call('update_node', updateArgs)

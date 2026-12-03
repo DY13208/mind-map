@@ -530,21 +530,16 @@ function writeHintWarnings(items) {
   return Array.from(new Set((items || []).flatMap(item => item && item[WRITE_HINT_WARNINGS] || [])))
 }
 
-function legacyResponseBudgetWarnings(request, items) {
-  if (!request.include_write_hints) return []
-  return [LEGACY_SNAPSHOT_WARNING, ...writeHintWarnings(items)]
-}
-
 function jsonBytes(value) {
   return Buffer.byteLength(JSON.stringify(value), 'utf8')
 }
 
-function utf8Chunk(value, maxBytes) {
+function utf8Chunk(value, maxBytes, encodedAsJson = false) {
   let end = 0
   let bytes = 0
   const raw = String(value || '')
   for (const ch of raw) {
-    const n = Buffer.byteLength(ch, 'utf8')
+    const n = encodedAsJson ? jsonBytes(ch) - 2 : Buffer.byteLength(ch, 'utf8')
     if (bytes + n > maxBytes) break
     bytes += n
     end += ch.length
@@ -574,7 +569,7 @@ function fragmentItem(item, state, byteLimit, omitted) {
   // Reserve the outer response envelope, version-bound cursor and warnings.
   // The fragment itself is nested in an item, so sizing only the item would
   // otherwise allow the final JSON response to exceed its hard budget.
-  const chunk = utf8Chunk(rawValue.slice(offset), Math.max(1, byteLimit - overhead - 2048))
+  const chunk = utf8Chunk(rawValue.slice(offset), byteLimit - overhead - 2048, true)
   if (!chunk.length) throw queryError('单个节点元数据超过输出预算，无法安全分片', 'NODE_TOO_LARGE', 413)
   const complete = offset + chunk.length >= rawValue.length
   omitted.add(`data.${field}(fragmented)`)
@@ -590,19 +585,32 @@ function fragmentItem(item, state, byteLimit, omitted) {
   }
 }
 
-function responseFitsByteLimit({ roomKey, version, target, scope, items, byteLimit, omitted, warnings = [] }) {
-  return jsonBytes({
+function createResponseBudget({ roomKey, version, target, scope, byteLimit, omitted, warnings = [] }) {
+  const envelopeBytes = jsonBytes({
     room_key: roomKey,
     version,
     resolved_target: target,
     scope,
-    items,
+    items: [],
     has_more: true,
     next_cursor: 'x'.repeat(RESPONSE_CURSOR_RESERVE_BYTES),
     byte_limit: byteLimit,
-    omitted_fields: Array.from(omitted),
-    warnings
-  }) <= byteLimit
+    omitted_fields: [],
+    warnings: []
+  })
+  let itemBytes = 0
+  const acceptedWarnings = new Set(warnings)
+  return item => {
+    const itemWarnings = item[WRITE_HINT_WARNINGS] || []
+    const nextWarnings = new Set([...acceptedWarnings, ...itemWarnings])
+    const nextItemBytes = itemBytes + (itemBytes ? 1 : 0) + jsonBytes(item)
+    // The envelope already includes the brackets for all three arrays.
+    const metadataBytes = jsonBytes([...omitted]) + jsonBytes([...nextWarnings]) - 4
+    if (envelopeBytes + nextItemBytes + metadataBytes > byteLimit) return false
+    itemBytes = nextItemBytes
+    itemWarnings.forEach(warning => acceptedWarnings.add(warning))
+    return true
+  }
 }
 
 async function itemForFragment(db, roomKey, state, targetDepth, omitted, request) {
@@ -694,21 +702,20 @@ async function queryRoomNodes(db, roomKey, input) {
     const pageRows = rows.slice(0, request.page_size)
     const paths = await pathsForUids(client, roomKey, pageRows.map(row => String(row.uid)))
     const items = []
+    const addToBudget = createResponseBudget({
+      roomKey,
+      version,
+      target: { uid: targetUid, path: targetInfo.path },
+      scope: request.scope,
+      byteLimit: request.byte_limit,
+      omitted
+    })
     let pendingFragment = null
     for (let index = 0; index < pageRows.length; index += 1) {
       const row = pageRows[index]
       const item = itemFromRow(row, paths.get(String(row.uid)), targetInfo.depth, omitted, request)
       if (targetSubtreeToken && item.uid === targetUid) item.subtree_token = targetSubtreeToken
-      if (responseFitsByteLimit({
-        roomKey,
-        version,
-        target: { uid: targetUid, path: targetInfo.path },
-        scope: request.scope,
-        items: [...items, item],
-        byteLimit: request.byte_limit,
-        omitted,
-        warnings: writeHintWarnings([...items, item])
-      })) {
+      if (addToBudget(item)) {
         items.push(item)
         continue
       }
@@ -723,15 +730,8 @@ async function queryRoomNodes(db, roomKey, input) {
         items.push(fragment.item)
         pendingFragment = fragment.nextFragment
         if (pendingFragment) pendingFragment.after_offset = offset + 1
-      } else {
-        pendingFragment = {
-          uid: item.uid,
-          after_offset: offset + items.length + 1,
-          fields: fragmentFields(item.data),
-          index: 0,
-          offset: 0
-        }
       }
+      // Retry the next complete item on a fresh page before splitting its text.
       break
     }
     const emitted = items.length
@@ -933,20 +933,20 @@ function queryLegacyNodes(obj, roomKey, version, input) {
   }
   const pageRows = rows.slice(offset, offset + request.page_size)
   const items = []
+  const addToBudget = createResponseBudget({
+    roomKey,
+    version: Number(version || 0),
+    target: { uid: resolved.uid, path: targetInfo.path },
+    scope: request.scope,
+    byteLimit: request.byte_limit,
+    omitted,
+    warnings: request.include_write_hints ? [LEGACY_SNAPSHOT_WARNING] : []
+  })
   let pendingFragment = null
   for (const row of pageRows) {
     const info = legacyPathInfo(obj, row.uid, parents)
     const item = itemFromRow(row, info, targetInfo.depth, omitted, request)
-    if (!responseFitsByteLimit({
-      roomKey,
-      version: Number(version || 0),
-      target: { uid: resolved.uid, path: targetInfo.path },
-      scope: request.scope,
-      items: [...items, item],
-      byteLimit: request.byte_limit,
-      omitted,
-      warnings: legacyResponseBudgetWarnings(request, [...items, item])
-    })) {
+    if (!addToBudget(item)) {
       if (!items.length) {
         const fragmented = fragmentItem(item, {
           uid: item.uid,
@@ -958,14 +958,6 @@ function queryLegacyNodes(obj, roomKey, version, input) {
         items.push(fragmented.item)
         pendingFragment = fragmented.nextFragment
         if (pendingFragment) pendingFragment.after_offset = offset + 1
-      } else {
-        pendingFragment = {
-          uid: item.uid,
-          after_offset: offset + items.length + 1,
-          fields: fragmentFields(item.data),
-          index: 0,
-          offset: 0
-        }
       }
       break
     }

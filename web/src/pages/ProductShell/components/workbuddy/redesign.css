@@ -9,3 +9,120 @@
 @media(max-width:760px){.wbRedesign .usageCanvas{padding:20px 16px 118px}.wbRedesign .pageHeading{gap:8px;flex-wrap:wrap}.wbRedesign .pageHeading h1{font-size:26px}.wbRedesign .wbStatusRefresh{font-size:10px;padding:0 10px}.wbRedesign .wbContextLine{gap:10px;font-size:10px}.wbRedesign .wbKpiGrid{gap:10px}.wbRedesign .wbKpiGrid .kpiCard{padding:16px;min-height:150px}.wbRedesign .kpiNumber{font-size:30px}.wbRedesign .wbAuxGrid{grid-template-columns:1fr;gap:10px}.wbRedesign .wbAuxCard{padding:14px 16px;flex-direction:row;align-items:center;flex-wrap:wrap;gap:6px 14px}.wbRedesign .wbAuxCard strong{margin-left:auto;font-size:20px}.wbRedesign .wbAuxCard>small{flex-basis:100%}.wbRedesign .wbOverviewToolbar{gap:10px}.wbRedesign .wbOverviewToolbar .wbNote{margin-left:0}.wbRedesign .wbTrendPanel,.wbRedesign .wbLicenseGauge,.wbRedesign .wbEnterprisePanel,.wbRedesign .wbQuotaPanel{grid-column:span 12}.wbRedesign .wbPanel{padding:18px}.wbRedesign .wbBentoGrid{gap:14px}.wbRedesign .wbApiFilters .el-select{width:calc(50% - 6px)}.wbRedesign .wbApiFilters>.el-input{flex:0 0 100%;width:100%}.wbRedesign .wbSchemaInfo p{flex-wrap:wrap}.wbRedesign .wbContextLine button{margin-left:0}.wbRedesign .dashboardUtilities{grid-column:2}.wbRedesign .usageDock button{width:32px;height:36px;font-size:18px}.wbRedesign .usageDock{gap:2px;padding:7px}.wbRedesign .dockDivider{margin:0 3px}.wbRedesign .wbPageIntro{line-height:1.8}}
 
 .wbRedesign .wbDiagnostic{padding:18px;border-radius:18px;background:var(--cb-well);border:1px solid var(--cb-line);margin:18px 0 22px}.wbRedesign .wbDiagnostic .wbSectionHeading{align-items:flex-start}.wbRedesign .wbDiagnostic h3{font-size:14px;margin:0 0 6px}.wbRedesign .wbDiagnostic .wbSectionHeading p{font-size:11px;line-height:1.8}.wbRedesign .wbDiagnostic dd{overflow-wrap:anywhere}.wbRedesign .wbProbeStatus{font-size:12px;padding:10px 12px;border-radius:10px;background:var(--cb-well)}.wbRedesign .wbProbeStatus.success{color:var(--cb-up)}.wbRedesign .wbProbeStatus.failure{color:var(--cb-down)}
+
+:is(.wbRedesign, .wbResourceDialog, .wbMessageBox) {
+  --wb-selection-bg: var(--cb-primary-soft, #d9eee7);
+  --wb-selection-text: var(--cb-text, #17261f);
+}
+.wbRedesign[data-palette="mono"]:not([data-theme="dark"]) {
+  --wb-selection-bg: var(--cb-oc-3);
+}
+.wbRedesign[data-theme="dark"],
+html.shellDark :is(.wbResourceDialog, .wbMessageBox) {
+  --wb-selection-bg: var(--cb-primary, #2dd4bf);
+  --wb-selection-text: var(--cb-on-pill, #0b1a1c);
+}
+:is(.wbRedesign, .wbResourceDialog, .wbMessageBox)::selection,
+:is(.wbRedesign, .wbResourceDialog, .wbMessageBox) ::selection {
+  background-color: var(--wb-selection-bg);
+  color: var(--wb-selection-text);
+}
+
+.wbRedesign :is(button, a[href], input, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--cb-primary);
+  outline-offset: 2px;
+}
+.wbRedesign .el-input__inner::placeholder,
+.wbRedesign .el-textarea__inner::placeholder,
+.wbRedesign .wbField :is(input, textarea)::placeholder {
+  color: var(--cb-faint);
+  opacity: 1;
+}
+.wbRedesign[data-theme="dark"] .el-table th.el-table__cell {
+  background: var(--cb-well);
+  border-bottom-color: var(--cb-line-2);
+  color: var(--cb-muted);
+}
+.wbRedesign .el-table__body tr:is(.hover-row, .current-row) > td.el-table__cell {
+  background: var(--cb-well);
+}
+.wbRedesign[data-theme="dark"] .el-loading-mask {
+  background: color-mix(in srgb, var(--cb-surface) 78%, transparent);
+}
+.wbRedesign .el-loading-spinner .path {
+  stroke: var(--cb-primary);
+}
+.wbRedesign .el-loading-spinner .el-loading-text {
+  color: var(--cb-primary);
+}
+
+.wbRedesign :is(.el-alert, .el-tag) {
+  --wb-feedback-text: var(--cb-primary-ink);
+  --wb-feedback-bg: var(--cb-primary-soft);
+  color: var(--wb-feedback-text);
+  background: var(--wb-feedback-bg);
+  border-color: var(--cb-line);
+}
+.wbRedesign :is(.el-alert--success, .el-tag--success) {
+  --wb-feedback-text: var(--cb-up);
+  --wb-feedback-bg: var(--cb-up-soft);
+}
+.wbRedesign :is(.el-alert--warning, .el-tag--warning) {
+  --wb-feedback-text: var(--cb-warn);
+  --wb-feedback-bg: var(--cb-warn-soft);
+}
+.wbRedesign :is(.el-alert--error, .el-tag--danger) {
+  --wb-feedback-text: var(--cb-down);
+  --wb-feedback-bg: var(--cb-down-soft);
+}
+.wbRedesign .el-alert__icon {
+  color: inherit;
+}
+.wbRedesign .wbWarning {
+  color: var(--cb-warn);
+}
+.wbRedesign .wbField b {
+  color: var(--cb-down);
+}
+
+/* Element UI mounts these controls outside the WB page. */
+html.shellDark :is(.wbSelectPopper, .wbResourceDialog, .wbMessageBox) {
+  --wb-floating-surface: var(--ui-surface, #232c34);
+  --wb-floating-text: var(--ui-text, #e8eef4);
+  --wb-floating-soft: var(--ui-surface-muted, #2b3640);
+  --wb-floating-line: var(--ui-border, #3a4652);
+  --wb-floating-accent: var(--ui-primary, #2dd4bf);
+  color-scheme: dark;
+}
+html.shellDark .wbSelectPopper .el-select-dropdown__item {
+  color: var(--wb-floating-text);
+}
+html.shellDark .wbSelectPopper .el-select-dropdown__item:not(.is-disabled):is(.hover, :hover, .selected) {
+  color: var(--wb-floating-accent);
+  background: var(--wb-floating-soft);
+}
+html.shellDark .wbSelectPopper :is(.el-select-dropdown__empty, .el-select-dropdown__item.is-disabled) {
+  color: var(--ui-text-secondary, #a8b6c4);
+}
+.wbResourceDialog {
+  border-radius: 14px;
+}
+html.shellDark .wbResourceDialog {
+  color: var(--wb-floating-text);
+  background: var(--wb-floating-surface);
+  border: 1px solid var(--wb-floating-line);
+}
+html.shellDark .wbResourceDialog :is(.el-dialog__title, .el-dialog__body) {
+  color: var(--wb-floating-text);
+}
+html.shellDark .wbResourceDialog .wbDetailJson,
+html.shellDark .wbMessageBox .el-button--default:not(.el-button--primary) {
+  color: var(--wb-floating-text);
+  background: var(--wb-floating-soft);
+  border-color: var(--wb-floating-line);
+}
+html.shellDark .wbMessageBox .el-button--primary {
+  color: var(--ui-on-primary, #0b1a1c);
+  background: var(--wb-floating-accent);
+  border-color: var(--wb-floating-accent);
+}
