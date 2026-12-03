@@ -91,6 +91,9 @@ async function main(){
   await request(b,'/api/auth/logout',{method:'POST',body:{}})
   assert.equal((await request(b,'/ai-workspace/api/user',{token:authB.token})).status,401)
   console.log('Main logout revokes AI gateway access: PASS')
-  fs.writeFileSync(process.env.LIBRECHAT_E2E_SESSION || '.tmp/librechat-sso-e2e-session.json',JSON.stringify({token:authA.token,cookie:a.header(origin+'/ai-workspace/api/user'),user:authA.user}))
+  // A cloned cookie jar shares the server-side Express session. Switching B
+  // replaces its OpenID capability; re-login A before exporting an MCP session.
+  const restoredA = await login(a)
+  fs.writeFileSync(process.env.LIBRECHAT_E2E_SESSION || '.tmp/librechat-sso-e2e-session.json',JSON.stringify({token:restoredA.token,cookie:a.header(origin+'/ai-workspace/api/user'),user:restoredA.user}))
 }
 main().catch(error=>{console.error(error.message);process.exitCode=1})

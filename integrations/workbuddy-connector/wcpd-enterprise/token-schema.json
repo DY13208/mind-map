@@ -1,21 +1,11 @@
 {
   "title": "连接企业 WCPD",
   "title_en": "Connect to enterprise WCPD",
-  "description": "填写 WCPD 服务地址和你本人的 MCP Token。凭证由 WorkBuddy 保存在本机，用于按当前账号权限访问 WCPD。",
-  "description_en": "Enter your WCPD endpoint and personal MCP token. WorkBuddy stores the credential locally and uses your existing account permissions.",
+  "description": "连接企业 WCPD 生产服务，填写你本人的 MCP Token。凭证由 WorkBuddy 保存在本机，用于按当前账号权限访问 WCPD。",
+  "description_en": "Connect to the enterprise WCPD service using your personal MCP token. WorkBuddy stores the credential locally and uses your existing account permissions.",
   "docUrl": "https://ai.stillgroup.net:8989/mcp-access?shell=full",
   "docLabel": "登录 WCPD 获取个人 MCP 配置",
   "fields": [
-    {
-      "key": "WCPD_MCP_URL",
-      "label": "WCPD MCP 服务地址",
-      "label_en": "WCPD MCP endpoint",
-      "type": "text",
-      "required": true,
-      "defaultValue": "https://ai.stillgroup.net:8989/mcp",
-      "placeholder": "https://你的服务域名/mcp",
-      "description": "填写完整的 HTTPS MCP 地址，保留 /mcp；企业内部测试也可使用 https://ai.stillgroup.net:8991/mcp。"
-    },
     {
       "key": "WCPD_PERSONAL_TOKEN",
       "label": "WCPD 个人 MCP Token",

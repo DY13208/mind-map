@@ -296,6 +296,10 @@ function createMemoryFileStore(seed = {}) {
           String(item.name).trim().toLowerCase() === needle
       )
     },
+    async setFolderInheritance(id, inherit) {
+      const row = folders.get(id)
+      if (row) row.inherit_acl = inherit
+    },
     async insertFolder(row) {
       bump()
       const next = {
@@ -304,6 +308,7 @@ function createMemoryFileStore(seed = {}) {
         name: row.name,
         created_by: row.created_by || '',
         team_id: row.team_id || null,
+        inherit_acl: true,
         created_at: nowIso(),
         updated_at: nowIso(),
         deleted_at: null

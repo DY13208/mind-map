@@ -8,7 +8,7 @@
   "source": "wcpd-enterprise",
   "type": "mcp",
   "auth_mode": "token",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "minWorkbuddyVersion": "4.24.0",
   "examples_zh": [
     "查找项目脑图，读取其中研发排期分支并总结当前进度",

@@ -184,7 +184,7 @@ function mockRes() {
   assert.ok(folderAccess.store.members.some(m => m.room_key === sharedRoom.room.roomKey && m.user_id === VIEWER && m.folder_role === 'viewer'))
   assert.ok(folderAccess.store.members.some(m => m.room_key === childRoom.room.roomKey && m.user_id === VIEWER && m.folder_role === 'viewer'))
   assert.ok((await folderAccess.fs.listFolders({ userId: VIEWER })).list.some(f => f.id === sharedChild.id))
-  const folderCounts = await folderAccess.fs.listFolders({ userId: OWNER })
+  const folderCounts = await folderAccess.fs.listFolders({ userId: EDITOR })
   assert.strictEqual(
     folderCounts.list.find(item => item.id === sharedParent.id).roomCount,
     2
@@ -194,6 +194,7 @@ function mockRes() {
     1
   )
   await folderAccess.store.insertMember({ room_key: sharedRoom.room.roomKey, user_id: OTHER, role: 'editor' })
+  assert.deepStrictEqual((await folderAccess.fs.listFolders({ userId: OTHER })).list, [], 'file access must not disclose its folder')
   for (const userId of [VIEWER, OTHER]) {
     await assert.rejects(
       folderAccess.fs.createFolder({ name: 'denied-' + userId, parentId: sharedParent.id, userId }),
@@ -341,7 +342,7 @@ function mockRes() {
   assert.ok(!ownerShared.list.some(item => item.roomKey === created.room.roomKey))
   assert.strictEqual(ownerShared.total, ownerShared.list.length)
   const sharedFolders = await fs.listFolders({ userId: VIEWER })
-  assert.ok(sharedFolders.list.some(item => item.id === folder.id))
+  assert.ok(!sharedFolders.list.some(item => item.id === folder.id), 'direct file membership does not grant directory visibility')
 
   const resShared = mockRes()
   await handleFileSystemApi(

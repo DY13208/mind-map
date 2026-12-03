@@ -11,12 +11,19 @@ export const WECOM_CLIENT_AUTO_ATTEMPT_KEY =
 let currentUser = null
 export const AUTH_USER_CHANGED_EVENT = 'mind-map:auth-user-changed'
 
-function setCurrentUser(user) {
+if (typeof window !== 'undefined' && typeof BroadcastChannel === 'function') {
+  const adminModeChannel = new BroadcastChannel('wcpd-admin-mode')
+  adminModeChannel.onmessage = event => {
+    if (event.data === 'changed') window.location.reload()
+  }
+}
+
+export function setCurrentUser(user) {
   const prev = currentUser
   currentUser = user || null
-  const prevKey = prev ? JSON.stringify([prev.id, prev.name, prev.wecomUserId]) : ''
+  const prevKey = prev ? JSON.stringify([prev.id, prev.name, prev.wecomUserId, prev.superAdmin, prev.adminViewMode]) : ''
   const nextKey = currentUser
-    ? JSON.stringify([currentUser.id, currentUser.name, currentUser.wecomUserId])
+    ? JSON.stringify([currentUser.id, currentUser.name, currentUser.wecomUserId, currentUser.superAdmin, currentUser.adminViewMode])
     : ''
   if (prevKey === nextKey) return
   try {

@@ -12,6 +12,9 @@ async function initFileSystemSchema(db) {
     )
   `)
   await db.query(`alter table folders add column if not exists team_id text`)
+  // Explicit sharing can establish a private boundary within a shared parent.
+  // Existing folders retain their current policy until explicitly changed.
+  await db.query(`alter table folders add column if not exists inherit_acl boolean not null default true`)
   await db.query(`
     create index if not exists folders_team_id_idx
     on folders (team_id)

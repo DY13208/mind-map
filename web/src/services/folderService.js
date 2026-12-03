@@ -59,7 +59,8 @@ export default {
   }),
   getMembers: async id => {
     const data = await productRequest(`/api/folders/${encodeURIComponent(id)}/members`)
-    return { list: (data.list || []).map(normalizeMemberDto), canManage: !!data.canManage }
+    return { list: (data.list || []).map(normalizeMemberDto), canManage: !!data.canManage,
+      inheritsParent: data.inheritsParent === true, inheritedMemberCount: Number(data.inheritedMemberCount) || 0 }
   },
   setMember: async (id, userId, role) => {
     const data = await productRequest(`/api/folders/${encodeURIComponent(id)}/members`, {

@@ -1,6 +1,10 @@
 # Native LibreChat configuration. No fork of its Agent/Skill/MCP implementation.
 version: 1.3.19
 cache: true
+# A chat attachment with no file tool would otherwise reach the model as a filename only.
+# Zip text is filled in by zip-attachment.cjs; this switch is what delivers that text.
+fileConfig:
+  textFallbackWithoutTools: true
 interface:
   customWelcome: '创建你的智能体，添加技能，连接业务工具。'
   # The stock landing line is "LibreChat v… - Every AI for Everyone."
@@ -41,6 +45,13 @@ interface:
 endpoints:
   agents:
     capabilities: [deferred_tools, actions, context, skills, tools, artifacts]
+    # Only workspace writes pause for a human click; every other tool keeps running unprompted.
+    toolApproval:
+      enabled: true
+      mode: bypass
+      ask:
+        - 'mcp:ai-workspace:workspace_apply'
+      reason: '即将修改你的 AI 工作台，请核对上方预览后批准'
   custom:
     - name: DeepSeek
       apiKey: '${LIBRECHAT_MODEL_API_KEY}'
@@ -92,6 +103,16 @@ mcpServers:
     type: streamable-http
     url: http://file-kb-mcp:18801/mcp
     title: 文件知识库
+    startup: true
+    requiresOAuth: false
+    serverInstructions: true
+    headers:
+      Authorization: 'Bearer {{LIBRECHAT_OPENID_ACCESS_TOKEN}}'
+  ai-workspace:
+    type: streamable-http
+    url: http://librechat-sso:3090/workspace-mcp
+    title: 工作台管理
+    description: 用对话创建和管理智能体、技能、提示词、定时任务、MCP 服务、记忆、书签、项目与参数预设
     startup: true
     requiresOAuth: false
     serverInstructions: true

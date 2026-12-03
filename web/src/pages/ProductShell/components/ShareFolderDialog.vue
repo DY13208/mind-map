@@ -39,6 +39,9 @@
           ×
         </button>
       </header>
+      <p v-if="!adapter && !isTeam && !isRoom && folderInheritsParent" role="status" class="folderInheritanceNotice">
+        当前仍继承上级文件夹权限，另有 {{ inheritedFolderMemberCount }} 位成员通过上级获得访问权限。设置本文件夹成员后，将改为单独授权。
+      </p>
       <nav class="mobilePermissionTabs" aria-label="权限工作视图">
         <button :class="{ active: mobilePermissionView === 'existing' }" @click="mobilePermissionView = 'existing'">已有权限</button>
         <button v-if="!readOnly" :class="{ active: mobilePermissionView === 'add' }" @click="mobilePermissionView = 'add'">添加授权 · {{ selectionCount }}</button>
@@ -444,6 +447,8 @@ export default {
     mobilePermissionView: 'existing',
     mobileRoleMember: null,
     members: [],
+    folderInheritsParent: false,
+    inheritedFolderMemberCount: 0,
     contacts: [],
     searchResults: [],
     departmentOptions: [],
@@ -519,7 +524,7 @@ export default {
       if (this.isTeam) return '权限应用于团队空间；其中的脑图分别授权'
       return this.isRoom
         ? '脑图继承所在文件夹的权限，也可单独设置成员权限'
-        : '权限向下应用于子文件夹及其中的脑图；文件夹可管理人员获得脑图编辑权限'
+        : '设置成员后，本文件夹单独授权，不再继承上级成员；权限向下应用于未单独授权的子文件夹及 WCPD'
     },
     roleOptions() {
       if (this.adapter) return this.adapter.roleOptions
@@ -846,6 +851,8 @@ export default {
       const version = ++this.loadVersion
       this.loadFailed = false
       this.members = []
+      this.folderInheritsParent = false
+      this.inheritedFolderMemberCount = 0
       this.departmentOptions = []
       this.roleFilter = ''
       this.query = ''
@@ -1507,6 +1514,10 @@ export default {
       else if (this.isRoom) list = await shareService.getMembers(resourceId)
       else {
         const result = await folderService.getMembers(resourceId)
+        if (version === this.loadVersion && resourceId === this.resourceId) {
+          this.folderInheritsParent = result.inheritsParent
+          this.inheritedFolderMemberCount = result.inheritedMemberCount
+        }
         list = (result.list || []).slice()
         const owner = (folder && (folder.owner || folder.createdBy)) || {}
         const ownerId = String(owner.id || owner.userId || (folder && folder.createdById) || '')
@@ -1574,6 +1585,15 @@ export default {
 </script>
 
 <style lang="less" scoped>
+.folderInheritanceNotice {
+  margin: 0 0 12px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: #fff8e6;
+  color: #745b18;
+  font-size: 13px;
+  line-height: 1.6;
+}
 .permissionDialogBody {
   color: #17261f;
 }

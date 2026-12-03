@@ -17,6 +17,7 @@ async function inheritedMembers(store, folderId, db) {
         members.set(member.user_id, { ...member, source_folder_id: folder.id })
       }
     }
+    if (folder.inherit_acl === false) break
     folder = folder.parent_id ? await store.getFolder(folder.parent_id, db) : null
   }
   return [...members.values()]
@@ -55,13 +56,13 @@ async function refreshFolderFileRoles(store, db, { roomKey = null, folderId = nu
     where r.deleted_at is null and ($1::text is null or r.room_key = $1)
       and ($2::uuid is null or r.folder_id in (select id from subtree))
   ), chain as (
-    select r.room_key, f.id, f.parent_id, f.team_id, array[f.id] as path, 0 as depth
+    select r.room_key, f.id, f.parent_id, f.team_id, f.inherit_acl, array[f.id] as path, 0 as depth
     from selected r join folders f on f.id = r.folder_id
     where f.deleted_at is null and f.team_id is not distinct from r.team_id
     union all
-    select c.room_key, f.id, f.parent_id, f.team_id, c.path || f.id, c.depth + 1
+    select c.room_key, f.id, f.parent_id, f.team_id, f.inherit_acl, c.path || f.id, c.depth + 1
     from chain c join folders f on f.id = c.parent_id
-    where f.deleted_at is null and not f.id = any(c.path)
+    where c.inherit_acl and f.deleted_at is null and not f.id = any(c.path)
       and f.team_id is not distinct from c.team_id
   ), desired as (
     select distinct on (c.room_key, fm.user_id)

@@ -678,12 +678,16 @@ function testSuperAdminActor() {
       false
     )
     const actor = roomAcl.actorFromReq({
-      authUser: { id: 'alice', wecomUserId: 'alice', name: 'Alice' }
+      authUser: { id: 'alice', wecomUserId: 'alice', name: 'Alice', adminViewMode: true }
     })
     // Auth may be disabled in unit tests → bypass already true; still mark superAdmin.
     assert.strictEqual(actor.superAdmin, true)
     assert.strictEqual(actor.bypass, true)
     assert.strictEqual(actor.id, 'alice')
+    const off = roomAcl.actorFromReq({ authUser: { id: 'alice' } })
+    assert.strictEqual(off.superAdmin, false, 'eligibility does not activate admin mode')
+    const impostor = roomAcl.actorFromReq({ authUser: { id: 'dave', adminViewMode: true } })
+    assert.strictEqual(impostor.superAdmin, false, 'mode requires environment eligibility')
   } finally {
     if (prev === undefined) delete process.env.MIND_MAP_SUPER_ADMIN_IDS
     else process.env.MIND_MAP_SUPER_ADMIN_IDS = prev

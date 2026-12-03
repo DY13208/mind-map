@@ -22,6 +22,8 @@ const OAUTH_PROVIDER_WORKBUDDY = 'workbuddy'
 const OAUTH_PROVIDER_WORKBUDDY_LINK = 'workbuddy-link'
 const OAUTH_PROVIDER_WORKBUDDY_TOOL = 'workbuddy-tool'
 const codeBuddyGrants = new Map()
+const adminModeEvents = new (require('events').EventEmitter)()
+adminModeEvents.setMaxListeners(200)
 
 let authPool = null
 let authInitialization = null
@@ -535,6 +537,7 @@ async function initAuth() {
       create index if not exists auth_sessions_user_id_idx
       on auth_sessions(user_id)
     `)
+    await authPool.query(`alter table auth_sessions add column if not exists admin_view_mode boolean not null default false`)
     await authPool.query(`
       create index if not exists auth_sessions_expires_at_idx
       on auth_sessions(expires_at)
@@ -2013,7 +2016,8 @@ async function authenticateRequest(req) {
        member.avatar,
        member.position,
        member.departments,
-       session.expires_at`,
+       session.expires_at,
+       session.admin_view_mode`,
     [sha256(token), config.sessionTtlSeconds]
   )
   const row = result.rows[0]
@@ -2031,7 +2035,8 @@ async function authenticateRequest(req) {
     avatar: row.avatar,
     position: row.position || '',
     departments: Array.isArray(row.departments) ? row.departments : [],
-    expiresAt: row.expires_at
+    expiresAt: row.expires_at,
+    adminViewMode: row.admin_view_mode === true && require('./roomAcl').isSuperAdminUser({ id: row.user_id, wecomUserId: row.wecom_userid })
   }
 }
 
@@ -2049,6 +2054,25 @@ async function deleteRequestSession(req) {
     // 退出登录必须成功：数据库不可用时仍然继续清除浏览器 Cookie。
     console.error('[auth] 撤销会话失败:', (err && err.message) || err)
   }
+}
+
+// Elevated sockets must not keep a stale copy of the session after a switch,
+// logout, expiry or a change handled by another application instance.
+function watchAdminMode(req, user, disconnect) {
+  if (!user || !require('./roomAcl').isSuperAdminUser(user)) return () => {}
+  const onChange = userId => { if (userId === user.id) disconnect() }
+  adminModeEvents.on('changed', onChange)
+  let pending = false
+  const timer = user.adminViewMode === true ? setInterval(async () => {
+    if (pending) return
+    pending = true
+    try {
+      const fresh = await authenticateRequest(req)
+      if (!fresh || fresh.adminViewMode !== true) disconnect()
+    } catch (err) { disconnect() } finally { pending = false }
+  }, 2000) : null
+  if (timer) timer.unref()
+  return () => { clearInterval(timer); adminModeEvents.off('changed', onChange) }
 }
 
 async function findActiveUser(userId) {
@@ -2157,7 +2181,8 @@ function publicUser(user) {
     avatar: user.avatar,
     departments: user.departments,
     expiresAt: user.expiresAt,
-    superAdmin: roomAcl.isSuperAdminUser(user)
+    superAdmin: roomAcl.isSuperAdminUser(user),
+    adminViewMode: roomAcl.isSuperAdminUser(user) && user.adminViewMode === true
   }
 }
 
@@ -2451,6 +2476,36 @@ async function handleAuthApi(req, res) {
         ? maskMobileHint(config.devBypassMobile)
         : ''
     })
+    return true
+  }
+
+  if (pathname === '/api/auth/admin-view-mode' && req.method === 'POST') {
+    if (!isAllowedOrigin(req)) {
+      sendJson(req, res, 403, { error: '请求来源未获授权', code: 'origin_denied' })
+      return true
+    }
+    const user = await authenticateRequest(req)
+    if (!user || !require('./roomAcl').isSuperAdminUser(user)) {
+      sendJson(req, res, user ? 403 : 401, { error: '仅配置的超级管理员可切换此模式', code: 'FORBIDDEN' })
+      return true
+    }
+    const body = await readJsonBody(req)
+    if (!body || typeof body.enabled !== 'boolean') {
+      sendJson(req, res, 400, { error: '请选择开启或关闭', code: 'BAD_REQUEST' })
+      return true
+    }
+    const tokenHash = sha256(parseCookies(req)[SESSION_COOKIE])
+    const changed = await authPool.query(`update auth_sessions set admin_view_mode = $2
+      where token_hash = $1 and expires_at > now() and absolute_expires_at > now() returning user_id`, [tokenHash, body.enabled])
+    if (!changed.rowCount) {
+      sendJson(req, res, 401, { error: '登录已过期，请重新登录', code: 'unauthorized' })
+      return true
+    }
+    user.adminViewMode = body.enabled
+    adminModeEvents.emit('changed', user.id)
+    console.info('[auth] super-admin mode changed', user.id, body.enabled)
+    res.setHeader('Cache-Control', 'no-store')
+    sendJson(req, res, 200, { ok: true, user: publicUser(user) })
     return true
   }
 
@@ -3016,6 +3071,8 @@ async function createTestIdentity(options = {}) {
 }
 
 module.exports = {
+  watchAdminMode,
+  adminModeEvents,
   initAuth,
   isAuthEnabled,
   handleAuthApi,

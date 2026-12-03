@@ -11,6 +11,17 @@
         <h1>{{ profile.name }}</h1>
         <p><span class="metaLabel">账号</span>{{ profile.id }}</p>
       </div>
+      <div v-if="profile.superAdmin" class="adminMode">
+        <div class="adminModeControl">
+          <span id="adminModeLabel">超级管理员模式</span>
+          <button type="button" role="switch" aria-labelledby="adminModeLabel"
+            :aria-checked="profile.adminViewMode ? 'true' : 'false'"
+            :disabled="adminModeBusy" :class="['adminModeSwitch', { active: profile.adminViewMode }]"
+            @click="toggleAdminMode">{{ adminModeBusy ? '切换中…' : profile.adminViewMode ? '已开启' : '已关闭' }}</button>
+        </div>
+        <p>{{ profile.adminViewMode ? '已开启全局管理，可查看所有用户的 WCPD' : '按当前账号的正常权限访问' }}</p>
+        <p v-if="adminModeError" class="profileError" role="alert">{{ adminModeError }}</p>
+      </div>
     </section>
     <p v-else-if="profileError" class="profileError">{{ profileError }}</p>
 
@@ -31,6 +42,8 @@ export default {
     return {
       profile: null,
       profileError: '',
+      adminModeBusy: false,
+      adminModeError: '',
       activity: [],
       endDate: null,
       activityNote: ''
@@ -45,6 +58,25 @@ export default {
     this.loadActivity()
   },
   methods: {
+    async toggleAdminMode() {
+      if (this.adminModeBusy || !this.profile || !this.profile.superAdmin) return
+      this.adminModeBusy = true
+      this.adminModeError = ''
+      try {
+        const user = await productService.setAdminViewMode(!this.profile.adminViewMode)
+        this.profile = { ...this.profile, ...user }
+        if (typeof BroadcastChannel === 'function') {
+          const channel = new BroadcastChannel('wcpd-admin-mode')
+          channel.postMessage('changed')
+          channel.close()
+        }
+        window.location.reload()
+      } catch (err) {
+        this.adminModeError = (err && err.message) || '切换失败，请刷新后重试'
+      } finally {
+        this.adminModeBusy = false
+      }
+    },
     async loadActivity() {
       try {
         const res = await productService.getMyActivity(371)
@@ -117,6 +149,18 @@ export default {
     overflow-wrap: anywhere;
   }
 }
+.adminMode {
+  margin-left: auto;
+  p { margin: 8px 0 0; font-size: 12px; color: #6b7280; }
+}
+.adminModeControl { display: flex; align-items: center; gap: 12px; font-size: 14px; }
+.adminModeSwitch {
+  padding: 7px 12px; border: 1px solid #cbd5d1; border-radius: 18px;
+  background: #f1f3f4; color: #52665f; cursor: pointer;
+  &.active { background: #087854; color: #fff; border-color: #087854; }
+  &:disabled { opacity: .65; cursor: wait; }
+  &:focus-visible { outline: 2px solid #087854; outline-offset: 3px; }
+}
 .metaLabel {
   margin-right: 8px;
   padding: 2px 6px;
@@ -134,6 +178,8 @@ export default {
   font-size: 13px;
 }
 @media (max-width: 560px) {
+  .profileCard { flex-wrap: wrap; }
+  .adminMode { margin-left: 0; width: 100%; }
   .profilePage {
     padding: 14px 14px 30px;
   }
@@ -153,6 +199,8 @@ export default {
     background: #2c3036;
     color: #b4bac0;
   }
+  .adminMode p { color: #9aa0a6; }
+  .adminModeSwitch:not(.active) { background: #2c3036; color: #b4bac0; border-color: #52665f; }
   .profileBack {
     color: #b4bac0;
     &:hover {

@@ -1,5 +1,5 @@
 const { Server } = require('socket.io')
-const { isAuthEnabled, authenticateWebsocketRequest } = require('../auth')
+const { isAuthEnabled, authenticateWebsocketRequest, watchAdminMode } = require('../auth')
 const { writeErrorLog } = require('../requestErrorLog')
 const roomAcl = require('../roomAcl')
 const {
@@ -191,6 +191,8 @@ function attachCollabV2(httpServer, options = {}) {
         return next()
       }
       socket.authUser = await authenticateWebsocketRequest(req)
+      const stopAdminWatch = watchAdminMode(req, socket.authUser, () => socket.disconnect(true))
+      socket.once('disconnect', stopAdminWatch)
       if (!socket.authUser) {
         const err = new Error('unauthorized')
         err.data = { code: 'unauthorized', statusCode: 401 }

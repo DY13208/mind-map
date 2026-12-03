@@ -9,6 +9,8 @@ import { currentUser, identityClaims, nativeIdentityMatches } from './identity.m
 import { resolveAccessToken } from './accessToken.mjs'
 import { canManageAgentRequest, syncAgentRolePolicy } from './agentPolicy.mjs'
 import { installSchedules } from './schedules.mjs'
+import { installWorkspace, createNativeClient } from './workspace.mjs'
+import { startBuiltinModeling } from './builtinModeling.mjs'
 
 const env = process.env
 const issuer = env.OPENID_ISSUER
@@ -69,6 +71,19 @@ app.disable('x-powered-by')
 app.use((_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next() })
 app.get('/health', (_req, res) => res.send('OK'))
 await installSchedules(app, { db, prefix, mainUrl, origin, env })
+// LibreChat presents the signed-in user's opaque access token; it maps back to the same native user.
+await installWorkspace(app, {
+  db,
+  native: createNativeClient({ jwtSecret: env.JWT_SECRET }),
+  allowedMcpHosts: String(env.WORKSPACE_MCP_ALLOWED_HOSTS || 'app:80,knowledge-mcp:18792,file-kb-mcp:18801').split(',').map(h => h.trim()).filter(Boolean),
+  async resolveUser(token) {
+    const access = await provider.AccessToken.find(token)
+    if (!access || access.isExpired === true || access.clientId !== env.OPENID_CLIENT_ID) return null
+    const account = await db.collection('mind_map_oidc_accounts').findOne({ _id: access.accountId }, { projection: { userId: 1 } })
+    if (!account?.userId) return null
+    return db.collection('users').findOne({ provider: 'openid', openidIssuer: issuer, openidId: access.accountId }, { projection: { _id: 1, role: 1, name: 1 } })
+  }
+})
 
 // Docker-internal only. Nginx publishes /ai-identity/, not this path.
 // LibreChat's MCP connection presents the signed-in user's access token;
@@ -182,4 +197,7 @@ app.get(prefix + '/auth', (req, _res, next) => {
 })
 app.use(prefix, provider.callback())
 app.use((err, _req, res, _next) => { console.error('SSO failed:', err.name); res.status(503).send('登录服务暂时不可用，请返回主系统重试。') })
-app.listen(3090, '0.0.0.0', () => console.log('Main-session OpenID bridge listening on 3090'))
+app.listen(3090, '0.0.0.0', () => {
+  console.log('Main-session OpenID bridge listening on 3090')
+  if (env.LIBRECHAT_BUILTIN_MODELING === 'true') startBuiltinModeling({ db, native: createNativeClient({ jwtSecret: env.JWT_SECRET }), issuer })
+})

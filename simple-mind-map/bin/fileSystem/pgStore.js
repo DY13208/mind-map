@@ -286,6 +286,9 @@ function createPgFileStore(pool) {
       )
       return !!res.rows[0]
     },
+    async setFolderInheritance(id, inherit, db) {
+      await (db || pool).query('update folders set inherit_acl = $2, updated_at = now() where id = $1', [id, inherit])
+    },
     async insertFolder(row) {
       queryCount += 1
       const res = await pool.query(
@@ -357,7 +360,7 @@ function createPgFileStore(pool) {
            union
            select f.id, f.team_id, a.role from folders f
            join folder_access a on f.parent_id = a.folder_id
-           where f.deleted_at is null and f.team_id is not distinct from a.team_id
+           where f.deleted_at is null and f.inherit_acl and f.team_id is not distinct from a.team_id
          ), effective_members as (
            select folder_id, $1::text as user_id,
              case max(case role when 'manager' then 3 when 'editor' then 2 else 1 end)
@@ -382,15 +385,6 @@ function createPgFileStore(pool) {
            and (
              f.created_by = $1
              or fm.user_id is not null
-             or exists (
-               select 1
-               from rooms r2
-               join room_members m
-                 on m.room_key = r2.room_key and m.user_id = $1
-               left join room_tombstones t2 on t2.room_key = r2.room_key
-               where r2.folder_id = f.id and t2.room_key is null
-                 and r2.deleted_at is null
-             )
            )
          order by f.name asc`,
         team.params

@@ -2,7 +2,7 @@
   "mcpServers": {
     "wcpd-enterprise": {
       "type": "streamableHttp",
-      "url": "${WCPD_MCP_URL}",
+      "url": "https://ai.stillgroup.net:8989/mcp",
       "headers": {
         "Authorization": "Bearer ${WCPD_PERSONAL_TOKEN}"
       },

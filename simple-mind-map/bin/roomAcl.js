@@ -224,7 +224,8 @@ function actorFromReq(req, env = process.env) {
       superAdmin: false
     }
   }
-  const superAdmin = isSuperAdminUser(user, env)
+  // Environment membership is eligibility, not an always-on ACL bypass.
+  const superAdmin = isSuperAdminUser(user, env) && user.adminViewMode === true
   if (!isAuthEnabled()) {
     return {
       id: normalizeUserId(user.id),

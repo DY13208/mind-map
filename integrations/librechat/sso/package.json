@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "start": "node server.mjs",
-    "check": "node --test check.mjs backchannel-check.mjs agentPolicy.test.mjs accessToken.test.mjs"
+    "check": "node --test check.mjs backchannel-check.mjs agentPolicy.test.mjs accessToken.test.mjs schedules.test.mjs workspace-check.mjs builtinModeling-check.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.25.2",

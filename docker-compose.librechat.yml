@@ -12,7 +12,9 @@ services:
       PORT: '3080'
       MONGO_URI: mongodb://librechat-mongodb:27017/LibreChat
       CONFIG_PATH: /app/librechat.yaml
-      NODE_OPTIONS: --require /app/mind-map-oidc-backchannel.cjs --require /app/schedule-zh.cjs
+      NODE_OPTIONS: --require /app/mind-map-oidc-backchannel.cjs --require /app/schedule-zh.cjs --require /app/zip-attachment.cjs --require /app/workspace-chat.cjs --require /app/builtin-assets.cjs
+      LIBRECHAT_BUILTIN_MODELING: 'true'
+      LIBRECHAT_WORKSPACE_CHAT: 'true'
       LIBRECHAT_SCHEDULE_ZH: 'true'
       LIBRECHAT_OIDC_INTERNAL_BASE: http://librechat-sso:3090
       SEARCH: 'false'
@@ -54,7 +56,12 @@ services:
       - ./integrations/librechat/librechat.yaml:/app/librechat.yaml:ro
       - ./integrations/librechat/oidc-backchannel.cjs:/app/mind-map-oidc-backchannel.cjs:ro
       - ./integrations/librechat/schedule-zh.cjs:/app/schedule-zh.cjs:ro
+      - ./integrations/librechat/zip-attachment.cjs:/app/zip-attachment.cjs:ro
+      - ./integrations/librechat/workspace-chat.cjs:/app/workspace-chat.cjs:ro
       - ./integrations/librechat/schedule-zh.json:/app/schedule-zh.json:ro
+      - ./integrations/librechat/map-mentions.js:/app/map-mentions.js:ro
+      - ./integrations/librechat/builtin-assets.cjs:/app/builtin-assets.cjs:ro
+      - ./integrations/librechat/builtins:/app/builtins:ro
       - librechat-data:/app/data
       - librechat-uploads:/app/uploads
       - librechat-images:/app/client/public/images
@@ -90,9 +97,11 @@ services:
       MONGO_URI: mongodb://librechat-mongodb:27017/LibreChat
       MIND_MAP_INTERNAL_URL: http://app:80
       WCPD_SCHEDULE_BRIDGE_SECRET: ${MCP_TOKEN:-}
+      LIBRECHAT_BUILTIN_MODELING: 'true'
       TZ: Asia/Shanghai
     volumes:
       - ./.secrets/librechat-oidc-jwks.json:/run/secrets/oidc-jwks.json:ro
+      - ./integrations/librechat/builtins:/app/builtins:ro
     networks:
       - default
       - mind-map

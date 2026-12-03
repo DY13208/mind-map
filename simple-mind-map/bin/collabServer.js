@@ -29,6 +29,7 @@ const {
   handleAuthApi,
   authenticateRequest,
   authenticateWebsocketRequest,
+  watchAdminMode,
   requireAuthenticatedRequest,
   applyCorsHeaders,
   isAllowedOrigin
@@ -206,6 +207,8 @@ const wss = v2RuntimeOnly
 
 if (wss)
   wss.on('connection', (conn, req) => {
+    const stopAdminWatch = watchAdminMode(req, req.authUser, () => conn.close(1008, 'admin mode changed'))
+    conn.once('close', stopAdminWatch)
     trackSocket(conn)
     let docName
     try {

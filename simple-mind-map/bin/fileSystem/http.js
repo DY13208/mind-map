@@ -341,6 +341,7 @@ async function handleFileSystemApi(req, res, options = {}) {
       }
       if (fs.store.kind === 'pg' && userIds.length) {
         await withInheritanceTransaction(fs.store, async (db, refresh) => {
+          await fs.store.setFolderInheritance(bulkFolderId, false, db)
           await db.query(
             `insert into folder_members(folder_id, user_id, role)
              select $1, user_id, $3 from unnest($2::text[]) as target(user_id)
@@ -371,10 +372,18 @@ async function handleFileSystemApi(req, res, options = {}) {
         throw Object.assign(new Error('只有文件夹所有者可以设置权限'), { code: 'FORBIDDEN', statusCode: 403 })
       }
       if (method === 'GET' && !folderAcl.userId) {
+        if (!canManage && !folderMember) {
+          throw Object.assign(new Error('没有权限查看此文件夹'), { code: 'FORBIDDEN', statusCode: 403 })
+        }
         const list = await listFolderMembersWithOwner(fs.store, folderAcl.id)
+        const directIds = new Set(list.map(member => member.user_id))
+        const inheritedMemberCount = (await inheritedMembers(fs.store, folderAcl.id))
+          .filter(member => !directIds.has(member.user_id)).length
         sendJson(res, 200, {
           ok: true,
           list,
+          inheritsParent: !!folder.parent_id && folder.inherit_acl !== false,
+          inheritedMemberCount,
           canManage,
           ownerId: folder.created_by || ''
         })
@@ -403,6 +412,7 @@ async function handleFileSystemApi(req, res, options = {}) {
           throw Object.assign(new Error('文件夹所有者权限不能修改'), { code: 'FORBIDDEN', statusCode: 403 })
         }
         await withInheritanceTransaction(fs.store, async (db, refresh) => {
+          await fs.store.setFolderInheritance(folderAcl.id, false, db)
           await fs.store.setFolderMember(folderAcl.id, targetId, role, db)
           await refresh({ folderId: folderAcl.id })
         })
@@ -417,6 +427,7 @@ async function handleFileSystemApi(req, res, options = {}) {
           req.authUser && req.authUser.corpId
         )
         await withInheritanceTransaction(fs.store, async (db, refresh) => {
+          await fs.store.setFolderInheritance(folderAcl.id, false, db)
           await fs.store.removeFolderMember(folderAcl.id, targetId, db)
           await refresh({ folderId: folderAcl.id })
         })

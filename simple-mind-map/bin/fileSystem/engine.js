@@ -690,29 +690,18 @@ function createFileSystem(options = {}) {
     foldersById.forEach((_, id) => countFolderTree(id))
     let accessibleFolderIds = null
     if (!bypass && !teamId && store.kind === 'memory') {
-      const rooms = await store.listRooms({})
-      const members = await store.listMembersForRooms(rooms.map(item => item.room_key))
-      const mine = new Set(
-        members
-          .filter(item => item.user_id === userId)
-          .map(item => item.room_key)
-      )
       accessibleFolderIds = new Set((store.folderMembers || []).filter(m => m.user_id === userId).map(m => m.folder_id))
       // Empty descendants must remain navigable too, before a file is created.
       let changed = true
       while (changed) {
         changed = false
         rows.forEach(row => {
-          if (accessibleFolderIds.has(row.parent_id) && !accessibleFolderIds.has(row.id)) {
+          if (row.inherit_acl !== false && accessibleFolderIds.has(row.parent_id) && !accessibleFolderIds.has(row.id)) {
             accessibleFolderIds.add(row.id)
             changed = true
           }
         })
       }
-      rooms.forEach(room => {
-        const allowed = mine.has(room.room_key)
-        if (allowed && room.folder_id) accessibleFolderIds.add(room.folder_id)
-      })
       for (const row of rows) {
         const mine = (await inheritedMembers(store, row.id)).find(member => member.user_id === userId)
         row.folder_role = mine ? mine.role : null
