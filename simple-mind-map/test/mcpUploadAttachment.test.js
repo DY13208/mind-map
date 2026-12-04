@@ -3,6 +3,7 @@
  */
 const assert = require('assert')
 const fs = require('fs')
+const http = require('http')
 const os = require('os')
 const path = require('path')
 
@@ -12,6 +13,21 @@ async function load() {
 
 async function main() {
   const { resolveAttachmentUploadInput, remapAttachmentFilePath } = await load()
+  const {
+    createAttachmentDownloadTicket,
+    downloadPublicBase,
+    getAttachmentDownloadTicket,
+    handleAttachmentDownload
+  } = await import('../bin/mcpDownloadTickets.mjs')
+
+  assert.equal(downloadPublicBase({
+    headers: {
+      'x-forwarded-proto': 'https',
+      'x-forwarded-host': 'ai.stillgroup.net:8989',
+      host: '127.0.0.1:3847'
+    },
+    socket: {}
+  }, 'https://fallback.example'), 'https://ai.stillgroup.net:8989')
 
   assert.equal(
     remapAttachmentFilePath('C:\\Users\\demo\\WorkBuddy\\a\\b.pdf', {
@@ -102,6 +118,46 @@ async function main() {
       }),
     /不存在|无法读取/
   )
+
+  const upstream = http.createServer((req, res) => {
+    assert.equal(req.headers.authorization, 'Bearer current-user-token')
+    assert.equal(req.url, '/api/files/room%2F%E4%B8%AD%E6%96%87/attachments/attachment-1/content?download=1')
+    res.writeHead(200, {
+      'Content-Type': 'application/zip',
+      'Content-Disposition': "attachment; filename*=UTF-8''package.zip",
+      'Content-Length': archiveBytes.length
+    })
+    res.end(archiveBytes)
+  })
+  await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve))
+  const download = http.createServer((req, res) => handleAttachmentDownload(
+    req,
+    res,
+    new URL(req.url, 'http://127.0.0.1'),
+    { apiBase: `http://127.0.0.1:${upstream.address().port}` }
+  ))
+  await new Promise(resolve => download.listen(0, '127.0.0.1', resolve))
+  try {
+    const issued = createAttachmentDownloadTicket({
+      roomKey: 'room/中文',
+      attachmentId: 'attachment-1',
+      fileName: '技能包.zip',
+      mimeType: 'application/zip',
+      size: archiveBytes.length,
+      authorization: 'Bearer current-user-token',
+      publicBaseUrl: `http://127.0.0.1:${download.address().port}`
+    })
+    const response = await fetch(issued.download_url)
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('content-type'), 'application/zip')
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), archiveBytes)
+    const id = new URL(issued.download_url).pathname.split('/')[2]
+    assert.ok(getAttachmentDownloadTicket(id))
+    assert.equal(getAttachmentDownloadTicket(id, Date.now() + 2 * 60 * 60 * 1000), null)
+  } finally {
+    await new Promise(resolve => download.close(resolve))
+    await new Promise(resolve => upstream.close(resolve))
+  }
 
   console.log('mcpUploadAttachment tests passed')
 }

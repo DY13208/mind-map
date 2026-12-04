@@ -24,6 +24,29 @@ const requestUser = new AsyncLocalStorage()
 const requestCredentials = new AsyncLocalStorage()
 const enabledFlag = v => /^(1|true|yes|on)$/i.test(String(v ?? '').trim())
 
+const firstHeader = value => String(Array.isArray(value) ? value[0] : value || '').split(',')[0].trim()
+const validOrigin = value => {
+  try {
+    const url = new URL(String(value || '').trim())
+    return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password ? url.origin : ''
+  } catch (_) { return '' }
+}
+
+// When WorkBuddy connects through the WCPD gateway, use that exact external
+// origin. Direct localhost clients retain the explicit deployment fallback.
+export function requestPublicBaseUrl(req, configured = process.env.FILE_KB_PUBLIC_BASE_URL) {
+  const forwardedHost = firstHeader(req?.headers?.['x-forwarded-host'])
+  const forwardedProto = firstHeader(req?.headers?.['x-forwarded-proto'])
+  if (forwardedHost && ['http', 'https'].includes(forwardedProto)) {
+    const forwarded = validOrigin(`${forwardedProto}://${forwardedHost}`)
+    if (forwarded) return forwarded
+  }
+  const explicit = validOrigin(configured)
+  if (explicit) return explicit
+  const host = firstHeader(req?.headers?.host)
+  return host ? validOrigin(`${req?.socket?.encrypted ? 'https' : 'http'}://${host}`) : ''
+}
+
 const TOOL_FIELDS = {
   get_knowledge_skill: { kind: z.enum(['file', 'folder']), id: z.string().uuid(), cursor: z.string().optional(), limit: z.number().int().min(1).max(200).optional() },
   list_knowledge_entries: {
@@ -91,9 +114,22 @@ const SMART_FIELDS = {
   limit: z.number().int().optional()
 }
 
-function toolOk(data) {
+export function toolOk(data) {
   const text = JSON.stringify(data)
-  return { content: [{ type: 'text', text }], structuredContent: JSON.parse(text) }
+  const content = [{ type: 'text', text }]
+  if (data && data.downloadUrl) {
+    content.push({
+      type: 'resource_link',
+      uri: data.downloadUrl,
+      name: data.fileName || 'download',
+      description: '短期有效的原文件下载地址',
+      ...(data.mime ? { mimeType: data.mime } : {}),
+      ...(data.size != null && Number.isFinite(Number(data.size)) && Number(data.size) >= 0
+        ? { size: Number(data.size) }
+        : {})
+    })
+  }
+  return { content, structuredContent: JSON.parse(text) }
 }
 
 function toolFail(err) {
@@ -223,7 +259,15 @@ export function createMcpHttpServer({ enabled = true, writeEnabled = false, writ
           transport.onclose = () => {
             if (transport.sessionId) sessions.delete(transport.sessionId)
           }
-          const server = createFileKbMcpServer({ query, callTool, geekcloud, smartQuery, publicBaseUrl, writeEnabled, writeTool })
+          const server = createFileKbMcpServer({
+            query,
+            callTool,
+            geekcloud,
+            smartQuery,
+            publicBaseUrl: requestPublicBaseUrl(req, publicBaseUrl),
+            writeEnabled,
+            writeTool
+          })
           await server.connect(transport)
         }
         if (!entry) {
