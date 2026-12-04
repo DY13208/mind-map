@@ -9,12 +9,14 @@ test('folder contents use recursive, permission-filtered keyset pagination', asy
     queries.push({sql, params})
     if (sql.startsWith('select kb.effective_role')) return {rows: [{role:'viewer'}]}
     return {rows: [1, 2].map(n => ({
-      id: folderId, name: 'file'+n, size: 1, updated_at: new Date(updatedAt), cursor_updated_at: updatedAt
+      id: folderId, name: 'file'+n, relative_path: 'scripts/file'+n, size: 1, updated_at: new Date(updatedAt), cursor_updated_at: updatedAt
     }))}
   }}
   assert.ok(TOOLS.some(t => t.name === 'list_knowledge_folder_files'))
   const page = await callTool(db, {id:'reader'}, 'list_knowledge_folder_files', {folderId, limit: 1})
   assert.equal(page.items.length, 1)
+  assert.equal(page.items[0].relativePath, 'scripts/file1')
+  assert.match(queries.at(-1).sql, /d.path \|\| f.name as relative_path/)
   assert.ok(page.nextCursor)
   assert.deepEqual(JSON.parse(Buffer.from(page.nextCursor, 'base64url').toString()), [folderId, updatedAt, folderId])
   assert.equal(page.items[0].updatedAt.toISOString(), '2026-11-02T00:00:00.123Z')

@@ -7,6 +7,7 @@ const { listBrowser } = require('./browser')
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 const TOOLS = [
+  { name: 'get_knowledge_skill', description: 'Resolve one node data.knowledgeFiles reference into a skill manifest: SKILL.md entrypoint candidates, dependency paths, versions, parse readiness and read/download tool calls. Pass kind and id from the node. Paginate nextCursor with the same kind/id; only caller-visible files are listed. Read entrypoints and dependencies before using the skill; a single bound file does not include sibling dependencies.', inputSchema: { type: 'object', properties: { kind: { type: 'string', enum: ['file', 'folder'] }, id: { type: 'string' }, cursor: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 200 } }, required: ['kind', 'id'] } },
   { name: 'list_knowledge_entries', description: 'Find visible files and folders by name (q), optionally filter by kind=file or folder. Pass folderId to browse direct contents. Returns kind and id for mind-map node binding. Pass nextCursor as cursor with the same filters until null. Use search_knowledge to search document text instead.', inputSchema: { type: 'object', properties: { folderId: { type: 'string' }, q: { type: 'string', maxLength: 200 }, kind: { type: 'string', enum: ['file', 'folder'] }, cursor: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 100 } } } },
   { name: 'list_knowledge_folder_files', description: 'Resolve a mounted knowledgeFiles entry with kind=folder into current visible files, including descendants. Pass folderId=entry.id and paginate nextCursor until null, then read each file with read_knowledge_document. New files are included on the next listing; permissions are checked on every call.', inputSchema: { type: 'object', properties: { folderId: {type:'string'}, cursor: {type:'string'}, limit: {type:'integer'} }, required: ['folderId'] } },
   { name: 'list_knowledge_files', description: 'List files the caller can view.', inputSchema: { type: 'object', properties: { folderId: { type: 'string' }, q: { type: 'string' }, page: { type: 'integer' }, pageSize: { type: 'integer' } } } },
@@ -73,17 +74,17 @@ async function listFolderFiles(db, user, { folderId, cursor, limit = 100 } = {})
   }
   const pageSize = Math.min(Math.max(Math.floor(Number(limit) || 100), 1), 200)
   params.push(pageSize + 1)
-  const result = await db.query(`with recursive folders(id) as (
-    select id from kb.folders where id = $1 and deleted_at is null
+  const result = await db.query(`with recursive folders(id, path, visited) as (
+    select id, ''::text, array[id] from kb.folders where id = $1 and deleted_at is null
     union
-    select c.id from kb.folders c join folders p on c.parent_id = p.id where c.deleted_at is null
-  ) select f.*, to_char(f.updated_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as cursor_updated_at
+    select c.id, p.path || c.name || '/', p.visited || c.id from kb.folders c join folders p on c.parent_id = p.id where c.deleted_at is null and not c.id = any(p.visited)
+  ) select f.*, d.path || f.name as relative_path, to_char(f.updated_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as cursor_updated_at
     from kb.files f join folders d on d.id = f.folder_id
     where ${where.join(' and ')} order by f.updated_at desc, f.id desc limit $${params.length}`, params)
   const rows = result.rows.slice(0, pageSize)
   const last = rows[rows.length - 1]
   const nextCursor = result.rows.length > pageSize ? Buffer.from(JSON.stringify([folderId, last.cursor_updated_at, last.id])).toString('base64url') : null
-  return {items: rows.map(fileItem), nextCursor}
+  return {items: rows.map(f => ({ ...fileItem(f), relativePath: f.relative_path })), nextCursor}
 }
 
 async function listFiles(db, user, { folderId, q, status, page = 1, pageSize = 50 } = {}) {
@@ -349,6 +350,7 @@ async function callTool(db, user, name, args = {}, options = {}) {
   delete input.ownerId
   delete input.actorId
   delete input.subjectId
+  if (name === 'get_knowledge_skill') return require('./skills').resolveSkill(db, user, input, { listFolderFiles, getDocument })
   if (name === 'list_knowledge_entries') return listKnowledgeEntries(db, user, input)
   if (name === 'list_knowledge_files') return listFiles(db, user, input)
   if (name === 'list_knowledge_folder_files') return listFolderFiles(db, user, input)

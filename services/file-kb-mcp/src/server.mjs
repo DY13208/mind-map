@@ -25,6 +25,7 @@ const requestCredentials = new AsyncLocalStorage()
 const enabledFlag = v => /^(1|true|yes|on)$/i.test(String(v ?? '').trim())
 
 const TOOL_FIELDS = {
+  get_knowledge_skill: { kind: z.enum(['file', 'folder']), id: z.string().uuid(), cursor: z.string().optional(), limit: z.number().int().min(1).max(200).optional() },
   list_knowledge_entries: {
     folderId: z.string().uuid().optional(),
     q: z.string().max(200).optional(),

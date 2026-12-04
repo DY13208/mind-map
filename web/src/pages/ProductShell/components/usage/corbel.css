@@ -101,7 +101,9 @@
 .cb *,.cb *::before,.cb *::after{box-sizing:border-box}
 .cb button{cursor:pointer}
 .cb :focus-visible{outline:2px solid var(--cb-text);outline-offset:2px}
-.cb ::selection{background:var(--cb-sky);color:#14202a}
+/* Keep selection readable independently of chart colors (mono uses black). */
+.cb::selection,
+.cb ::selection{background:#b8dcff;color:#14202a;text-shadow:none}
 .cb-muted{color:var(--cb-muted)}.cb-faint{color:var(--cb-faint)}
 .cb-pane{position:relative;min-width:0;border-radius:22px;background:var(--cb-glass);box-shadow:inset 0 0 0 1px var(--cb-rim),var(--cb-shadow)}
 .cb-float{background:var(--cb-float);box-shadow:var(--cb-shadow-pop),inset 0 0 0 1px var(--cb-line)}
