@@ -1,6 +1,7 @@
 <template>
   <div
     class="finder"
+    :class="{ 'is-toolbar-stacked': toolbarStacked }"
     tabindex="-1"
     data-slot="file-system"
     @keydown="onKeydown"
@@ -24,6 +25,7 @@
           role="tab"
           :aria-selected="view === option.value ? 'true' : 'false'"
           :title="option.label"
+          :aria-label="option.label"
           :class="{ on: view === option.value }"
           @click="view = option.value"
         >
@@ -380,6 +382,7 @@ export default {
       columnPanels: [],
       compact: false,
       narrow: false,
+      toolbarStacked: false,
       views: VIEWS,
       sorts: SORTS,
       statuses: FILE_STATUS
@@ -534,6 +537,7 @@ export default {
       const width = this.$el ? this.$el.clientWidth : 0
       this.compact = width > 0 && width < 560
       this.narrow = width > 0 && width < 860
+      this.toolbarStacked = width > 0 && width < 1060
     },
     select(entry) {
       this.selectedKey = entry ? entry.key : null
@@ -708,16 +712,24 @@ export default {
 }
 .finderBar {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 8px;
-  height: 48px;
-  padding: 0 8px;
+  min-height: 48px;
+  flex-shrink: 0;
+  padding: 8px;
+  box-sizing: border-box;
   border-bottom: 1px solid var(--ui-border);
   background: var(--ui-surface-muted);
 }
 .finderNav, .finderTools { display: flex; align-items: center; gap: 4px; min-width: 0; }
-.finderTools { justify-content: flex-end; }
+.finderTools { justify-content: flex-end; flex-wrap: wrap; }
+.finderTools > * { flex-shrink: 0; }
+.finderNav button { flex-shrink: 0; }
+.finder.is-toolbar-stacked {
+  .finderBar { grid-template-columns: minmax(0, 1fr) auto; }
+  .finderTools { grid-column-start: 1; grid-column-end: -1; }
+}
 .finderNav strong { margin-left: 6px; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .finderNav button, .finderGhost {
   width: 28px; height: 28px; border: 0; border-radius: 8px; background: transparent;
@@ -743,7 +755,7 @@ export default {
   border: 1px solid var(--ui-border); border-radius: 8px; background: var(--ui-surface);
   i { position: absolute; left: 8px; color: var(--ui-text-muted); font-size: 12px; }
   input {
-    width: 100%; height: 100%; border: 0; background: transparent; padding: 0 8px 0 26px;
+    width: 100%; min-width: 0; height: 100%; box-sizing: border-box; border: 0; background: transparent; padding: 0 8px 0 26px;
     color: var(--ui-text); outline: none; font-size: 13px;
   }
 }
@@ -884,7 +896,6 @@ export default {
   &.is-danger { color: var(--ui-danger); }
 }
 @media (max-width: 860px) {
-  .finderBar { grid-template-columns: 1fr; height: auto; padding: 8px; }
   .finder { height: 100%; min-height: 0; }
   .finderCols, .finderRow { grid-template-columns: minmax(0, 1fr) 72px; }
   .finderCols button:nth-child(2), .finderCols span, .finderRow > span:nth-child(2), .finderRow > span:nth-child(4) { display: none; }
