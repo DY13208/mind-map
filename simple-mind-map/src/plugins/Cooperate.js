@@ -740,10 +740,16 @@ class Cooperate {
     return this.editSessionManager.list()
   }
 
-  onOutboxConflict(op, error) {
+  onOutboxConflict(op, error, context) {
+    const gone = ['TARGET_DELETED', 'NODE_DELETED'].includes(String(error && error.code))
+    const missingUid = context ? context.missingUid : gone && (
+      (error.details && (error.details.uid || error.details.nodeUid)) ||
+      ((String(error.message || '').match(/(?:节点已删除或不存在|TARGET_DELETED|NODE_DELETED)\s*:\s*([^\s]+)/) || [])[1]) ||
+      (op && op.type === 'node.update' && op.payload && op.payload.uid)
+    )
     if (op && op.type === 'node.batch') {
       return (op.payload && op.payload.ops || []).map((child, index) =>
-        this.onOutboxConflict({ ...op, ...child, opId: `${op.opId}:${index}` }, error)
+        this.onOutboxConflict({ ...op, ...child, opId: `${op.opId}:${index}` }, error, { missingUid })
       )
     }
     if (op && ['node.move', 'node.reorder', 'node.delete'].includes(op.type)) {
@@ -764,7 +770,7 @@ class Cooperate {
     const payload = (op && (op.payload || (op.event && op.event.payload))) || {}
     const uid = String(payload.uid || '')
     if (!uid) return null
-    const patch = payload.patch || payload.data || {}
+    const patch = payload.patch || payload.data || payload
     const fields = Object.keys(patch).filter(field =>
       ['text', 'richText', 'note', 'hyperlink', 'hyperlinkTitle', 'hyperlinkOpenMode'].includes(field)
     )
@@ -831,6 +837,12 @@ class Cooperate {
       session: conflict || session
     }
     this.mindMap.emit('edit_session_outbox_conflict', detail)
+    // Retain the draft before stopping background writes. A failed atomic batch
+    // only proves the named target is missing; its other targets may be live.
+    if (gone && String(missingUid || '') === uid) {
+      this.tombstoneDeletedUid(uid)
+      if (this._pendingTextUids) this._pendingTextUids.delete(uid)
+    }
     return detail
   }
 
@@ -932,6 +944,37 @@ class Cooperate {
     return session
   }
 
+  async waitForEditNodeCreation(uid, timeoutMs = 10000) {
+    const roomKey = this.httpRoomKey
+    const adapter = this.collabV2Adapter
+    const deadline = Date.now() + timeoutMs
+    const alreadyPersisted = this.hasServerNodeRow(uid)
+    for (;;) {
+      if (this._disposed || roomKey !== this.httpRoomKey || adapter !== this.collabV2Adapter) {
+        const err = new Error('编辑节点所属房间已切换')
+        err.code = 'EDIT_SESSION_SCOPE_CHANGED'
+        throw err
+      }
+      if (this.isTombstonedUid(uid)) {
+        const err = new Error(`节点已删除或不存在: ${uid}`)
+        err.code = 'TARGET_DELETED'
+        err.status = 409
+        throw err
+      }
+      if (this.hasServerNodeRow(uid) && (alreadyPersisted || !this.httpInsertPromise)) return
+      if (Date.now() >= deadline) {
+        const err = new Error('节点尚未创建成功，输入内容已保留，请重试保存')
+        err.code = 'NODE_CREATE_NOT_CONFIRMED'
+        throw err
+      }
+      // Empty collection and lazy placement can schedule the insert for a
+      // later turn, when httpInsertPromise is already null. Wait for this UID's
+      // authority, not the lifetime of the current global insert job. Yield a
+      // timer turn even when that job has already resolved, so retries can run.
+      await sleepMs(32)
+    }
+  }
+
   async commitEditSession(id, patch = {}) {
     const session = this.editSessionManager.get(id)
     if (!session) {
@@ -957,15 +1000,21 @@ class Cooperate {
     }
     // An editor opens immediately on a newly inserted local node. Its text
     // update must follow the insert ACK, which establishes its first versions.
-    const uninitializedVersion = Object.values(session.baseVersions || {}).every(version => Number(version) === 0)
-    if (this.httpInsertPromise && (!this.isPersistAcked(session.uid) || uninitializedVersion)) {
-      await this.httpInsertPromise
-      if (!this.editSessionManager.get(id) ||
-        (session.roomKey && session.roomKey !== this.httpRoomKey)) {
-        const err = new Error('编辑会话已结束或所属房间已切换')
-        err.code = 'EDIT_SESSION_SCOPE_CHANGED'
-        throw err
+    try {
+      const uninitializedVersion = Object.values(session.baseVersions || {}).every(version => Number(version) === 0)
+      if (this.httpInsertPromise && (!this.isPersistAcked(session.uid) || uninitializedVersion)) {
+        await this.httpInsertPromise
       }
+      await this.waitForEditNodeCreation(session.uid)
+    } catch (err) {
+      if (this.editSessionManager.get(id)) this.retainEditSessionConflict(id, { error: err })
+      throw err
+    }
+    if (!this.editSessionManager.get(id) ||
+      (session.roomKey && session.roomKey !== this.httpRoomKey)) {
+      const err = new Error('编辑会话已结束或所属房间已切换')
+      err.code = 'EDIT_SESSION_SCOPE_CHANGED'
+      throw err
     }
     const changes = {}
     Object.keys(patch || {}).forEach(field => {
@@ -8492,7 +8541,7 @@ class Cooperate {
       if (!uid) return
       // New local nodes are inserted (with text) by flushHttpInsert; patching
       // them first returns NODE_DELETED and would drop the orphan incorrectly.
-      if (!this.isPersistAcked(uid)) return
+      if (this.isTombstonedUid(uid) || !this.isPersistAcked(uid)) return
       const full = this.nodePatchPayload(node)
       const attachmentPatchRevision = this._pendingAttachmentPatchByUid &&
         this._pendingAttachmentPatchByUid.get(uid)
@@ -8547,12 +8596,15 @@ class Cooperate {
         // Keep the delta retryable instead of silently losing it.
         items.forEach(item => { if (this._inflightTextKeys.get(item.uid) === item.deltaKey) this._inflightTextKeys.delete(item.uid) })
         console.error('[mind-map] batch style/text sync failed', err)
+        if (!['TARGET_DELETED', 'NODE_DELETED'].includes(String(err && err.code))) return false
+        // The atomic batch applied nothing. Send surviving targets separately
+        // so one missing node cannot repeatedly poison every active edit.
       }
-      return false
     }
     let succeeded = false
     items.forEach(item => {
       const { uid, node, full, delta, snap } = item
+      if (this.isTombstonedUid(uid)) return
       jobs.push(() =>
         this.httpPatchNode(uid, delta)
           .then(() => {

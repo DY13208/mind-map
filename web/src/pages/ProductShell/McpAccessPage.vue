@@ -5,15 +5,17 @@
       <div class="mcpSimpleIcon"><i class="el-icon-connection" /></div>
       <h2>连接 WCPD</h2><p class="mcpHint">按当前账号权限连接脑图与知识库，已有配置可持续使用。</p>
       <div class="mcpMethodSwitch" role="group" aria-label="配置格式">
-        <button type="button" :aria-pressed="setupMethod === 'generic'" @click="setupMethod = 'generic'">通用 / WorkBuddy</button>
+        <button type="button" :aria-pressed="setupMethod === 'generic'" @click="setupMethod = 'generic'">WorkBuddy 追加配置</button>
         <button type="button" :aria-pressed="setupMethod === 'cursor'" @click="setupMethod = 'cursor'">Cursor</button>
       </div>
       <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
-      <div class="mcpSimpleAction"><el-button type="primary" icon="el-icon-document-copy" :loading="copying || loading" :disabled="!!error" @click="copyConfig">{{ copied === 'config' ? '已复制配置' : '复制配置' }}</el-button><el-button v-if="error" @click="loadConfig">重试</el-button></div>
+      <div class="mcpSimpleAction"><el-button type="primary" icon="el-icon-document-copy" :loading="copying || loading" :disabled="!!error" @click="copyConfig">{{ copied === 'config' ? '已复制配置' : '复制配置' }}</el-button><el-button icon="el-icon-guide" @click="guideOpen=true">接入指南</el-button><el-button v-if="error" @click="loadConfig">重试</el-button></div>
+      <p v-if="setupMethod==='generic'" class="mcpHint">已有 MCP：粘贴到最后一个服务的 <code>}</code> 后，片段已带逗号、已去掉外层 <code>{ }</code>。<button type="button" class="mcpInlineCopy" :disabled="loading || copying || !!error" @click="copyConfig('full')">首次接入？复制完整配置</button></p>
       <div class="mcpIncluded"><span><i class="el-icon-check" />脑图</span><span v-if="wikiConfigured"><i class="el-icon-check" />文档知识库</span><span v-if="kbVisible && kbAvailable"><i class="el-icon-check" />文件知识库</span></div>
       <button class="mcpMoreToggle" type="button" :aria-expanded="advancedOpen" @click="advancedOpen = !advancedOpen">{{ advancedOpen ? '收起详情' : '查看连接详情' }}<i :class="advancedOpen ? 'el-icon-arrow-up' : 'el-icon-arrow-down'" /></button>
       <div v-if="advancedOpen" class="mcpSimpleDetails"><p class="mcpHint">配置使用当前访问地址。文件知识库凭证可在知识库的接入设置中撤销。</p><code>{{ mcpUrl }}</code><pre class="mcpConfig" v-html="highlightedConfig" /><p class="mcpHint">预览已隐藏密钥，复制按钮会带上实际凭证。首次复制建立专用只读凭证，之后复用。</p></div>
     </section>
+    <McpAccessGuide :visible.sync="guideOpen" :copying="copying" :can-copy="!loading && !error && !!token" :mcp-url="mcpUrl" :wiki-url="wikiMcpUrl" :kb-url="kbMcpUrl" :include-wiki="wikiConfigured" :include-file-kb="kbVisible && kbAvailable" @copy="copyConfig" />
   </section>
 </template>
 
@@ -24,6 +26,9 @@ import { userMessageFromError } from '@/services/apiError'
 import productService from '@/services/productService'
 import { getRuntimeConfig } from '@/utils/runtimeConfig'
 import { restoreFileKbAccess, ensureFileKbAccess } from '@/services/mcpCopyConfig'
+import { formatMcpConfig } from '@/services/mcpConfigFormat'
+import mcpNames from '../../../../simple-mind-map/shared/mcpNames'
+import McpAccessGuide from './components/McpAccessGuide.vue'
 import {
   KB_TOKEN_ENV,
   KB_TOKEN_PLACEHOLDER,
@@ -38,6 +43,7 @@ hljs.registerLanguage('json', json)
 
 export default {
   name: 'McpAccessPage',
+  components: { McpAccessGuide },
   data() {
     return {
       mcpUrl: getRuntimeConfig().mcpUrl,
@@ -51,6 +57,7 @@ export default {
       copied: '',
       setupMethod: 'generic',
       advancedOpen: false,
+      guideOpen: false,
       showAuthorization: false,
       copyTimer: null,
       kbVisible: kbPageEnabled(),
@@ -76,18 +83,18 @@ export default {
               key === 'Authorization' ? 'Bearer ••••••••••••' : value,
             2
           )
-      return hljs.highlight('json', preview, true).value
+      return hljs.highlight('json', formatMcpConfig(JSON.parse(preview), this.setupMethod==='cursor'?'full':'append'), true).value
     },
     workbuddySetupText() {
       const origin = new URL(this.mcpUrl).origin
       return [
-        '请在当前这台电脑的 WorkBuddy 中新增一个名为 mind-map 的 MCP，直接完成配置。',
+        '请在当前这台电脑的 WorkBuddy 中新增一个名为 wcpd 的 MCP，直接完成配置。',
         `先 POST ${origin}/api/mcp-config/device 创建授权请求，无需登录，返回 device_code、user_code、verification_uri、poll_uri、expires_in 和 interval。`,
         '把 verification_uri 授权链接和 user_code 确认码展示给我，让我打开链接、企业微信扫码登录并确认授权。不要替我确认，也不要展示 device_code。',
         '按 interval（至少 3 秒）POST poll_uri，JSON 请求体为 {"device_code":"创建请求返回的领取凭证"}。202 authorization_pending 表示继续等待；429 slow_down 时降低频率；400 invalid_or_expired_code 时停止并重新创建请求。最多等待 expires_in 秒。',
-        '授权后返回 200 和 mcpServers，其中 mind-map 包含个人 Authorization。只领取一次，立即写入本机配置；不要将返回的密钥展示在回复、日志、命令行参数或 Git 中。',
+        '授权后返回 200 和 mcpServers，其中 wcpd 包含个人 Authorization。只领取一次，立即写入本机配置；不要将返回的密钥展示在回复、日志、命令行参数或 Git 中。',
         '先确认本机 WorkBuddy 实际使用的 MCP 配置文件和格式，不要猜测路径，也不要修改其他客户端的配置。',
-        '读取并备份现有文件，按客户端格式合并领取到的服务器配置，保留所有其他 MCP 和配置字段。若已有 mind-map，只更新该项。',
+        '读取并备份现有文件，按客户端格式合并领取到的服务器配置，保留所有其他 MCP 和配置字段。若已有 wcpd，只更新该项；若已有旧名称 mind-map，将该项改名为 wcpd 并更新，不重复新增。',
         '写入后检查 JSON 格式并验证 MCP 连接，使用只读工具确认可用，不要修改脑图数据。如需要重新加载客户端，告诉我操作步骤；不要在验证前宣称接入成功。',
         '如果无法访问本机配置，请明确说明原因和手动添加方法。'
       ].join('\n\n')
@@ -116,7 +123,7 @@ export default {
     },
     configText() {
       const servers = {
-        'mind-map': {
+        [mcpNames.mindMap]: {
           type: 'http',
           url: this.mcpUrl,
           disabled: false,
@@ -126,7 +133,7 @@ export default {
         }
       }
       if (this.wikiConfigured && this.wikiToken) {
-        servers['mind-map-wiki'] = {
+        servers[mcpNames.wiki] = {
           type: 'http',
           url: this.wikiMcpUrl,
           disabled: false,
@@ -155,8 +162,8 @@ export default {
     this.clearKbIssued()
   },
   methods: {
-    async copyConfig() {
-      if (this.copying) return
+    async copyConfig(format) {
+      if (this.copying || this.loading || this.error || !this.token) return
       this.copying = true
       try {
         if (this.kbVisible && this.kbAvailable) {
@@ -164,7 +171,8 @@ export default {
           if (!access.token) throw new Error('无法获取文件知识库配置，请重试')
           this.kbPlainToken = access.token
         }
-        const config = this.setupMethod === 'cursor' ? JSON.stringify({ mcpServers: JSON.parse(this.configText) }, null, 2) : this.configText
+        const mode = ['append','full'].includes(format) ? format : this.setupMethod === 'cursor' ? 'full' : 'append'
+        const config = formatMcpConfig(JSON.parse(this.configText), mode)
         await this.copyText(config, 'config')
       } catch (error) { this.$message.error(error.message || '配置获取失败，请重试') } finally { this.copying = false }
     },
@@ -262,9 +270,12 @@ export default {
 .mcpAccessPage .mcpSimplePanel { max-width: 740px; margin: 24px auto 0; padding: 36px 28px; text-align: center;
   h2 { margin: 18px 0 10px; font-size: 23px; }
   .mcpMethodSwitch { display: inline-flex; margin: 20px auto; }
+  > .mcpHint { width: 100%; max-width: none; margin-left: auto; margin-right: auto; text-align: center; }
 }
 .mcpSimpleIcon { display: inline-flex; align-items: center; justify-content: center; width: 58px; height: 58px; border-radius: 17px; background: var(--ui-primary-soft); color: var(--ui-primary); font-size: 29px; }
 .mcpSimpleAction { margin: 6px 0 20px; .el-button--primary { min-width: 160px; border-radius: 9px; padding: 13px 24px; } }
+.mcpInlineCopy { border: 0; background: none; color: var(--ui-primary); font: inherit; cursor: pointer; padding: 0 3px; text-decoration: underline; }
+.mcpInlineCopy:disabled { opacity: .5; cursor: default; }
 .mcpIncluded { display: flex; flex-wrap: wrap; justify-content: center; gap: 16px; font-size: 12px; color: var(--ui-text-secondary); i { color: var(--ui-primary); margin-right: 5px; } }
 .mcpMoreToggle { display: inline-flex; align-items: center; gap: 8px; margin-top: 28px; background: none; border: 0; padding: 6px; color: var(--ui-text-secondary); cursor: pointer; font-size: 12px; }
 .mcpSimpleDetails { margin-top: 20px; border-top: 1px solid var(--ui-border); padding-top: 16px; text-align: left; code { overflow-wrap: anywhere; font-size: 12px; } pre { padding: 16px; border-radius: 10px; background: var(--ui-surface-muted); white-space: pre-wrap; overflow-wrap: anywhere; } }

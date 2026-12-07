@@ -85,6 +85,11 @@ const routes = [
     children: [{ path: '', name: 'WorkBuddyAdmin', component: () => import(/* webpackChunkName: "product-shell" */ './pages/ProductShell/WorkBuddyAdminPage.vue') }]
   },
   {
+    path: '/wb-report/:token',
+    name: 'WbReportShare',
+    component: () => import('./pages/ProductShell/WbReportSharePage.vue')
+  },
+  {
     path: '/s/:code',
     name: 'ShortNodeLink',
     component: () => import('./pages/NodeShare/ShortLink.vue')

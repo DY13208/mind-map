@@ -44,7 +44,7 @@ test('device authorization requires login and confirmation, then returns persona
   const result = await poll(device.device_code)
   assert.equal(result.status, 200)
   assert.equal(result.headers.get('cache-control'), 'no-store')
-  const config = (await result.json()).mcpServers['mind-map']
+  const config = (await result.json()).mcpServers['wcpd']
   assert.equal(config.url, `${origin}/mcp`)
   assert.deepEqual(verifyMcpUserToken(config.headers.Authorization.slice(7), 'test-secret'), { userId: 'user-a' })
   assert.equal((await poll(device.device_code)).status, 400)

@@ -126,3 +126,4 @@ html.shellDark .wbMessageBox .el-button--primary {
   background: var(--wb-floating-accent);
   border-color: var(--wb-floating-accent);
 }
+.wbRedesign .wbMemberActions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.wbRedesign .wbMemberActions .el-button+.el-button{margin-left:0}

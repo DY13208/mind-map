@@ -2365,6 +2365,11 @@ async function handleAuthApi(req, res) {
     return true
   }
 
+  if (await require('./wbUsageReport').handle(req, res, {
+    db: require('./storage').getPool(), sendJson, authenticateRequest, isAllowedOrigin,
+    readJsonBody, appOrigin: requestAppOrigin
+  })) return true
+
   if (pathname === '/api/auth/workbuddy/admin' && req.method === 'GET') {
     if (!isAllowedOrigin(req)) {
       sendJson(req, res, 403, { error: '请求来源未获授权', code: 'origin_denied' })

@@ -1,4 +1,5 @@
 const crypto = require('crypto')
+const mcpNames = require('../shared/mcpNames')
 const { issueMcpUserToken } = require('./mcpUserToken')
 
 const BASE = '/api/mcp-config/device'
@@ -76,7 +77,7 @@ function createMcpDeviceConfigHandler({ authenticateRequest, now = Date.now, sec
       if (!String(secret() || '').trim()) { error(503, 'mcp_token_missing'); return true }
       const token = issueMcpUserToken(item.userId, secret())
       requests.delete(id)
-      send(res, 200, { mcpServers: { 'mind-map': {
+      send(res, 200, { mcpServers: { [mcpNames.mindMap]: {
         type: 'http', url: `${item.origin}/mcp`, disabled: false,
         headers: { Authorization: `Bearer ${token}` }
       } } })
@@ -109,7 +110,7 @@ function createMcpDeviceConfigHandler({ authenticateRequest, now = Date.now, sec
       if (item.userId) { error(409, 'already_authorized'); return true }
       item.nonce = crypto.randomBytes(24).toString('base64url')
       item.confirmUser = String(user.id)
-      send(res, 200, `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>授权 WorkBuddy</title><h1>授权 WorkBuddy 接入 mind-map</h1><p>当前账号：${escape(user.name || user.id)}</p><p>请核对 WorkBuddy 提供的确认码：<strong>${item.userCode}</strong></p><p>确认后，发起请求的客户端将获得你的个人 MCP 密钥，可按你的现有权限访问和编辑脑图。仅在你本人发起接入时确认。</p><form method="post" action="${BASE}/authorize?request_id=${id}"><input type="hidden" name="nonce" value="${item.nonce}"><button type="submit">确认授权</button></form></html>`, true)
+      send(res, 200, `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>授权 WorkBuddy</title><h1>授权 WorkBuddy 接入 WCPD</h1><p>当前账号：${escape(user.name || user.id)}</p><p>请核对 WorkBuddy 提供的确认码：<strong>${item.userCode}</strong></p><p>确认后，发起请求的客户端将获得你的个人 MCP 密钥，可按你的现有权限访问和编辑脑图。仅在你本人发起接入时确认。</p><form method="post" action="${BASE}/authorize?request_id=${id}"><input type="hidden" name="nonce" value="${item.nonce}"><button type="submit">确认授权</button></form></html>`, true)
       return true
     }
     error(405, 'method_not_allowed')

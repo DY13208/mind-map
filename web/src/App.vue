@@ -1,6 +1,7 @@
 <template>
   <div id="app">
-    <div class="authScreen authScreen--loading" v-if="authLoading">
+    <router-view v-if="isPublicWbReport" />
+    <div class="authScreen authScreen--loading" v-else-if="authLoading">
       <div class="authSpinner"></div>
     </div>
     <div class="authScreen" v-else-if="authFailure">
@@ -269,6 +270,10 @@ export default {
     }
   },
   computed: {
+    isPublicWbReport() {
+      return this.$route.name === 'WbReportShare' ||
+        (!this.$route.matched.length && /^\/wb-report\/[a-f0-9]{48}\/?$/.test(window.location.pathname))
+    },
     authErrorMessage() {
       return authErrors[this.authErrorCode] || ''
     },
@@ -278,6 +283,7 @@ export default {
     }
   },
   watch: {
+    isPublicWbReport(value, previous) { if (previous && !value) this.initializeAuth() },
     authLoading(loading) {
       this.syncPageTitle(loading)
     },
@@ -344,6 +350,7 @@ export default {
       }, wait)
     },
     async initializeAuth() {
+      if (this.isPublicWbReport) { this.authLoading = false; return }
       this.authLoading = true
       this.authFailure = ''
       this.authFailureCode = ''

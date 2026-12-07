@@ -357,6 +357,7 @@ Promise.all([initSchema(), initAuth()])
     history.createServerHistoryEngine(getPool())
     history.startHistoryWorkers()
     await require('./usageAnalytics').start(getPool(), operationEvents)
+    await require('./wbUsageReport').start(getPool())
     require('./fileSystem').createServerFileSystem(getPool(), {
       history: require('./collabHistory').getHistoryEngine()
     })
