@@ -1,6 +1,6 @@
 <template>
   <el-dialog :visible="visible" title="WorkBuddy 接入 WCPD" width="min(1180px,94vw)" top="5vh" :append-to-body="true" custom-class="mcpGuideDialog" @update:visible="$emit('update:visible',$event)" @open="step=0">
-    <div class="mcpGuideIntro"><span>图文接入指南</span><p>保留原有 MCP，追加 WCPD 配置，再信任并开启服务。</p></div>
+    <div class="mcpGuideIntro"><span>图文接入指南</span><p>推荐先在接入页点击「用 WorkBuddy 自动配置」，发送配置任务并确认授权。需要手动添加时，可按下方截图操作。</p></div>
     <div class="mcpGuideLayout">
       <nav class="mcpGuideSteps" aria-label="接入步骤"><button v-for="(item,index) in steps" :key="item.title" :aria-current="step===index?'step':null" @click="step=index"><span>{{ index+1 }}</span><div><strong>{{ item.title }}</strong><small>{{ item.caption }}</small></div><i v-if="index<step" class="el-icon-check" /></button></nav>
       <section class="mcpGuideContent" :aria-label="steps[step].title">

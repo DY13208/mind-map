@@ -43,6 +43,7 @@ function query(obj) {
 export default {
   http,
   health: () => http.get('/health'),
+  listSkills: ({ folderId, q, cursor, limit } = {}) => http.get('/skills', { params: query({ folder_id: folderId, q, cursor, limit }) }).then(d => pickList(d)),
   listBrowser: ({ folderId, q, status, cursor, limit = DEFAULT_LIMIT, global = false, signal } = {}) =>
     http.get('/browser', { signal, params: query({ folder_id: folderId, q, status, cursor, limit, global: global ? '1' : undefined }) }).then(d => pickList(d)),
   inspectPackage: (kind, id) => http.get(`/${kind === 'folder' ? 'folders' : 'files'}/${enc(id)}/package`, { timeout: 60000 }),
@@ -67,6 +68,9 @@ export default {
       params: query({ folder_id: folderId, q, status, limit, cursor, ids: ids && ids.length ? ids.join(',') : undefined })
     }).then(d => pickList(d, 'files')),
   getFile: id => http.get(`/files/${enc(id)}`),
+  listShares: (kind, id) => http.get(`/${kind === 'folder' ? 'folders' : 'files'}/${enc(id)}/shares`),
+  createShare: (kind, id, body) => http.post(`/${kind === 'folder' ? 'folders' : 'files'}/${enc(id)}/shares`, body),
+  revokeShare: (kind, id, linkId) => http.delete(`/${kind === 'folder' ? 'folders' : 'files'}/${enc(id)}/shares/${enc(linkId)}`),
   listDirectLinks: id => http.get(`/files/${enc(id)}/direct-links`),
   createDirectLink: (id, body) => http.post(`/files/${enc(id)}/direct-links`, body),
   revokeDirectLink: (id, linkId) => http.delete(`/files/${enc(id)}/direct-links/${enc(linkId)}`),

@@ -10,7 +10,7 @@
 </template>
 <script>
 import JSZip from 'jszip'
-import { fetchNodeAttachmentContent } from '@/utils/nodeAttachmentApi'
+import { fetchPreviewAttachmentContent } from '@/utils/attachmentPreviewSource'
 import { OFFICE_PREVIEW_MAX_BYTES, assertOfficeZipBudget } from '@/utils/nodeAttachmentPreview'
 import { formatPreviewBytes } from '@/utils/attachmentProgressiveText'
 export default {
@@ -24,7 +24,7 @@ export default {
       this._controller = new AbortController()
       try {
         if (this.source.byteSize > OFFICE_PREVIEW_MAX_BYTES) throw new Error('压缩包较大，请下载后查看')
-        const content = await fetchNodeAttachmentContent(this.source.roomKey, this.source.id, { signal: this._controller.signal, maxBytes: OFFICE_PREVIEW_MAX_BYTES })
+        const content = await fetchPreviewAttachmentContent(this.source, { signal: this._controller.signal, maxBytes: OFFICE_PREVIEW_MAX_BYTES })
         if (this._disposed) return
         const zip = await JSZip.loadAsync(content.buffer)
         assertOfficeZipBudget(zip)

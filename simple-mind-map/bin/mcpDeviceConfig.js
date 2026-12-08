@@ -31,7 +31,7 @@ function escape(value) {
 }
 
 // Requests intentionally expire on restart. Run behind one collab instance (or sticky routing).
-function createMcpDeviceConfigHandler({ authenticateRequest, now = Date.now, secret = () => process.env.MCP_TOKEN } = {}) {
+function createMcpDeviceConfigHandler({ authenticateRequest, now = Date.now, secret = () => process.env.MCP_TOKEN, issueConfig } = {}) {
   const requests = new Map()
   const rates = new Map()
   return async function handle(req, res) {
@@ -75,12 +75,21 @@ function createMcpDeviceConfigHandler({ authenticateRequest, now = Date.now, sec
       item.lastPoll = time
       if (!item.userId) { error(202, 'authorization_pending'); return true }
       if (!String(secret() || '').trim()) { error(503, 'mcp_token_missing'); return true }
-      const token = issueMcpUserToken(item.userId, secret())
+      if (item.claiming) { error(202, 'configuration_pending'); return true }
+      item.claiming = true
+      let servers
+      try {
+        servers = issueConfig ? await issueConfig(item.userId, item.origin) : {
+          [mcpNames.mindMap]: { type: 'http', url: `${item.origin}/mcp`, disabled: false,
+            headers: { Authorization: `Bearer ${issueMcpUserToken(item.userId, secret())}` } }
+        }
+      } catch (_) {
+        item.claiming = false
+        error(503, 'configuration_unavailable'); return true
+      }
+      if (item.expires <= now() || requests.get(id) !== item) { error(400, 'invalid_or_expired_code'); return true }
       requests.delete(id)
-      send(res, 200, { mcpServers: { [mcpNames.mindMap]: {
-        type: 'http', url: `${item.origin}/mcp`, disabled: false,
-        headers: { Authorization: `Bearer ${token}` }
-      } } })
+      send(res, 200, { mcpServers: servers })
       return true
     }
     if (url.pathname === `${BASE}/authorize` && ['GET', 'POST'].includes(req.method)) {
@@ -95,7 +104,7 @@ function createMcpDeviceConfigHandler({ authenticateRequest, now = Date.now, sec
         res.writeHead(302, { Location: `/api/auth/login?return_to=${encodeURIComponent(url.pathname + url.search)}`, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' })
         res.end(); return true
       }
-      if (!user.id || user.service) { error(403, 'forbidden'); return true }
+      if (!user.id || user.service || user.mcp) { error(403, 'forbidden'); return true }
       if (req.method === 'POST') {
         let data
         try { data = await body(req) } catch (_) { error(400, 'invalid_body'); return true }
@@ -110,7 +119,7 @@ function createMcpDeviceConfigHandler({ authenticateRequest, now = Date.now, sec
       if (item.userId) { error(409, 'already_authorized'); return true }
       item.nonce = crypto.randomBytes(24).toString('base64url')
       item.confirmUser = String(user.id)
-      send(res, 200, `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>授权 WorkBuddy</title><h1>授权 WorkBuddy 接入 WCPD</h1><p>当前账号：${escape(user.name || user.id)}</p><p>请核对 WorkBuddy 提供的确认码：<strong>${item.userCode}</strong></p><p>确认后，发起请求的客户端将获得你的个人 MCP 密钥，可按你的现有权限访问和编辑脑图。仅在你本人发起接入时确认。</p><form method="post" action="${BASE}/authorize?request_id=${id}"><input type="hidden" name="nonce" value="${item.nonce}"><button type="submit">确认授权</button></form></html>`, true)
+      send(res, 200, `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>授权 WorkBuddy</title><h1>授权 WorkBuddy 接入 WCPD</h1><p>当前账号：${escape(user.name || user.id)}</p><p>请核对 WorkBuddy 提供的确认码：<strong>${item.userCode}</strong></p><p>确认后，发起请求的客户端将获得你的个人 MCP 配置，可按你的现有权限访问和编辑${issueConfig ? '脑图及已启用的文档、文件知识库' : '脑图'}。文件知识库使用可撤销的专用凭证。仅在你本人发起接入时确认。</p><form method="post" action="${BASE}/authorize?request_id=${id}"><input type="hidden" name="nonce" value="${item.nonce}"><button type="submit">确认授权</button></form></html>`, true)
       return true
     }
     error(405, 'method_not_allowed')

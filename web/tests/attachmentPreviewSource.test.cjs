@@ -27,6 +27,10 @@ async function test() {
   assert.equal(calls[1].options.signal, options.signal)
   assert.equal(calls[1].options.referrerPolicy, 'no-referrer')
   await assert.rejects(fetchContent(source, { maxBytes: 2 }), e => e.code === 'PREVIEW_TOO_LARGE')
+  const shared = { publicShare: true, url: '/api/kb/public/shares/Ab3kX9mQpL2w/files/file-id/raw' }
+  assert.equal(new TextDecoder().decode((await fetchContent(shared, options)).buffer), 'a,b\n')
+  assert.equal(calls[calls.length - 1].url, 'https://app.example.test' + shared.url)
+  await assert.rejects(fetchContent(shared, { maxBytes: 2 }), e => e.code === 'PREVIEW_TOO_LARGE')
   scope.fetch = async () => new Response('denied', { status: 403 })
   await assert.rejects(fetchContent(source, options), /HTTP 403/)
   scope.fetch = async () => { throw Object.assign(new Error('blocked'), { name: 'TypeError' }) }
@@ -57,6 +61,7 @@ async function test() {
   const openMethodStart = editSource.indexOf('    openHyperlink(')
   const openMethodEnd = editSource.indexOf('  /**', openMethodStart)
   const openMethodScope = {
+    resolveLinkMode: () => 'preview',
     URL,
     window: {
       location: { href: 'https://mind.example.test/?room=one' },

@@ -378,6 +378,11 @@ const routes = [
     ]
   },
   {
+    path: '/kb/s/:code',
+    name: 'KbShare',
+    component: () => import(/* webpackChunkName: "kb-share" */ './features/knowledge-base/pages/KbSharePage.vue')
+  },
+  {
     path: '/kb',
     component: () =>
       import(

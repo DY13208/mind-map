@@ -76,6 +76,13 @@
           />
         </label>
         <slot name="actions" />
+        <div class="finderPrimaryActions">
+          <slot name="primary-action" />
+          <button type="button" class="kbShareTrigger" aria-label="分享" :disabled="!selected" :title="selected ? '分享「' + selected.name + '」' : '先选择一个文件或文件夹'" @click="selected && run('share', selected)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" /><path d="m8.59 13.51 6.83 3.98M15.41 6.51 8.59 10.49" /></svg>
+            <span v-if="!compact">分享</span>
+          </button>
+        </div>
       </div>
     </div>
 
@@ -725,6 +732,7 @@ export default {
 .finderNav, .finderTools { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .finderTools { justify-content: flex-end; flex-wrap: wrap; }
 .finderTools > * { flex-shrink: 0; }
+.finderPrimaryActions { display: inline-flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
 .finderNav button { flex-shrink: 0; }
 .finder.is-toolbar-stacked {
   .finderBar { grid-template-columns: minmax(0, 1fr) auto; }
@@ -888,6 +896,14 @@ export default {
 }
 .finderPaper.is-small { width: 16px; height: 16px; box-shadow: none; background: transparent; i { font-size: 14px; } }
 .finderPaper.is-large { width: 120px; height: 156px; i { font-size: 36px; } b { font-size: 13px; } }
+.kbShareTrigger {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 32px; padding: 0 12px;
+  border: 1px solid var(--ui-border); border-radius: 6px; background: var(--ui-surface); color: var(--ui-text-secondary);
+  font-size: 13px; font-weight: 500; line-height: 1; cursor: pointer;
+  svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  &:hover:not(:disabled) { background: var(--ui-primary-soft); color: var(--ui-primary); border-color: var(--ui-primary); }
+  &:disabled { opacity: 0.5; cursor: not-allowed; }
+}
 .finderActs { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin-top: 8px; }
 .finderActs button {
   height: 26px; padding: 0 8px; border-radius: 7px; border: 1px solid var(--ui-border);

@@ -49,6 +49,7 @@ export function requestPublicBaseUrl(req, configured = process.env.FILE_KB_PUBLI
 
 const TOOL_FIELDS = {
   get_knowledge_skill: { kind: z.enum(['file', 'folder']), id: z.string().uuid(), cursor: z.string().optional(), limit: z.number().int().min(1).max(200).optional() },
+  list_knowledge_skills: { folderId: z.string().uuid().optional(), q: z.string().max(200).optional(), cursor: z.string().optional(), limit: z.number().int().min(1).max(100).optional() },
   list_knowledge_entries: {
     folderId: z.string().uuid().optional(),
     q: z.string().max(200).optional(),
@@ -90,6 +91,8 @@ const TOOL_FIELDS = {
   },
   get_knowledge_document: { fileId: z.string() },
   get_knowledge_download_url: { fileId: z.string().uuid() },
+  create_knowledge_share_link: { kind: z.enum(['file', 'folder']), id: z.string().uuid(), expiresInDays: z.number().int().min(0).max(365).optional() },
+  revoke_knowledge_share_link: { shareId: z.string().uuid() },
   read_knowledge_document: {
     fileId: z.string(),
     cursor: z.string().optional(),
@@ -117,6 +120,9 @@ const SMART_FIELDS = {
 export function toolOk(data) {
   const text = JSON.stringify(data)
   const content = [{ type: 'text', text }]
+  if (data && data.shareUrl) {
+    content.push({ type: 'resource_link', uri: data.shareUrl, name: data.name || 'share', description: '免登录的文件知识库分享页' })
+  }
   if (data && data.downloadUrl) {
     content.push({
       type: 'resource_link',

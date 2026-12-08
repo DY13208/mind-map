@@ -64,6 +64,8 @@
               <button type="button" class="kb-finder-tool" aria-label="新建文件夹" title="新建文件夹" @click="createFolder"><i class="el-icon-folder-add" /></button>
               <button type="button" class="kb-finder-tool" aria-label="刷新文件" title="刷新" @click="load"><i class="el-icon-refresh-right" /></button>
               <button type="button" class="kb-finder-tool" aria-label="批次任务" title="批次任务" @click="openBatches('')"><i class="el-icon-files" /></button>
+            </template>
+            <template slot="primary-action">
               <button type="button" class="kb-finder-tool kb-finder-tool--primary" @click="showUpload = true"><span>上传</span></button>
             </template>
           </KbFinderBrowser>
@@ -92,6 +94,7 @@
     <KbPermissionDialog :visible.sync="aclVisible" :target="aclTarget" />
     <KbBatchPermissionDialog :visible.sync="batchAclVisible" :targets="batchAclTargets" />
     <KbDirectLinkDialog :visible.sync="linkVisible" :file="linkFile" />
+    <KbShareDialog :visible.sync="shareVisible" :target="shareTarget" />
     <KbBatchDrawer
       ref="drawer"
       :visible="batchesVisible"
@@ -117,6 +120,7 @@ import KbPermissionDialog from '../components/KbPermissionDialog.vue'
 import KbBatchPermissionDialog from '../components/KbBatchPermissionDialog.vue'
 import KbBatchDrawer from '../components/KbBatchDrawer.vue'
 import KbDirectLinkDialog from '../components/KbDirectLinkDialog.vue'
+import KbShareDialog from '../components/KbShareDialog.vue'
 import BatchActionBar from '@/pages/ProductShell/components/BatchActionBar.vue'
 import mobileViewport from '@/utils/mobileViewport'
 import KbPackageDialog from '../components/KbPackageDialog.vue'
@@ -128,7 +132,7 @@ import KnowledgeSourcePreview from '@/pages/Edit/components/KnowledgeSourcePrevi
 export default {
   name: 'KbFilesTab',
   mixins: [mobileViewport],
-  components: { KbFolderNameDialog, KbQuickLook, KbPackageDialog, KbUploadPanel, KbFinderBrowser, KbStateBlock, KbPermissionDialog, KbBatchPermissionDialog, KbBatchDrawer, KbDirectLinkDialog, BatchActionBar, KnowledgeSourcePreview },
+  components: { KbFolderNameDialog, KbQuickLook, KbPackageDialog, KbUploadPanel, KbFinderBrowser, KbStateBlock, KbPermissionDialog, KbBatchPermissionDialog, KbBatchDrawer, KbDirectLinkDialog, KbShareDialog, BatchActionBar, KnowledgeSourcePreview },
   data() {
     const folderId = typeof this.$route.query.folder === 'string' ? this.$route.query.folder : ''
     return {
@@ -137,7 +141,7 @@ export default {
       aclVisible: false, aclTarget: null, statuses: FILE_STATUS, reqSeq: 0, localActiveBatches: [],
       batchAclVisible: false, batchAclTargets: [],
       checkedFiles: [],
-      linkVisible: false, linkFile: null,
+      linkVisible: false, linkFile: null, shareVisible: false, shareTarget: null,
       packageVisible: false, packageTarget: null,
       previewVisible: false, previewFile: null, previewFiles: [], nameVisible: false, nameTarget: null,
       navStack: [{ id: folderId, path: [] }], navIndex: 0, historyLock: false
@@ -261,6 +265,7 @@ export default {
       else if (command === 'reparse') this.reparse([file])
       else if (command === 'delete') this.remove([file])
       else if (command === 'direct-link') { this.linkFile = file; this.linkVisible = true }
+      else if (command === 'share') { this.shareTarget = { kind: kind === 'folder' ? 'folder' : 'file', id: file.id, name: file.name || file.fileName }; this.shareVisible = true }
     },
     createFolder() { this.nameTarget = null; this.nameVisible = true },
     renameFolder(folder) { this.nameTarget = { id: folder.id, name: folder.name }; this.nameVisible = true },
@@ -379,7 +384,7 @@ export default {
       this.receiveUpload({ files, scan }).catch(e => this.$message.error(e.message || '上传失败'))
     },
     onBrowserPaste(event) {
-      if (!this.pasteActive || this.previewVisible || this.aclVisible || this.nameVisible || this.packageVisible || this.batchAclVisible || this.linkVisible) return
+      if (!this.pasteActive || this.previewVisible || this.aclVisible || this.nameVisible || this.packageVisible || this.batchAclVisible || this.linkVisible || this.shareVisible) return
       const target = event.target
       if (target && target.closest && target.closest('input, textarea, [contenteditable="true"], [role="textbox"]')) return
       const files = Array.from((event.clipboardData && event.clipboardData.files) || [])

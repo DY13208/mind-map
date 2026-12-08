@@ -1,9 +1,11 @@
-# WorkBuddy 扫码领取 mind-map MCP 配置
+# WorkBuddy 自动配置 WCPD MCP
 
-将 MCP 接入页的「复制 WorkBuddy 接入指令」发给用户本机 WorkBuddy。
+在 MCP 接入页点击「用 WorkBuddy 自动配置」，通过 `workbuddy://task?action=start&prompt=...` 打开预填任务，用户点击发送。未安装或未唤起客户端时，可复制自动配置指令到 WorkBuddy。
 指令只含服务地址，不含个人 key。WorkBuddy 创建请求并提供链接与确认码；
 用户打开链接，经现有企业微信登录后核对确认码并点击确认。
-WorkBuddy 轮询领取配置，合并本机 MCP 文件并验证连接。
+WorkBuddy 轮询领取配置，备份并合并本机 MCP 文件，再以只读调用验证连接。链接中只有公开服务地址与操作说明，不包含用户密钥或领取凭证。客户端仍负责首次信任与启用；打开任务不代表已经连接。
+
+生产授权页明确说明脑图与已启用的文档、文件知识库权限。确认后配置包包含 `wcpd`，并按站点开关包含 `wcpd-wiki` 和 `file-kb`。文件知识库复用同一账号可撤销的托管接入凭证。并发领取期间只准备一次，失败不消耗领取码，过期或成功后不能再次领取。
 
 ## 接口
 
@@ -16,7 +18,7 @@ WorkBuddy 轮询领取配置，合并本机 MCP 文件并验证连接。
 - `POST /api/mcp-config/device/poll`：JSON 请求体 `{"device_code":"..."}`。
   每三秒最多一次。未确认返回 202 `authorization_pending`；过快返回 429 `slow_down`；
   过期、无效或已领取返回 400 `invalid_or_expired_code`。
-  成功返回 200 `{"mcpServers":{"mind-map":{"type":"http","url":"当前服务地址/mcp",
+  成功返回 200 `{"mcpServers":{"wcpd":{"type":"http","url":"当前服务地址/mcp",
   "disabled":false,"headers":{"Authorization":"Bearer 个人凭证"}}}}`。
 
 领取凭证与浏览器链接相互独立，五分钟有效，配置只能领取一次。

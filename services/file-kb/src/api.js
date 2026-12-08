@@ -8,6 +8,7 @@ const { previewExcel } = require('./structurer/excel')
 const { colLetter } = require('./structurer/header')
 const { createBatches } = require('./batches')
 const { createDirectLinks, PUBLIC_FILE } = require('./directLinks')
+const { createShareLinks, PUBLIC_SHARE } = require('./shareLinks')
 const { normalizeMappings, carryConfirmed } = require('./structurer/mapping')
 const { instrumentPool, measureUpload, scope } = require('./metrics')
 const { retryAfterMsFor } = require('./errors')
@@ -51,6 +52,7 @@ function createApi({ pool, storage, queue, config, limiter, geekcloud = null }) 
   instrumentPool(pool)
   const batches = createBatches(pool, queue)
   const directLinks = createDirectLinks(pool)
+  const shareLinks = createShareLinks(pool)
   const packages = require('./packages').createPackages(pool,storage,queue,config)
   async function getFolder(db, user, id, minRole) {
     await access.requireRole(db, user, 'folder', id, minRole)
@@ -253,17 +255,36 @@ function createApi({ pool, storage, queue, config, limiter, geekcloud = null }) 
     send(res, 200, { items, blocks: items, total, page, pageSize, runId: f.current_run_id, nextCursor: next, next_cursor: next })
   }
 
-  const INLINE_SAFE = new Set(['pdf', 'png', 'jpg', 'jpeg', 'webp', 'bmp', 'tif', 'tiff'])
+  async function shareText(res, code, fileId) {
+    const link = await shareLinks.authorizeFile(code, fileId)
+    const file = await getFile(pool, link.user, link.fileId, 'viewer')
+    if (!shareLinks.textExt(file.ext)) throw new HttpError(415, 'not_text')
+    const fs = require('fs')
+    const fh = await fs.promises.open(storage.resolveKey(file.storage_key), 'r').catch(() => null)
+    if (!fh) throw new HttpError(410, 'object_missing')
+    try {
+      const st = await fh.stat()
+      const len = Math.min(Number(st.size), shareLinks.textLimit)
+      const buf = Buffer.alloc(len)
+      if (len) await fh.read(buf, 0, len, 0)
+      send(res, 200, { name: file.name, mime: file.mime, text: buf.toString('utf8'), truncated: Number(st.size) > len })
+    } finally { await fh.close() }
+  }
+
+  const MEDIA_MIME = { mp3: 'audio/mpeg', wav: 'audio/wav', m4a: 'audio/mp4', ogg: 'audio/ogg', aac: 'audio/aac', flac: 'audio/flac', mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', m4v: 'video/mp4' }
+  const INLINE_SAFE = new Set(['pdf', 'png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tif', 'tiff'])
   async function fileRaw(req, res, user, id) {
     const f = await getFile(pool, user, id, 'viewer')
     const filePath = storage.resolveKey(f.storage_key)
     const st = await require('fs').promises.stat(filePath).catch(() => null)
     if (!st) throw new HttpError(410, 'object_missing')
-    const inline = INLINE_SAFE.has(f.ext)
+    const mediaMime = MEDIA_MIME[f.ext]
+    const inline = INLINE_SAFE.has(f.ext) || !!mediaMime
     const enc = encodeURIComponent(f.name)
     const headers = {
-      'Content-Type': inline ? f.mime : (f.ext === 'xlsx' || f.ext === 'xls' || f.ext === 'docx' || f.ext === 'pptx' ? f.mime : 'application/octet-stream'),
+      'Content-Type': mediaMime || (inline ? f.mime : (f.ext === 'xlsx' || f.ext === 'xls' || f.ext === 'docx' || f.ext === 'pptx' ? f.mime : 'application/octet-stream')),
       'Content-Length': st.size,
+      'Accept-Ranges': 'bytes',
       'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename="${enc}"; filename*=UTF-8''${enc}`,
       'Cache-Control': 'private, no-store',
       'X-Content-Type-Options': 'nosniff',
@@ -272,10 +293,24 @@ function createApi({ pool, storage, queue, config, limiter, geekcloud = null }) 
     // html/md/csv etc. are never rendered same-origin; non-inline types get a sandbox CSP as well.
     if (!inline) headers['Content-Security-Policy'] = "sandbox; default-src 'none'"
     if (req.headers['if-none-match'] === headers.ETag) { res.writeHead(304, { ETag: headers.ETag }); return res.end() }
-    res.writeHead(200, headers)
+    let range = null
+    // Native media players request byte ranges for seeking without downloading the whole file.
+    if (req.method !== 'HEAD' && req.headers.range && (!req.headers['if-range'] || req.headers['if-range'] === headers.ETag)) {
+      const match = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range)
+      const start = match && match[1] ? Number(match[1]) : match && match[2] ? Math.max(0, st.size - Number(match[2])) : NaN
+      const end = match && match[1] && match[2] ? Math.min(st.size - 1, Number(match[2])) : st.size - 1
+      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start > end || start >= st.size || (match && !match[1] && Number(match[2]) === 0)) {
+        res.writeHead(416, { ...headers, 'Content-Length': 0, 'Content-Range': `bytes */${st.size}` })
+        return res.end()
+      }
+      range = { start, end }
+      headers['Content-Range'] = `bytes ${start}-${end}/${st.size}`
+      headers['Content-Length'] = end - start + 1
+    }
+    res.writeHead(range ? 206 : 200, headers)
     if (req.method === 'HEAD') return res.end()
     await new Promise((resolve, reject) => {
-      const s = require('fs').createReadStream(filePath)
+      const s = require('fs').createReadStream(filePath, range || undefined)
       s.on('error', reject); res.on('close', resolve); s.pipe(res)
     })
   }
@@ -611,6 +646,26 @@ function createApi({ pool, storage, queue, config, limiter, geekcloud = null }) 
     if ((m = PUBLIC_FILE.exec(pathname)) && (method === 'GET' || method === 'HEAD')) {
       return directLinks.resolve(m[1]).then(link => fileRaw(req, res, link.user, link.fileId))
     }
+    if ((m = PUBLIC_SHARE.exec(pathname)) && (method === 'GET' || method === 'HEAD')) {
+      const code = m[1]
+      const rest = m[2] || ''
+      if (!rest) return shareLinks.open(code).then(body => send(res, 200, body))
+      if (rest === 'entries') return shareLinks.entries(code, url).then(body => send(res, 200, body))
+      const filePart = /^files\/([0-9a-f-]{36})\/(raw|text)$/i.exec(rest)
+      if (filePart && filePart[2].toLowerCase() === 'raw') {
+        return shareLinks.authorizeFile(code, filePart[1]).then(link => fileRaw(req, res, link.user, link.fileId))
+      }
+      if (filePart && method === 'GET') return shareText(res, code, filePart[1])
+    }
+    if ((m = /^\/api\/kb\/(files|folders)\/([^/]+)\/shares(?:\/([^/]+))?$/.exec(pathname))) {
+      const kind = m[1] === 'files' ? 'file' : 'folder'
+      const targetId = decodeURIComponent(m[2])
+      const linkId = m[3] ? decodeURIComponent(m[3]) : ''
+      const visible = () => (kind === 'file' ? getFile(pool, user, targetId, 'viewer') : getFolder(pool, user, targetId, 'viewer'))
+      if (method === 'GET' && !linkId) return visible().then(() => shareLinks.list(user, kind, targetId)).then(body => send(res, 200, body))
+      if (method === 'POST' && !linkId) return readJson(req).then(body => shareLinks.create(user, kind, targetId, body || {})).then(body => send(res, 201, body))
+      if (method === 'DELETE' && linkId) return shareLinks.revoke(user, kind, targetId, linkId).then(body => send(res, 200, body))
+    }
     if ((m = /^\/api\/kb\/files\/([^/]+)\/direct-links(?:\/([^/]+))?$/.exec(pathname))) {
       const fileId = m[1], linkId = m[2]
       if (method === 'GET' && !linkId) return getFile(pool, user, fileId, 'viewer').then(() => directLinks.list(user, fileId)).then(body => send(res, 200, body))
@@ -625,6 +680,14 @@ function createApi({ pool, storage, queue, config, limiter, geekcloud = null }) 
       if(method==='GET' && action==='items')return batches.items(user,id,{after:url.searchParams.get('cursor'),limit:url.searchParams.get('limit')}).then(b=>send(res,200,b))
       if(method==='GET' && action==='metrics')return batches.metrics(user,id).then(b=>send(res,200,b))
       if(method==='POST' && ['seal','pause','resume','cancel','retry'].includes(action))return batches.control(user,id,action).then(b=>send(res,200,b))
+    }
+    if (pathname === '/api/kb/skills' && method === 'GET') {
+      return readApi.listKnowledgeSkills(pool, user, {
+        folderId: url.searchParams.get('folderId') || url.searchParams.get('folder_id') || undefined,
+        q: url.searchParams.get('q') || '',
+        cursor: url.searchParams.get('cursor') || undefined,
+        limit: url.searchParams.get('limit')
+      }).then(body => send(res, 200, body))
     }
     if (pathname === '/api/kb/files' && method === 'POST') return measureUpload(()=>upload(req, res, user, url))
     if (pathname === '/api/kb/files' && method === 'GET') return listFiles(res, user, url)

@@ -38,7 +38,10 @@ const roomAcl = require('./roomAcl')
 const { issueMcpUserToken } = require('./mcpUserToken')
 const { handleMcpOAuth } = require('./mcpOAuth')
 const { createMcpDeviceConfigHandler } = require('./mcpDeviceConfig')
-const handleMcpDeviceConfig = createMcpDeviceConfigHandler({ authenticateRequest })
+const handleMcpDeviceConfig = createMcpDeviceConfigHandler({
+  authenticateRequest,
+  issueConfig: (userId, origin) => require('./mcpDeviceServers').mcpDeviceServers(userId, origin, { pool: getPool() })
+})
 const {
   issueKnowledgeMcpToken,
   knowledgeMcpConfigured

@@ -5,6 +5,7 @@ const { createAuthenticator, AuthError } = require('./auth')
 const { createDoclingClient } = require('./docling/client')
 const { ALLOWED } = require('./limits')
 const { PUBLIC_FILE } = require('./directLinks')
+const { PUBLIC_SHARE } = require('./shareLinks')
 
 function send(res, status, body) {
   if (res.headersSent) return
@@ -102,7 +103,7 @@ function createHandler(deps) {
     const method = String(req.method || 'GET').toUpperCase()
     // Only the token-protected original-file route accepts anonymous GET/HEAD.
     // Validation and a fresh check of the creator's file access happen in the API.
-    if (PUBLIC_FILE.test(pathname) && (method === 'GET' || method === 'HEAD')) {
+    if ((PUBLIC_FILE.test(pathname) || PUBLIC_SHARE.test(pathname)) && (method === 'GET' || method === 'HEAD')) {
       try {
         if (deps.api && await deps.api(req, res, null, pathname, method, new URL(req.url, 'http://localhost'))) return
         return send(res, 404, { error: 'not found', code: 'not_found' })

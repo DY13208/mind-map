@@ -1,19 +1,21 @@
 <template>
   <section class="productPage mcpAccessPage">
-    <div class="productHeader"><div><h1>MCP 接入</h1><p>复制配置，粘贴到你的 AI 客户端即可使用。</p></div></div>
+    <div class="productHeader"><div><h1>MCP 接入</h1><p>让 WorkBuddy 自动配置，或复制配置到你的 AI 客户端。</p></div></div>
     <section class="mcpPanel mcpSimplePanel" v-loading="loading">
       <div class="mcpSimpleIcon"><i class="el-icon-connection" /></div>
       <h2>连接 WCPD</h2><p class="mcpHint">按当前账号权限连接脑图与知识库，已有配置可持续使用。</p>
       <div class="mcpMethodSwitch" role="group" aria-label="配置格式">
-        <button type="button" :aria-pressed="setupMethod === 'generic'" @click="setupMethod = 'generic'">WorkBuddy 追加配置</button>
+        <button type="button" :aria-pressed="setupMethod === 'generic'" @click="setupMethod = 'generic'">WorkBuddy</button>
         <button type="button" :aria-pressed="setupMethod === 'cursor'" @click="setupMethod = 'cursor'">Cursor</button>
       </div>
       <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
-      <div class="mcpSimpleAction"><el-button type="primary" icon="el-icon-document-copy" :loading="copying || loading" :disabled="!!error" @click="copyConfig">{{ copied === 'config' ? '已复制配置' : '复制配置' }}</el-button><el-button icon="el-icon-guide" @click="guideOpen=true">接入指南</el-button><el-button v-if="error" @click="loadConfig">重试</el-button></div>
+      <div class="mcpSimpleAction"><el-button v-if="setupMethod==='generic'" type="primary" icon="el-icon-connection" @click="openWorkbuddySetup">用 WorkBuddy 自动配置</el-button><el-button :type="setupMethod==='cursor'?'primary':'default'" icon="el-icon-document-copy" :loading="copying || loading" :disabled="!!error" @click="copyConfig">{{ copied === 'config' ? '已复制配置' : '复制配置' }}</el-button><el-button icon="el-icon-guide" @click="guideOpen=true">接入指南</el-button><el-button v-if="error" @click="loadConfig">重试</el-button></div>
+      <p v-if="setupMethod==='generic'" class="mcpHint">打开 WorkBuddy 后点击发送，再按提示确认授权；客户端将合并原配置并检查连接。</p>
+      <div v-if="setupLaunched" class="mcpSetupNotice" role="status"><strong>已请求打开 WorkBuddy，尚未确认连接成功</strong><p>在新任务中点击发送，按提示确认授权。首次信任和启用请按客户端提示操作。</p><el-button size="small" @click="openWorkbuddySetup">重新打开 WorkBuddy</el-button><el-button size="small" @click="copySetupPrompt">复制自动配置指令</el-button><small>没有唤起客户端时，可将指令发送到已安装的 WorkBuddy；也可使用下方图文指南。</small></div>
       <p v-if="setupMethod==='generic'" class="mcpHint">已有 MCP：粘贴到最后一个服务的 <code>}</code> 后，片段已带逗号、已去掉外层 <code>{ }</code>。<button type="button" class="mcpInlineCopy" :disabled="loading || copying || !!error" @click="copyConfig('full')">首次接入？复制完整配置</button></p>
       <div class="mcpIncluded"><span><i class="el-icon-check" />脑图</span><span v-if="wikiConfigured"><i class="el-icon-check" />文档知识库</span><span v-if="kbVisible && kbAvailable"><i class="el-icon-check" />文件知识库</span></div>
       <button class="mcpMoreToggle" type="button" :aria-expanded="advancedOpen" @click="advancedOpen = !advancedOpen">{{ advancedOpen ? '收起详情' : '查看连接详情' }}<i :class="advancedOpen ? 'el-icon-arrow-up' : 'el-icon-arrow-down'" /></button>
-      <div v-if="advancedOpen" class="mcpSimpleDetails"><p class="mcpHint">配置使用当前访问地址。文件知识库凭证可在知识库的接入设置中撤销。</p><code>{{ mcpUrl }}</code><pre class="mcpConfig" v-html="highlightedConfig" /><p class="mcpHint">预览已隐藏密钥，复制按钮会带上实际凭证。首次复制建立专用只读凭证，之后复用。</p></div>
+      <div v-if="advancedOpen" class="mcpSimpleDetails"><p class="mcpHint">配置使用当前访问地址。文件知识库凭证可在知识库的接入设置中撤销。</p><code>{{ mcpUrl }}</code><pre class="mcpConfig" v-html="highlightedConfig" /><p class="mcpHint">预览已隐藏密钥，复制按钮会带上实际凭证。首次复制建立当前账号的专用凭证，之后复用。</p></div>
     </section>
     <McpAccessGuide :visible.sync="guideOpen" :copying="copying" :can-copy="!loading && !error && !!token" :mcp-url="mcpUrl" :wiki-url="wikiMcpUrl" :kb-url="kbMcpUrl" :include-wiki="wikiConfigured" :include-file-kb="kbVisible && kbAvailable" @copy="copyConfig" />
   </section>
@@ -27,6 +29,7 @@ import productService from '@/services/productService'
 import { getRuntimeConfig } from '@/utils/runtimeConfig'
 import { restoreFileKbAccess, ensureFileKbAccess } from '@/services/mcpCopyConfig'
 import { formatMcpConfig } from '@/services/mcpConfigFormat'
+import { workbuddySetupLink, workbuddySetupPrompt } from '@/services/workbuddySetup'
 import mcpNames from '../../../../simple-mind-map/shared/mcpNames'
 import McpAccessGuide from './components/McpAccessGuide.vue'
 import {
@@ -56,6 +59,7 @@ export default {
       error: '',
       copied: '',
       setupMethod: 'generic',
+      setupLaunched: false,
       advancedOpen: false,
       guideOpen: false,
       showAuthorization: false,
@@ -86,18 +90,7 @@ export default {
       return hljs.highlight('json', formatMcpConfig(JSON.parse(preview), this.setupMethod==='cursor'?'full':'append'), true).value
     },
     workbuddySetupText() {
-      const origin = new URL(this.mcpUrl).origin
-      return [
-        '请在当前这台电脑的 WorkBuddy 中新增一个名为 wcpd 的 MCP，直接完成配置。',
-        `先 POST ${origin}/api/mcp-config/device 创建授权请求，无需登录，返回 device_code、user_code、verification_uri、poll_uri、expires_in 和 interval。`,
-        '把 verification_uri 授权链接和 user_code 确认码展示给我，让我打开链接、企业微信扫码登录并确认授权。不要替我确认，也不要展示 device_code。',
-        '按 interval（至少 3 秒）POST poll_uri，JSON 请求体为 {"device_code":"创建请求返回的领取凭证"}。202 authorization_pending 表示继续等待；429 slow_down 时降低频率；400 invalid_or_expired_code 时停止并重新创建请求。最多等待 expires_in 秒。',
-        '授权后返回 200 和 mcpServers，其中 wcpd 包含个人 Authorization。只领取一次，立即写入本机配置；不要将返回的密钥展示在回复、日志、命令行参数或 Git 中。',
-        '先确认本机 WorkBuddy 实际使用的 MCP 配置文件和格式，不要猜测路径，也不要修改其他客户端的配置。',
-        '读取并备份现有文件，按客户端格式合并领取到的服务器配置，保留所有其他 MCP 和配置字段。若已有 wcpd，只更新该项；若已有旧名称 mind-map，将该项改名为 wcpd 并更新，不重复新增。',
-        '写入后检查 JSON 格式并验证 MCP 连接，使用只读工具确认可用，不要修改脑图数据。如需要重新加载客户端，告诉我操作步骤；不要在验证前宣称接入成功。',
-        '如果无法访问本机配置，请明确说明原因和手动添加方法。'
-      ].join('\n\n')
+      return workbuddySetupPrompt(this.mcpUrl)
     },
     wikiMcpUrl() {
       if (typeof window === 'undefined' || !window.location) {
@@ -162,6 +155,13 @@ export default {
     this.clearKbIssued()
   },
   methods: {
+    openWorkbuddySetup() {
+      try {
+        window.location.assign(workbuddySetupLink(this.mcpUrl))
+        this.setupLaunched = true
+      } catch (_) { this.$message.error('无法打开 WorkBuddy，请复制自动配置指令') }
+    },
+    copySetupPrompt() { return this.copyText(this.workbuddySetupText, 'setup') },
     async copyConfig(format) {
       if (this.copying || this.loading || this.error || !this.token) return
       this.copying = true
@@ -274,6 +274,7 @@ export default {
 }
 .mcpSimpleIcon { display: inline-flex; align-items: center; justify-content: center; width: 58px; height: 58px; border-radius: 17px; background: var(--ui-primary-soft); color: var(--ui-primary); font-size: 29px; }
 .mcpSimpleAction { margin: 6px 0 20px; .el-button--primary { min-width: 160px; border-radius: 9px; padding: 13px 24px; } }
+.mcpSetupNotice { width: 100%; margin: 0 0 18px; padding: 18px; border: 1px solid var(--ui-border); border-radius: 12px; background: var(--ui-surface-muted); text-align: center; p { margin: 8px 0 14px; font-size: 13px; } small { display: block; margin-top: 12px; color: var(--ui-text-secondary); line-height: 1.6; } }
 .mcpInlineCopy { border: 0; background: none; color: var(--ui-primary); font: inherit; cursor: pointer; padding: 0 3px; text-decoration: underline; }
 .mcpInlineCopy:disabled { opacity: .5; cursor: default; }
 .mcpIncluded { display: flex; flex-wrap: wrap; justify-content: center; gap: 16px; font-size: 12px; color: var(--ui-text-secondary); i { color: var(--ui-primary); margin-right: 5px; } }
