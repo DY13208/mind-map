@@ -392,10 +392,6 @@
           <MenuIcon name="network" />
           <span class="name">{{ $t('contextmenu.mapRef') }}</span>
         </div>
-        <div class="item" data-testid="share-node-full" @click="shareNode(true)">
-          <MenuIcon name="share" />
-          <span class="name">复制节点全文与链接</span>
-        </div>
         <div
           class="item"
           @click="openMapRefInSource"
