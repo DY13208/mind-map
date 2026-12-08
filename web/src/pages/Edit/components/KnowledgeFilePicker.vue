@@ -10,9 +10,9 @@
       </p>
       <el-input v-model="query" class="picker-search" clearable placeholder="搜索文件夹或文件名" aria-label="搜索文件夹或文件名" prefix-icon="el-icon-search" :disabled="busy" @input="search" />
       <div v-if="error" class="knowledge-dialog-error" role="alert">{{ error }} <el-button type="text" @click="reload">重试</el-button></div>
-      <div class="picker-tree" v-loading="loading" :aria-busy="loading ? 'true' : 'false'">
+      <div class="picker-tree" ref="treeBox" v-loading="loading" :aria-busy="loading ? 'true' : 'false'" @scroll.passive="onTreeScroll">
         <el-tree v-if="visible" :key="treeKey" ref="tree" node-key="key" lazy show-checkbox check-strictly :load="loadNode" :props="treeProps" :indent="12" :empty-text="emptyText" aria-label="可挂载的文件夹和文件" :default-checked-keys="selectedKeys" :expand-on-click-node="false" @check="checkFile" @node-click="clickNode">
-          <div slot-scope="{ data, node }" class="picker-row" :class="{ 'picker-row-folder': data.kind === 'folder', 'picker-row-more': data.kind === 'more' }">
+          <div slot-scope="{ data, node }" class="picker-row" :class="{ 'picker-row-folder': data.kind === 'folder', 'picker-row-more': data.kind === 'more' }" :data-node-key="data.key">
             <i class="knowledge-entry-icon" :class="entryIcon(data)" aria-hidden="true" />
             <button v-if="data.kind === 'more'" type="button" class="picker-name" :disabled="data.loading" @click.stop="clickNode(data, node)">{{ data.loading ? '正在加载…' : '加载更多…' }}</button>
             <template v-else>
@@ -51,10 +51,16 @@ import kbApi from '@/features/knowledge-base/services/kbApi'
 import { formatSize } from '@/features/knowledge-base/utils/format'
 import { MAX_KNOWLEDGE_FILES } from '@/utils/knowledgeFiles'
 import KnowledgeFileBrowser from './KnowledgeFileBrowser.vue'
+// 根目录列表只显示不属于任何文件夹的文件，但接口按全库分页返回；整页都被过滤掉时最多再翻几页，避免「加载更多」空转。
+const MAX_ROOT_FILE_PAGES = 5
+// 滚动自动加载：距底部 64px 内触发；200ms 内只触发一次；内容不足一屏时最多连续补齐 3 次。
+const AUTO_LOAD_THRESHOLD = 64
+const AUTO_LOAD_THROTTLE_MS = 200
+const MAX_AUTO_FILL = 3
 export default {
   name: 'KnowledgeFilePicker', components: { KnowledgeFileBrowser },
   props: { visible: Boolean, busy: Boolean, readonly: Boolean, addOnly: Boolean, attachedFiles: { type: Array, default: () => [] }, saveError: { type: String, default: '' } },
-  data: () => ({ query: '', selected: {}, loading: false, error: '', treeKey: 0, request: 0, previewEntries: [], previewVisible: false, maxFiles: MAX_KNOWLEDGE_FILES }),
+  data: () => ({ query: '', selected: {}, loading: false, error: '', treeKey: 0, request: 0, previewEntries: [], previewVisible: false, maxFiles: MAX_KNOWLEDGE_FILES, lastAutoLoadAt: 0 }),
   computed: {
     selectedFiles() { return Object.values(this.selected) },
     selectedKeys() { return this.selectedFiles.map(this.selectionKey) },
@@ -100,9 +106,25 @@ export default {
         foldersDone ? { items: [] } : kbApi.listFolders({ parentId: folderId, q: search, cursor: folderCursor, limit: 100 }),
         filesDone ? { items: [] } : kbApi.listFiles({ folderId: folderId || undefined, q: search, cursor: fileCursor, limit: 50 })
       ])
-      const visibleFiles = folderId || search ? files.items : files.items.filter(file => !file.folderId && !file.folder_id)
+      const rootOnly = !folderId && !search
+      const isRootFile = file => !file.folderId && !file.folder_id
+      let page = files
+      let visibleFiles = rootOnly ? page.items.filter(isRootFile) : page.items
+      // 根目录这一页如果全是文件夹内的文件，用户点「加载更多」将看不到任何新增内容，先替它把空页翻过去。
+      let scanned = 1
+      let stalled = false
+      const usedCursors = new Set([fileCursor])
+      while (rootOnly && !visibleFiles.length && page.nextCursor && scanned < MAX_ROOT_FILE_PAGES) {
+        // 服务端若把同一个游标原样返回，继续翻只会无限重复同一页，直接判定到底。
+        if (usedCursors.has(page.nextCursor)) { stalled = true; break }
+        usedCursors.add(page.nextCursor)
+        page = await kbApi.listFiles({ folderId: undefined, q: search, cursor: page.nextCursor, limit: 50 })
+        visibleFiles = page.items.filter(isRootFile)
+        scanned += 1
+      }
+      if (stalled) page = { ...page, nextCursor: null }
       const children = folders.items.map(folder => ({ ...folder, key: 'folder:' + folder.id, kind: 'folder' })).concat(visibleFiles.map(file => ({ ...file, name: file.name || file.fileName, key: 'file:' + file.id, kind: 'file' })))
-      if (folders.nextCursor || files.nextCursor) children.push({ key: 'more:' + (++this.moreSequence), name: '加载更多…', kind: 'more', folderId, folderCursor: folders.nextCursor, fileCursor: files.nextCursor, foldersDone: !folders.nextCursor, filesDone: !files.nextCursor })
+      if (folders.nextCursor || page.nextCursor) children.push({ key: 'more:' + (++this.moreSequence), name: '加载更多…', kind: 'more', folderId, folderCursor: folders.nextCursor, fileCursor: page.nextCursor, foldersDone: !folders.nextCursor, filesDone: !page.nextCursor })
       return children
     },
     async loadNode(node, resolve) {
@@ -113,7 +135,14 @@ export default {
         if (request !== this.request) return resolve([])
         resolve(children)
       } catch (error) { if (request === this.request) this.error = error.message || '读取文件夹失败'; resolve([]) }
-      finally { if (request === this.request) this.loading = false }
+      finally {
+        if (request === this.request) {
+          this.loading = false
+          // 首屏/展开后如果内容撑不满一屏，主动补齐一次。
+          const fill = () => { if (request === this.request) this.checkViewportFill(0) }
+          if (this.$nextTick) this.$nextTick(fill); else fill()
+        }
+      }
     },
     async clickNode(data, node) {
       if (data.kind !== 'more' || data.loading) return
@@ -126,6 +155,47 @@ export default {
         children.forEach(child => this.$refs.tree.append(child, node.parent.level ? node.parent : null)); this.$refs.tree.remove(data)
       } catch (error) { if (request === this.request) this.error = error.message || '加载更多文件失败' }
       finally { data.loading = false }
+    },
+    // ---- 滚动自动加载 ----
+    onTreeScroll(event) {
+      const box = (event && event.target) || this.$refs.treeBox
+      if (!this.shouldAutoLoad(box)) return
+      this.triggerAutoLoad(0)
+    },
+    shouldAutoLoad(box) {
+      if (!box || this.loading || this.error || this.busy) return false
+      if (Date.now() - this.lastAutoLoadAt < AUTO_LOAD_THROTTLE_MS) return false
+      return box.scrollTop + box.clientHeight >= box.scrollHeight - AUTO_LOAD_THRESHOLD
+    },
+    // 取当前可见的最后一个「加载更多」行；折叠文件夹里的节点不在 DOM 中，天然不会被选中。
+    lastMoreNode() {
+      const box = this.$refs.treeBox
+      const tree = this.$refs.tree
+      if (!box || !box.querySelectorAll || !tree || !tree.getNode) return null
+      const rows = box.querySelectorAll('.picker-row-more')
+      const row = rows && rows.length ? rows[rows.length - 1] : null
+      const key = row && row.getAttribute ? row.getAttribute('data-node-key') : ''
+      const node = key ? tree.getNode(key) : null
+      if (!node || !node.data || node.data.kind !== 'more' || node.data.loading) return null
+      return { data: node.data, node }
+    },
+    triggerAutoLoad(depth = 0) {
+      const hit = this.lastMoreNode()
+      if (!hit) return Promise.resolve(false)
+      this.lastAutoLoadAt = Date.now()
+      return Promise.resolve(this.clickNode(hit.data, hit.node)).then(() => {
+        if (this.error || depth + 1 >= MAX_AUTO_FILL) return true
+        const next = () => this.checkViewportFill(depth + 1)
+        return this.$nextTick ? this.$nextTick(next) : next()
+      })
+    },
+    // 列表撑不满一屏时滚不动，这里主动补齐，避免用户只能去点按钮。
+    checkViewportFill(depth = 0) {
+      const box = this.$refs.treeBox
+      if (!box || this.loading || this.error || this.busy) return false
+      if (!this.lastMoreNode()) return false
+      if (box.scrollHeight > box.clientHeight + 1) return false
+      return this.triggerAutoLoad(depth)
     },
     checkFile(file, { checkedKeys }) {
       if (!['file', 'folder'].includes(file.kind) || this.busy || this.readonly) return
