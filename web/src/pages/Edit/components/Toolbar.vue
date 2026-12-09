@@ -585,6 +585,8 @@ import { throttle, isMobile } from 'simple-mind-map/src/utils/index'
 import editorViewport from '@/utils/editorViewport'
 import { stringifyJsonOffMainThread } from '@/utils/importTree'
 import roomService from '@/services/roomService'
+import { returnFromEditor } from '@/utils/editorFileReturn'
+import { getReturnLabel } from '@/utils/fileNavigation'
 import { inspectMapRef } from '@/utils/mapRefNav'
 import {
   buildParentEntryNav,
@@ -1029,7 +1031,9 @@ export default {
   },
   computed: {
     fileListReturnLabel() {
-      return this.mapNavContext ? '返回上一个脑图' : '返回首页'
+      return this.mapNavContext
+        ? '返回上一个脑图'
+        : getReturnLabel(this.$route, this.$parent && this.$parent.historyRoom)
     },
     ...mapState({
       isDark: state => state.localConfig.isDark,
@@ -5275,7 +5279,16 @@ export default {
     async goToMyMaps() {
       this.refreshMapNavContext()
       if (this.mapNavContext) return this.returnToParentMap()
-      return this.goHome()
+      if (this.returningToList || this.mapNavReturning) return
+      const route = this.$route
+      this.returningToList = true
+      try {
+        if (!(await this.saveBeforeMapNavLeave())) return
+        if (this.$route !== route) return
+        await returnFromEditor(this.$router, route, this.$parent && this.$parent.historyRoom)
+      } catch (error) {
+        if (!error || error.name !== 'NavigationDuplicated') this.$message.error('返回目录失败，请稍后重试')
+      } finally { this.returningToList = false }
     },
 
     async goHome() {
