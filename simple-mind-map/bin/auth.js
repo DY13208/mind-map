@@ -2548,7 +2548,7 @@ async function handleAuthApi(req, res) {
     adminModeEvents.emit('changed', user.id)
     console.info('[auth] super-admin mode changed', user.id, body.enabled)
     res.setHeader('Cache-Control', 'no-store')
-    sendJson(req, res, 200, { ok: true, user: publicUser(user) })
+    sendJson(req, res, 200, { ok: true, user: await publicUserWithMenus(user) })
     return true
   }
 
@@ -3042,7 +3042,7 @@ async function handleAuthApi(req, res) {
       })
       sendJson(req, res, 200, {
         authenticated: true,
-        user: publicUser(user),
+        user: await publicUserWithMenus(user),
         resolvedMobile: user.resolvedMobile || ''
       })
     } catch (err) {
@@ -3070,7 +3070,7 @@ async function handleAuthApi(req, res) {
     if (!user) {
       sendJson(req, res, 401, { error: 'unauthorized', code: 'unauthorized' })
     } else {
-      sendJson(req, res, 200, { ok: true, user: publicUser(user) })
+      sendJson(req, res, 200, { ok: true, user: await publicUserWithMenus(user) })
     }
     return true
   }
