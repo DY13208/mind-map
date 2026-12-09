@@ -574,6 +574,17 @@ async function initAuth() {
       create index if not exists auth_external_identities_user_id_idx
       on auth_external_identities(user_id)
     `)
+    // 按用户的侧边栏菜单可见性：只有显式配置过的项才落库，缺省跟随默认（全部可见）。
+    await authPool.query(`
+      create table if not exists user_menu_overrides (
+        user_id text not null,
+        menu_key text not null,
+        visible boolean not null,
+        updated_by text not null default '',
+        updated_at timestamptz not null default now(),
+        primary key (user_id, menu_key)
+      )
+    `)
     await authPool.query(
       `delete from auth_sessions
        where expires_at <= now() or absolute_expires_at <= now()`
@@ -2186,6 +2197,33 @@ function publicUser(user) {
   }
 }
 
+// 读取该用户的菜单覆盖项；任何异常都退化为「没有覆盖」，不能影响登录。
+async function loadMenuOverrides(userId) {
+  if (!authPool || !userId) return null
+  try {
+    const result = await authPool.query(
+      'select menu_key, visible from user_menu_overrides where user_id = $1',
+      [userId]
+    )
+    const overrides = {}
+    for (const row of result.rows) overrides[row.menu_key] = row.visible === true
+    return overrides
+  } catch (err) {
+    return null
+  }
+}
+
+async function publicUserWithMenus(user) {
+  const base = publicUser(user)
+  const { computeMenus } = require('./menuKeys')
+  const overrides = base.superAdmin ? null : await loadMenuOverrides(base.id)
+  return {
+    ...base,
+    menus: computeMenus({ superAdmin: base.superAdmin, overrides }),
+    canAdminMenus: base.superAdmin === true
+  }
+}
+
 function maskMobileHint(mobile) {
   const normalized = normalizeMobileForWecom(mobile)
   if (!normalized) return ''
@@ -2475,7 +2513,7 @@ async function handleAuthApi(req, res) {
       ),
       workbuddyAutoLogin: shouldAutoLoginWorkBuddy(),
       authenticated: !!user,
-      user: user ? publicUser(user) : null,
+      user: user ? await publicUserWithMenus(user) : null,
       devBypassAvailable: isDevBypassAllowed(req),
       devBypassMobileHint: isDevBypassAllowed(req)
         ? maskMobileHint(config.devBypassMobile)
@@ -2510,7 +2548,7 @@ async function handleAuthApi(req, res) {
     adminModeEvents.emit('changed', user.id)
     console.info('[auth] super-admin mode changed', user.id, body.enabled)
     res.setHeader('Cache-Control', 'no-store')
-    sendJson(req, res, 200, { ok: true, user: publicUser(user) })
+    sendJson(req, res, 200, { ok: true, user: await publicUserWithMenus(user) })
     return true
   }
 
@@ -3004,7 +3042,7 @@ async function handleAuthApi(req, res) {
       })
       sendJson(req, res, 200, {
         authenticated: true,
-        user: publicUser(user),
+        user: await publicUserWithMenus(user),
         resolvedMobile: user.resolvedMobile || ''
       })
     } catch (err) {
@@ -3032,7 +3070,7 @@ async function handleAuthApi(req, res) {
     if (!user) {
       sendJson(req, res, 401, { error: 'unauthorized', code: 'unauthorized' })
     } else {
-      sendJson(req, res, 200, { ok: true, user: publicUser(user) })
+      sendJson(req, res, 200, { ok: true, user: await publicUserWithMenus(user) })
     }
     return true
   }

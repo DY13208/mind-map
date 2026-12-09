@@ -86,7 +86,7 @@
           </svg>
         </button>
       </div>
-      <ProductNavigation :file-nav="fileNav" :kb-enabled="kbEnabled" :is-admin="!!(profile && profile.superAdmin)" />
+      <ProductNavigation :menus="profile && profile.menus" :kb-enabled="kbEnabled" :is-admin="!!(profile && profile.superAdmin)" />
       <div v-if="profile" class="sidebarUtilities">
         <AccessNotificationTrigger v-if="profile" :key="profile.id" :collapsed="sidebarCollapsed" label="消息" class="sidebarNotifications" />
         <el-dropdown v-if="profile" trigger="click" placement="right-end" @command="handleAccountCommand">
@@ -170,7 +170,7 @@
         </div>
         <ProductNavigation
           navigation-id="drawer-product-navigation"
-          :file-nav="fileNav"
+          :menus="profile && profile.menus"
           :kb-enabled="kbEnabled"
           :is-admin="!!(profile && profile.superAdmin)"
           @navigate="closeNavigation"
@@ -249,13 +249,6 @@ export default {
       navigationOpen: false,
       mobileCreateOpen: false,
       navigationTrigger: null,
-      fileNav: [
-        { path: '/files/recent', label: '最近', icon: 'el-icon-time' },
-        { path: '/files', label: '脑图', icon: 'el-icon-files' },
-        { path: '/files/favorites', label: '收藏', icon: 'el-icon-star-off' },
-        { path: '/files/shared', label: '共享', icon: 'el-icon-user' },
-        { path: '/files/trash', label: '回收站', icon: 'el-icon-delete' }
-      ],
       loggingOut: false
     }
   },

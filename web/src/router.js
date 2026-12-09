@@ -80,6 +80,11 @@ const routes = [
     children: [{ path: '', name: 'UsageAnalytics', component: () => import(/* webpackChunkName: "usage-analytics" */ './pages/ProductShell/UsagePage.vue') }]
   },
   {
+    path: '/admin/menus',
+    component: () => import(/* webpackChunkName: "product-shell" */ './pages/ProductShell/components/ProductShellLayout.vue'),
+    children: [{ path: '', name: 'AdminMenus', component: () => import(/* webpackChunkName: "admin-menus" */ './pages/ProductShell/AdminMenusPage.vue') }]
+  },
+  {
     path: '/admin/workbuddy',
     component: () => import(/* webpackChunkName: "product-shell" */ './pages/ProductShell/components/ProductShellLayout.vue'),
     children: [{ path: '', name: 'WorkBuddyAdmin', component: () => import(/* webpackChunkName: "product-shell" */ './pages/ProductShell/WorkBuddyAdminPage.vue') }]

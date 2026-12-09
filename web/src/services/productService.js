@@ -30,7 +30,9 @@ export default {
       name: user.name || user.id,
       avatar: user.avatar || '',
       superAdmin: user.superAdmin === true,
-      adminViewMode: user.adminViewMode === true
+      adminViewMode: user.adminViewMode === true,
+      menus: Array.isArray(user.menus) ? user.menus : null,
+      canAdminMenus: user.canAdminMenus === true
     }
   }
 }

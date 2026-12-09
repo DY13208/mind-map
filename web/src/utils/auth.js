@@ -21,9 +21,9 @@ if (typeof window !== 'undefined' && typeof BroadcastChannel === 'function') {
 export function setCurrentUser(user) {
   const prev = currentUser
   currentUser = user || null
-  const prevKey = prev ? JSON.stringify([prev.id, prev.name, prev.wecomUserId, prev.superAdmin, prev.adminViewMode]) : ''
+  const prevKey = prev ? JSON.stringify([prev.id, prev.name, prev.wecomUserId, prev.superAdmin, prev.adminViewMode, prev.menus, prev.canAdminMenus]) : ''
   const nextKey = currentUser
-    ? JSON.stringify([currentUser.id, currentUser.name, currentUser.wecomUserId, currentUser.superAdmin, currentUser.adminViewMode])
+    ? JSON.stringify([currentUser.id, currentUser.name, currentUser.wecomUserId, currentUser.superAdmin, currentUser.adminViewMode, currentUser.menus, currentUser.canAdminMenus])
     : ''
   if (prevKey === nextKey) return
   try {
