@@ -10,6 +10,7 @@ import {
 import { resolveNavigationShell } from './utils/shellMode'
 import { normalizeReturnTo, readReturnContext } from './utils/fileNavigation'
 import { ensureEntryNav, buildChildTrail, writeChildEntryNav, consumeChildTabNavigation, consumeFileSwitchNavigation, isValidRoomKey } from './utils/mapNavTrail'
+import { getCurrentUser } from './utils/auth'
 
 Vue.use(VueRouter)
 
@@ -78,6 +79,11 @@ const routes = [
     path: '/admin/usage',
     component: () => import(/* webpackChunkName: "product-shell" */ './pages/ProductShell/components/ProductShellLayout.vue'),
     children: [{ path: '', name: 'UsageAnalytics', component: () => import(/* webpackChunkName: "usage-analytics" */ './pages/ProductShell/UsagePage.vue') }]
+  },
+  {
+    path: '/admin/menus',
+    component: () => import(/* webpackChunkName: "product-shell" */ './pages/ProductShell/components/ProductShellLayout.vue'),
+    children: [{ path: '', name: 'AdminMenus', component: () => import(/* webpackChunkName: "admin-menus" */ './pages/ProductShell/AdminMenusPage.vue') }]
   },
   {
     path: '/admin/workbuddy',
@@ -459,6 +465,16 @@ router.afterEach(to => {
 
 // 仅 /my-maps 根路径回跳最近房间；/my-maps/folder/... 保持文件夹浏览
 router.beforeEach((to, from, next) => {
+  // 管理页只对 MIND_MAP_SUPER_ADMIN_IDS 里的超管开放；直接输 URL 也拦在这里。
+  if (to.path.startsWith('/admin/')) {
+    const user = getCurrentUser()
+    const allowed = Boolean(user && user.superAdmin === true)
+    const adminMenusAllowed = to.path === '/admin/menus' ? Boolean(user && user.canAdminMenus === true) : true
+    if (!allowed || !adminMenusAllowed) {
+      next({ path: '/files', replace: true })
+      return
+    }
+  }
   const isShellRoute = isProductShellRoute(to) || to.path === '/'
   if (isShellRoute) {
     const query = editorRoomQuery(to, from, historyNavigationPending)

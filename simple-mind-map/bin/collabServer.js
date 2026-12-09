@@ -155,6 +155,14 @@ const server = http.createServer(async (request, response) => {
         res.end(JSON.stringify(data))
       }
     })) return
+    if (await require('./adminMenus').handleApi(request, response, pathname, {
+      db: getPool(), isSuperAdminUser: roomAcl.isSuperAdminUser,
+      readBody: require('./storage').readBody,
+      sendJson: (res, status, data) => {
+        res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
+        res.end(JSON.stringify(data))
+      }
+    })) return
     if (await performanceDiagnostics.handleApi(request, response, pathname, {
       pool: getPool(), isSuperAdminUser: roomAcl.isSuperAdminUser,
       assertRoomAccess: roomAcl.assertRoomAccess, isAllowedOrigin,
