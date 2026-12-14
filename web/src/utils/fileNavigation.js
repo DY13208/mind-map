@@ -275,10 +275,9 @@ function fileFolderTarget(route, file, shell) {
   const folderId = safeId(file && (file.folderId || file.folder_id))
   const explicitRoot = file && (file.folderId === 'root' || file.folderId === 'null')
   const basePath = shell === 'full' ? '/files' : '/my-maps'
-  if (!folderId || explicitRoot) return { path: basePath, query: {} }
   const teamId = safeId(file && (file.teamId || file.team_id))
   return {
-    path: `${basePath}/folder/${encodeURIComponent(folderId)}`,
+    path: folderId && !explicitRoot ? `${basePath}/folder/${encodeURIComponent(folderId)}` : basePath,
     query: teamId ? { team: teamId } : {}
   }
 }
@@ -288,11 +287,12 @@ export function resolveReturnTarget({ route, file } = {}) {
   const context = readReturnContext(route)
   const returnTo = normalizeReturnTo(query.returnTo) || (context && context.returnTo) || ''
   const shell = shellForReturn(route, returnTo, context)
-  let target = returnTo ? locationFromReturnTo(returnTo) : null
-  if (!target) target = fileFolderTarget(route, file, shell)
+  const source = returnTo && locationFromReturnTo(returnTo)
+  const target = !file && source ? source : fileFolderTarget(route, file, shell)
+  const sameFolder = source && source.path === target.path && source.query.team === target.query.team
 
   const nextQuery = { ...(target.query || {}), shell }
-  if (returnTo && NAV_ID_PATTERN.test(queryValue(query, 'nav'))) {
+  if (sameFolder && NAV_ID_PATTERN.test(queryValue(query, 'nav'))) {
     nextQuery.nav = queryValue(query, 'nav')
   }
   const shellSource = { path: target.path, query: { shell } }
@@ -308,27 +308,14 @@ export async function navigateToFileList(router, { route, file } = {}) {
 }
 
 export function getReturnLabel(route, file, folders = []) {
-  const context = readReturnContext(route)
-  const returnTo = normalizeReturnTo(routeQuery(route).returnTo) || (context && context.returnTo) || ''
-  const parsed = splitReturnTo(returnTo)
-  const isFolderReturn = !!(parsed && parsed.path.includes('/folder/'))
-  const isTeamRootReturn = !!(parsed && parsed.teamId && !isFolderReturn)
-  if (isFolderReturn || isTeamRootReturn) {
-    const fromContext = context && String(context.folderName || '').trim()
-    if (fromContext && !['根目录', '脑图'].includes(fromContext)) {
-      return `返回目录：${fromContext}`
-    }
-    if (isFolderReturn) {
-      const folderName = String((file && file.folderName) || '').trim()
-      if (folderName && !['根目录', '脑图'].includes(folderName)) {
-        return `返回目录：${folderName}`
-      }
-      const folderId = safeId(file && (file.folderId || file.folder_id))
-      const folder = folderId && folders.find(item => String(item.id) === folderId)
-      if (folder && folder.name) return `返回目录：${folder.name}`
-    }
-  }
-  return '返回脑图列表'
+  if (!file || (file.roomKey && file.roomKey !== routeQuery(route).room)) return '返回所在目录'
+  const folderId = safeId(file.folderId || file.folder_id)
+  if (!folderId) return '返回根目录'
+  const folder = folders.find(item => String(item.id) === folderId)
+  const source = splitReturnTo(normalizeReturnTo(routeQuery(route).returnTo))
+  const context = source && source.path.endsWith('/folder/' + folderId) && readReturnContext(route)
+  const name = file.folderName || (folder && folder.name) || (context && context.folderName)
+  return name && !['根目录', '脑图'].includes(name) ? `返回目录：${name}` : '返回所在目录'
 }
 
 function findScrollTarget(root, environment) {

@@ -31,6 +31,7 @@ export const MENU_GROUPS = [
       { key: 'mcp', label: 'MCP 接入', icon: 'el-icon-connection', path: '/mcp-access' },
       {
         key: 'cognee',
+        path: '/cognee',
         label: 'Cognee',
         icon: 'el-icon-search',
         href: 'https://xx.stillgroup.net:3030/dashboard',
@@ -58,16 +59,30 @@ export function isMenuItemVisible(item, { menus, isAdmin, kbEnabled } = {}) {
   if (!item) return false
   if (item.adminOnly) return Boolean(isAdmin)
   if (item.requiresKb && !kbEnabled) return false
-  if (!Array.isArray(menus)) return true
+  if (isAdmin || !Array.isArray(menus)) return true
   return menus.includes(item.key)
 }
 
-// 某个路由是否需要对应的菜单开关（用于路由守卫判断"入口关了还直链"）。
+const menuItems = MENU_GROUPS.reduce((items, group) => items.concat(group.items), [])
+
+function menuForPath(path) {
+  const value = String(path || '').toLowerCase().replace(/\/+$/, '').replace(/^\/my-maps(?=\/|$)/, '/files')
+  if (value.startsWith('/files/folder/')) return menuItems.find(item => item.key === 'maps')
+  if (value.startsWith('/spaces/')) return menuItems.find(item => item.key === 'teams')
+  if (value.startsWith('/kb/') && !value.startsWith('/kb/s/')) return menuItems.find(item => item.key === 'kb')
+  return menuItems.find(item => item.path === value)
+}
+
 export function menuKeyForPath(path) {
-  for (const group of MENU_GROUPS) {
-    for (const item of group.items) {
-      if (item.path && item.path === path) return item.key
-    }
-  }
-  return ''
+  const item = menuForPath(path)
+  return item ? item.key : ''
+}
+
+export function canOpenMenuPath(path, profile, kbEnabled = true) {
+  const item = menuForPath(path)
+  return !item || isMenuItemVisible(item, {
+    menus: profile && profile.menus,
+    isAdmin: Boolean(profile && profile.superAdmin),
+    kbEnabled
+  })
 }

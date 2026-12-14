@@ -34,19 +34,22 @@ async function readOverrides(db, userIds) {
   return byUser
 }
 
-function viewUser(row, overrides = {}) {
+function viewUser(row, overrides, isSuperAdminUser) {
+  const superAdmin = isSuperAdminUser({ id: row.user_id, wecomUserId: row.wecom_userid })
+  if (superAdmin) overrides = {}
   return {
     userId: row.user_id,
     wecomUserId: row.wecom_userid || '',
     name: row.name || '',
     position: row.position || '',
-    menus: computeMenus({ overrides }),
+    superAdmin,
+    menus: computeMenus({ superAdmin, overrides }),
     overrides,
     overridden: Object.keys(overrides).length > 0
   }
 }
 
-async function listMatrix(db, searchParams) {
+async function listMatrix(db, searchParams, isSuperAdminUser) {
   const q = String(searchParams.get('q') || '').trim().slice(0, 100)
   const pageSize = Math.min(Math.max(Number(searchParams.get('pageSize')) || 20, 1), 100)
   const page = Math.max(Number(searchParams.get('page')) || 1, 1)
@@ -61,7 +64,7 @@ async function listMatrix(db, searchParams) {
   const rows = result.rows.slice(0, pageSize)
   const overrides = await readOverrides(db, rows.map(row => row.user_id))
   return {
-    items: rows.map(row => viewUser(row, overrides.get(row.user_id) || {})),
+    items: rows.map(row => viewUser(row, overrides.get(row.user_id) || {}, isSuperAdminUser)),
     page,
     pageSize,
     hasMore: result.rows.length > pageSize,
@@ -70,7 +73,7 @@ async function listMatrix(db, searchParams) {
   }
 }
 
-async function getOne(db, userId) {
+async function getOne(db, userId, isSuperAdminUser) {
   const found = await db.query(
     `select user_id, wecom_userid, name, position from wecom_users where user_id = $1`,
     [userId]
@@ -78,7 +81,7 @@ async function getOne(db, userId) {
   if (!found.rows.length) return null
   const overrides = await readOverrides(db, [userId])
   return {
-    ...viewUser(found.rows[0], overrides.get(userId) || {}),
+    ...viewUser(found.rows[0], overrides.get(userId) || {}, isSuperAdminUser),
     groups: MENU_GROUPS,
     menuKeys: USER_MENU_KEYS
   }
@@ -120,7 +123,7 @@ async function handleApi(req, res, pathname, deps) {
     if (pathname === MATRIX_PATH) {
       if (req.method !== 'GET') return reply(405, { code: 'METHOD_NOT_ALLOWED' })
       const params = new URL(req.url, 'http://localhost').searchParams
-      return reply(200, { ok: true, ...(await listMatrix(db, params)) })
+      return reply(200, { ok: true, ...(await listMatrix(db, params, isSuperAdminUser)) })
     }
 
     const userId = decodeUserId(match[1])
@@ -129,17 +132,17 @@ async function handleApi(req, res, pathname, deps) {
 
     if (reset) {
       if (req.method !== 'PUT' && req.method !== 'POST') return reply(405, { code: 'METHOD_NOT_ALLOWED' })
-      const target = await getOne(db, userId)
+      const target = await getOne(db, userId, isSuperAdminUser)
       if (!target) return reply(404, { code: 'USER_NOT_FOUND' })
-      if (isSuperAdminUser({ id: target.userId, wecomUserId: target.wecomUserId })) {
+      if (target.superAdmin) {
         return reply(400, { code: 'TARGET_IS_SUPER_ADMIN' })
       }
       await resetOne(db, userId)
-      return reply(200, { ok: true, ...(await getOne(db, userId)) })
+      return reply(200, { ok: true, ...(await getOne(db, userId, isSuperAdminUser)) })
     }
 
     if (req.method === 'GET') {
-      const data = await getOne(db, userId)
+      const data = await getOne(db, userId, isSuperAdminUser)
       return data ? reply(200, { ok: true, ...data }) : reply(404, { code: 'USER_NOT_FOUND' })
     }
     if (req.method !== 'PUT') return reply(405, { code: 'METHOD_NOT_ALLOWED' })
@@ -148,14 +151,14 @@ async function handleApi(req, res, pathname, deps) {
     const normalized = normalizeMenusInput(body && body.menus)
     if (!normalized.ok) return reply(400, { code: normalized.error })
 
-    const target = await getOne(db, userId)
+    const target = await getOne(db, userId, isSuperAdminUser)
     if (!target) return reply(404, { code: 'USER_NOT_FOUND' })
-    if (isSuperAdminUser({ id: target.userId, wecomUserId: target.wecomUserId })) {
+    if (target.superAdmin) {
       return reply(400, { code: 'TARGET_IS_SUPER_ADMIN' })
     }
 
     await saveOne(db, userId, normalized.menus, user.id)
-    return reply(200, { ok: true, ...(await getOne(db, userId)) })
+    return reply(200, { ok: true, ...(await getOne(db, userId, isSuperAdminUser)) })
   } catch (err) {
     return reply(500, {
       code: 'MENU_STORE_ERROR',

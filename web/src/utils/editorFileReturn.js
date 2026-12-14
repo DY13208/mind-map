@@ -1,17 +1,12 @@
 import roomService from '@/services/roomService'
-import {
-  navigateToFileList,
-  normalizeReturnTo,
-  readReturnContext
-} from './fileNavigation'
+import { navigateToFileList } from './fileNavigation'
 
-/** 列表来源优先；直接链接才读取归属，临时请求失败不得被当作根目录。 */
+/** 按当前脑图归属返回，跨脑图时重新读取详情，临时请求失败不得被当作根目录。 */
 export async function returnFromEditor(router, route, file, notify) {
   const query = (route && route.query) || {}
   const room = String(query.room || '')
-  const hasSource = normalizeReturnTo(query.returnTo) || readReturnContext(route)
   let metadata = file && String(file.roomKey || file.id || '') === room ? file : null
-  if (!hasSource && !metadata && room) {
+  if (!metadata && room) {
     try {
       metadata = await roomService.getRoomInfo(room)
     } catch (error) {

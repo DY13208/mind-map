@@ -270,7 +270,12 @@ test('左上角返回复用保存与权限校验，首页独立且隐藏检查�
   assert.match(toolbarSfc.template.content, /data-testid="back-to-my-maps"/)
   assert.doesNotMatch(toolbarSfc.template.content, /class="mapNavBackList"/)
   const back = toolbarScript.slice(toolbarScript.indexOf('async goToMyMaps()'), toolbarScript.indexOf('async openMapFromTree'))
-  assert.match(back, /this\.mapNavContext\) return this\.returnToParentMap\(\)/)
+  assert.doesNotMatch(back, /this\.returnToParentMap\(/)
+  assert.match(back, /returnFromEditor\(/)
+  for (const key of ['leftQuickActions', 'touchQuickActions']) {
+    const start = toolbarScript.indexOf(key + '() {')
+    assert.match(toolbarScript.slice(start, start + 130), /this\.mapNavBackActions/)
+  }
   assert.match(back, /this\.saveBeforeMapNavLeave\(\)/)
   assert.match(back, /path: '\/files'/)
   const actions = toolbarScript.slice(toolbarScript.indexOf('fileToolbarActions()'), toolbarScript.indexOf('fileTitle()'))
@@ -284,7 +289,7 @@ test('按钮文案按场景切换，使用线条图标，不进入「更多」�
   assert.match(toolbarScript, /testId:\s*'map-nav-back'/)
   const actionsBody = toolbarScript.slice(
     toolbarScript.indexOf('fileToolbarActions() {'),
-    toolbarScript.indexOf('fileHorizontalActions() {')
+    toolbarScript.indexOf('fileTitle() {')
   )
   assert.doesNotMatch(actionsBody, /mapNavBack/)
   assert.match(toolbarScript, /case 'mapNavBack': return this\.returnToParentMap\(\)/)

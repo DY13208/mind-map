@@ -28,6 +28,7 @@ const PRODUCT_SHELL_PATHS = new Set([
   '/my-maps',
   '/spaces',
   '/profile',
+  '/admin/menus',
   '/admin/usage',
   '/admin/workbuddy',
   '/mcp-access',

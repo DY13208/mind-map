@@ -4,7 +4,7 @@
       <header class="menuAdminHeading">
         <div>
           <h1>菜单权限</h1>
-          <span>按用户配置侧边栏能看到哪些菜单；未配置的用户默认全部可见。</span>
+          <span>关闭菜单后，用户将无法打开对应的站内页面。未配置时默认全部可见。</span>
         </div>
         <button type="button" class="cb-btn cb-btn-sm" :disabled="loading" @click="load">刷新</button>
       </header>
@@ -27,12 +27,14 @@
             <li v-for="item in items" :key="item.userId">
               <button
                 type="button"
+                :disabled="saving"
                 :class="{ active: current && current.userId === item.userId }"
                 @click="select(item)"
               >
                 <strong>{{ item.name || item.userId }}</strong>
                 <small>{{ item.wecomUserId || item.userId }}</small>
-                <em v-if="item.overridden">已配置</em>
+                <em v-if="item.superAdmin">超级管理员</em>
+                <em v-else-if="item.overridden">已配置</em>
               </button>
             </li>
             <li v-if="!items.length && !loading" class="empty">没有匹配的用户</li>
@@ -49,7 +51,8 @@
           <template v-else>
             <h2>{{ current.name || current.userId }}</h2>
             <p class="subtle">{{ current.wecomUserId || current.userId }}<span v-if="current.position"> · {{ current.position }}</span></p>
-            <p v-if="isCurrentSuperAdmin" class="hint" role="status">该用户是超级管理员，菜单固定全部可见，不能配置。</p>
+            <p v-if="reading" role="status">正在读取菜单配置…</p>
+            <p v-else-if="isCurrentSuperAdmin" class="hint" role="status">该用户是超级管理员，菜单固定全部可见，不能配置。</p>
             <form v-else @submit.prevent="save">
               <fieldset v-for="group in configurableGroups" :key="group.key">
                 <legend>{{ group.label }}</legend>
@@ -106,6 +109,9 @@ export default {
     return {
       allowed: true,
       loading: false,
+      listVersion: 0,
+      selectionVersion: 0,
+      reading: false,
       saving: false,
       error: '',
       notice: '',
@@ -128,7 +134,7 @@ export default {
     isCurrentSuperAdmin() {
       const user = this.current
       if (!user) return false
-      return (user.menus || []).some(key => key === 'usage' || key === 'wb')
+      return user.superAdmin === true
     },
     dirty() {
       if (!this.current) return false
@@ -163,19 +169,22 @@ export default {
       this.draft = draft
     },
     async load() {
+      const version = ++this.listVersion
       this.error = ''
       this.loading = true
       try {
         const params = new URLSearchParams({ q: this.query.trim(), page: String(this.page), pageSize: String(this.pageSize) })
         const data = await productRequest(`/api/admin/menu-matrix?${params.toString()}`)
+        if (version !== this.listVersion) return
         this.items = data.items || []
         this.hasMore = Boolean(data.hasMore)
       } catch (err) {
+        if (version !== this.listVersion) return
         this.error = this.describeError(err && err.code, (err && err.message) || '用户列表加载失败')
         this.items = []
         this.hasMore = false
       } finally {
-        this.loading = false
+        if (version === this.listVersion) this.loading = false
       }
     },
     search() {
@@ -187,21 +196,29 @@ export default {
       this.load()
     },
     async select(item) {
+      if (this.saving) return
+      const version = ++this.selectionVersion
+      this.reading = true
       this.notice = ''
       this.error = ''
-      const cached = item.menus ? item : null
-      this.current = cached || { userId: item.userId, name: item.name, wecomUserId: item.wecomUserId, position: item.position, menus: item.menus }
-      this.syncDraft()
+      this.current = item
+      this.draft = {}
       try {
         const data = await productRequest(`/api/admin/users/${encodeURIComponent(item.userId)}/menus`)
+        if (version !== this.selectionVersion) return
+        if (data.userId !== item.userId) throw new Error('用户信息不匹配，请重试')
         this.current = data
         this.syncDraft()
       } catch (err) {
+        if (version !== this.selectionVersion) return
+        this.current = null
         this.error = this.describeError(err && err.code, (err && err.message) || '读取失败')
+      } finally {
+        if (version === this.selectionVersion) this.reading = false
       }
     },
     async save() {
-      if (!this.current || this.saving) return
+      if (!this.current || this.reading || this.saving || this.isCurrentSuperAdmin) return
       this.saving = true
       this.error = ''
       this.notice = ''
@@ -223,7 +240,7 @@ export default {
       }
     },
     async reset() {
-      if (!this.current || this.saving) return
+      if (!this.current || this.reading || this.saving || this.isCurrentSuperAdmin) return
       this.saving = true
       this.error = ''
       this.notice = ''

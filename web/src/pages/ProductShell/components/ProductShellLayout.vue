@@ -24,7 +24,7 @@
         <div
           v-if="!sidebarCollapsed"
           class="productLogo"
-          @click="$router.push('/files')"
+          @click="canOpen('/files') ? $router.push('/files') : openProfile()"
         >
           <WcpdLogoMark class="wcpdLogoImage" role="img" aria-label="WCPD" /><strong>WCPD</strong>
         </div>
@@ -128,14 +128,19 @@
       </div>
     </header>
     <nav v-if="shellMode !== 'embed'" class="mobileBottomNav" aria-label="主导航">
-      <router-link to="/files" aria-label="脑图" title="脑图"><i class="el-icon-house" aria-hidden="true" /></router-link>
-      <router-link to="/spaces" aria-label="团队" title="团队"><i class="el-icon-office-building" aria-hidden="true" /></router-link>
-      <button type="button" class="mobilePrimary" :class="{ 'mobilePrimary--open': mobileCreateOpen }" aria-label="新建" title="新建" aria-haspopup="menu" aria-controls="mobile-create-menu" :aria-expanded="mobileCreateOpen ? 'true' : 'false'" @click="mobileCreate"><i class="el-icon-plus" aria-hidden="true" /></button>
+      <router-link v-if="canOpen('/files')" to="/files" aria-label="脑图" title="脑图"><i class="el-icon-house" aria-hidden="true" /></router-link>
+      <router-link v-if="canOpen('/spaces')" to="/spaces" aria-label="团队" title="团队"><i class="el-icon-office-building" aria-hidden="true" /></router-link>
+      <button v-if="canOpen('/files')" type="button" class="mobilePrimary" :class="{ 'mobilePrimary--open': mobileCreateOpen }" aria-label="新建" title="新建" aria-haspopup="menu" aria-controls="mobile-create-menu" :aria-expanded="mobileCreateOpen ? 'true' : 'false'" @click="mobileCreate"><i class="el-icon-plus" aria-hidden="true" /></button>
       <AccessNotificationTrigger v-if="profile" :key="'mobile-' + profile.id" :collapsed="true" label="消息" icon="el-icon-chat-dot-round" />
       <router-link to="/profile" aria-label="我的" title="我的"><i class="el-icon-user" aria-hidden="true" /></router-link>
     </nav>
     <main class="productMain">
-      <router-view />
+      <router-view v-if="canOpen($route.path)" />
+      <section v-else class="menuDenied" role="alert">
+        <h2>暂无此页面的访问权限</h2>
+        <p>如需使用，请联系管理员开通对应菜单。</p>
+        <button type="button" class="cb-btn" @click="openProfile">前往个人主页</button>
+      </section>
     </main>
     <el-drawer
       v-if="navigationDrawerEnabled"
@@ -212,8 +217,8 @@
 
 <script>
 import mobileViewport from '@/utils/mobileViewport'
-import productService from '@/services/productService'
-import { logoutAndRedirect } from '@/utils/auth'
+import { canOpenMenuPath } from '@/constants/menuDefs'
+import { getCurrentUser, onAuthUserChange, logoutAndRedirect } from '@/utils/auth'
 import UserAvatar from '@/components/UserAvatar.vue'
 import WcpdLogoMark from '@/components/WcpdLogoMark.vue'
 import ThemeModeToggle from './ThemeModeToggle.vue'
@@ -279,6 +284,7 @@ export default {
     this._tabletNavigationQuery.addListener(this.updateTabletNavigation)
   },
   beforeDestroy() {
+    if (this._unsubscribeProfile) this._unsubscribeProfile()
     this.$bus.$off('mobile-create-state', this.updateMobileCreateState)
     applyShellThemeToRoot(false)
     window.removeEventListener('resize', this.updateAutoSidebar)
@@ -299,6 +305,9 @@ export default {
     }
   },
   methods: {
+    canOpen(path) {
+      return canOpenMenuPath(path, this.profile, this.kbEnabled)
+    },
     showProductSidebar(event) {
       this.openNavigation(event)
     },
@@ -413,18 +422,16 @@ export default {
       }
     }
   },
-  async created() {
+  created() {
     this.$bus.$on('mobile-create-state', this.updateMobileCreateState)
-    try {
-      this.profile = await productService.getProfile()
-    } catch (error) {
-      this.profile = null
-    }
+    this.profile = getCurrentUser()
+    this._unsubscribeProfile = onAuthUserChange(user => { this.profile = user })
   }
 }
 </script>
 
 <style lang="less">
+.productShell .menuDenied { padding: 48px 24px; text-align: center; }
 .productShell .wcpdLogoImage {
   display: block; flex-shrink: 0;
   color: var(--ui-text-secondary);

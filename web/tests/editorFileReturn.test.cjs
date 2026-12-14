@@ -28,11 +28,12 @@ function setup({ file, error, context = null } = {}) {
   return { ...module.exports, calls }
 }
 
-test('复制链接即使没有 session 记录也优先原目录，不额外请求脑图', async () => {
-  const subject = setup({ error: new Error('offline') })
+test('复制链接带来源时仍读取当前脑图归属', async () => {
+  const subject = setup({ file: { roomKey: 'a', folderId: 'current' } })
   const route = { path: '/', fullPath: '/?room=a', query: { room: 'a', returnTo: '/files/folder/source', shell: 'embed' } }
   assert.equal(await subject.returnFromEditor({ currentRoute: route }, route), true)
-  assert.deepEqual(subject.calls.read, [])
+  assert.deepEqual(subject.calls.read, ['a'])
+  assert.equal(subject.calls.navigate[0].file.folderId, 'current')
   assert.equal(subject.calls.navigate[0].route.query.shell, 'embed')
 })
 

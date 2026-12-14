@@ -66,7 +66,7 @@ test('returnTo only accepts known list routes and rejects external or unknown my
   )
 })
 
-test('a valid files source takes precedence over room ownership metadata', () => {
+test('files returns to the current folder', () => {
   const route = {
     path: '/',
     query: {
@@ -79,11 +79,11 @@ test('a valid files source takes precedence over room ownership metadata', () =>
     route,
     file: { folderId: 'owner-folder', teamId: 'owner-team' }
   })
-  assert.equal(target.path, '/files/folder/source-folder')
-  assert.deepEqual(target.query, { team: 'source-team', shell: 'full' })
+  assert.equal(target.path, '/files/folder/owner-folder')
+  assert.deepEqual(target.query, { team: 'owner-team', shell: 'full' })
 })
 
-test('a valid my-maps source takes precedence over room ownership metadata', () => {
+test('my-maps returns to the current folder', () => {
   const route = {
     path: '/',
     query: {
@@ -96,11 +96,11 @@ test('a valid my-maps source takes precedence over room ownership metadata', () 
     route,
     file: { folderId: 'owner-folder', teamId: 'owner-team' }
   })
-  assert.equal(target.path, '/my-maps/folder/source-folder')
-  assert.deepEqual(target.query, { team: 'source-team', shell: 'focus' })
+  assert.equal(target.path, '/my-maps/folder/owner-folder')
+  assert.deepEqual(target.query, { team: 'owner-team', shell: 'focus' })
 })
 
-test('a source team root takes precedence over the room folder/team assignment', () => {
+test('current folder overrides a source team root', () => {
   const route = {
     path: '/',
     query: {
@@ -113,8 +113,29 @@ test('a source team root takes precedence over the room folder/team assignment',
     route,
     file: { folderId: 'owner-folder', teamId: 'owner-team' }
   })
-  assert.equal(target.path, '/files')
-  assert.deepEqual(target.query, { team: 'source-team', shell: 'full' })
+  assert.equal(target.path, '/files/folder/owner-folder')
+  assert.deepEqual(target.query, { team: 'owner-team', shell: 'full' })
+})
+
+
+test('仅同目录保留列表位置，最近访问和收藏均返回文件所在目录', () => {
+  const nav = '0123456789abcdef'
+  const file = { roomKey: 'a', folderId: 'legal', folderName: '法务' }
+  for (const returnTo of ['/files/recent', '/files/favorites', '/files', '/files/folder/legal']) {
+    const route = { query: { room: 'a', shell: 'full', returnTo, nav } }
+    const target = navigation.resolveReturnTarget({ route, file })
+    assert.equal(target.path, '/files/folder/legal')
+    assert.equal(target.query.nav, returnTo.endsWith('/legal') ? nav : undefined)
+    assert.equal(navigation.getReturnLabel(route, file), '返回目录：法务')
+  }
+})
+
+test('团队根目录保留当前团队', () => {
+  const route = { query: { shell: 'full', returnTo: '/files/favorites' } }
+  const file = { teamId: 'team', folderId: null }
+  assert.deepEqual(navigation.resolveReturnTarget({ route, file }), {
+    path: '/files', query: { shell: 'full', team: 'team' }
+  })
 })
 
 test('without a source context, folderId and teamId resolve to the folder in the legacy my-maps shell', () => {

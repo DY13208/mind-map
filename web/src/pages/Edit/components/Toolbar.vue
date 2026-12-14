@@ -1031,9 +1031,7 @@ export default {
   },
   computed: {
     fileListReturnLabel() {
-      return this.mapNavContext
-        ? '返回上一个脑图'
-        : getReturnLabel(this.$route, this.$parent && this.$parent.historyRoom)
+      return getReturnLabel(this.$route, this.listReturnFile)
     },
     ...mapState({
       isDark: state => state.localConfig.isDark,
@@ -1183,7 +1181,7 @@ export default {
           label,
           title: label,
           icon: 'el-icon-top-left',
-          disabled: this.mapNavReturning,
+          disabled: this.mapNavReturning || this.returningToList,
           testId: 'map-nav-back'
         }
       ]
@@ -1192,7 +1190,7 @@ export default {
     fileToolbarActions() {
       const actions = []
       if (this.$route.query.room) {
-        actions.push({ key: 'maps', label: '脑图', icon: 'el-icon-back', title: this.fileListReturnLabel, disabled: this.returningToList, testId: 'back-to-my-maps' })
+        actions.push({ key: 'maps', label: '返回所在目录', icon: 'el-icon-back', title: this.fileListReturnLabel, disabled: this.returningToList || this.mapNavReturning, testId: 'back-to-my-maps' })
       }
       actions.push({
         key: 'refresh', label: this.$t('toolbar.refresh'),
@@ -1232,11 +1230,11 @@ export default {
     },
 
     leftQuickActions() {
-      return this.fileActionsByKey(['refresh', 'home'])
+      return [...this.mapNavBackActions, ...this.fileActionsByKey(['refresh', 'home'])]
     },
 
     touchQuickActions() {
-      return this.fileActionsByKey(['refresh', 'home'])
+      return [...this.mapNavBackActions, ...this.fileActionsByKey(['refresh', 'home'])]
     },
 
     rightFileActions() {
@@ -5045,7 +5043,7 @@ export default {
 
     /** 返回上级脑图：只走本标签页记录的真实访问路径，不用 history.back() 兜底到别的页面 */
     async returnToParentMap() {
-      if (this.mapNavReturning) return
+      if (this.mapNavReturning || this.returningToList) return
       const currentRoom = this.currentRoomKey()
       const context = getMapNavContext(window.history.state, currentRoom)
       if (!context) {
@@ -5277,15 +5275,13 @@ export default {
     },
 
     async goToMyMaps() {
-      this.refreshMapNavContext()
-      if (this.mapNavContext) return this.returnToParentMap()
       if (this.returningToList || this.mapNavReturning) return
       const route = this.$route
       this.returningToList = true
       try {
         if (!(await this.saveBeforeMapNavLeave())) return
         if (this.$route !== route) return
-        await returnFromEditor(this.$router, route, this.$parent && this.$parent.historyRoom)
+        await returnFromEditor(this.$router, route, this.listReturnFile)
       } catch (error) {
         if (!error || error.name !== 'NavigationDuplicated') this.$message.error('返回目录失败，请稍后重试')
       } finally { this.returningToList = false }
