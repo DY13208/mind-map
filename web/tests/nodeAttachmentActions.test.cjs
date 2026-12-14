@@ -162,7 +162,7 @@ async function flush() {
 }
 
 async function run() {
-  const calls = { deletes: [], uploads: [], waits: [] }
+  const calls = { deletes: [], uploads: [], waits: [], retries: [] }
   const api = {
     getNodeAttachment: async () => ({ attachment: null }),
     getRoomRevision: async () => 17,
@@ -177,6 +177,10 @@ async function run() {
     waitForAttachmentReady: (...args) => {
       calls.waits.push(args)
       return api.waitResult()
+    },
+    reextractNodeAttachment: (...args) => {
+      calls.retries.push(args)
+      return api.reextractResult()
     },
     maxAttachmentBytes: () => 1000,
     formatAttachmentMaxMb: () => 1
@@ -872,6 +876,52 @@ async function run() {
   assert.equal(ignoreReadonlyVm.commands.length, 0)
   assert.equal(ignoreReadonlyNode.getData('attachmentErrorIgnored'), undefined)
   assert.ok(ignoreReadonlyVm.messages.entries.some(entry => entry[0] === 'warning'))
+
+  // Failed attachments can be re-parsed from the stored original; the node
+  // switches back to processing and starts watching the same attachment.
+  const reparseNode = node('n-retry-parse', {
+    attachmentId: 'att-retry-parse', attachmentName: 'bad.png',
+    attachmentStatus: 'failed', attachmentError: 'Docling 解析失败：Docling 未提取到可检索文字'
+  })
+  const reparseVm = makeAttachmentVm(component, api, [reparseNode])
+  const retryWait = deferred()
+  api.reextractResult = () => Promise.resolve({
+    attachment: { id: 'att-retry-parse', fileName: 'bad.png', status: 'processing', errorMessage: '', extractedText: '' }
+  })
+  const waitBeforeRetry = calls.waits.length
+  api.waitResult = () => retryWait.promise
+  await reparseVm.onManageAttachment({
+    action: 'retry', uid: 'n-retry-parse', node: reparseNode,
+    expectedAttachmentId: 'att-retry-parse', expectedAttachmentName: 'bad.png'
+  })
+  assert.deepEqual(calls.retries[0], ['room-A', 'att-retry-parse'])
+  assert.equal(reparseNode.getData('attachmentStatus'), 'processing')
+  assert.equal(reparseNode.getData('attachmentError'), '')
+  assert.equal(calls.waits.length, waitBeforeRetry + 1)
+  assert.equal(calls.waits[calls.waits.length - 1][1], 'att-retry-parse')
+  assert.ok(reparseVm.messages.entries.some(entry => entry[0] === 'success'))
+  reparseVm.abortInflight('n-retry-parse')
+  retryWait.resolve({ id: 'att-retry-parse', status: 'processing' })
+  await flush()
+
+  // Metadata read while opening the preview reconciles a stale processing
+  // marker instead of leaving the node spinning forever.
+  const reconcileNode = node('n-reconcile-status', {
+    attachmentId: 'att-reconcile', attachmentName: 'ready.pdf',
+    attachmentStatus: 'processing'
+  })
+  const reconcileVm = makeAttachmentVm(component, api, [reconcileNode])
+  reconcileVm.onAttachmentStatus({
+    roomKey: 'room-A',
+    attachment: { id: 'att-reconcile', fileName: 'ready.pdf', status: 'ready', errorMessage: '', extractedText: '正文' }
+  })
+  assert.equal(reconcileNode.getData('attachmentStatus'), 'ready')
+  assert.equal(reconcileNode.getData('attachmentExtractedText'), '正文')
+  reconcileVm.onAttachmentStatus({
+    roomKey: 'room-B',
+    attachment: { id: 'att-reconcile', fileName: 'ready.pdf', status: 'failed', errorMessage: 'x' }
+  })
+  assert.equal(reconcileNode.getData('attachmentStatus'), 'ready', 'events from another room are ignored')
 
   // Multiple KB references preserve the existing attachment and parsed excerpts.
   let referenceReads = 0

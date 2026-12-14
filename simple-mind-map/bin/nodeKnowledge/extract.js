@@ -318,9 +318,22 @@ async function extractWithDocling(source, options = {}) {
       if (Array.isArray(converted.errors) && converted.errors.length) {
         details.push(JSON.stringify(converted.errors).slice(0, 300))
       }
+      const ocr = converted.ocr || {}
+      if (ocr.mode === 'off') {
+        details.push('OCR 未启用（KB_DOCLING_OCR_MODE=off），图片/扫描件无法提取文字')
+      } else if (ocr.fallback && ocr.ok !== false) {
+        details.push(`OCR 已执行但未识别到文字（mode=${ocr.mode || 'unknown'}，fallback=${ocr.fallback}，engine=${ocr.engine || '默认'}）`)
+      } else if (!ocr.fallback) {
+        details.push(`OCR 未产出可检索文字（mode=${ocr.mode || 'unknown'}）`)
+      }
       if (converted.ocr && converted.ocr.ok === false && converted.ocr.error) {
         details.push(`OCR fallback 失败：${String(converted.ocr.error).slice(0, 300)}`)
       }
+      const json = converted.json || {}
+      const countOf = value => (Array.isArray(value) ? value.length : 0)
+      details.push(
+        `文档统计：texts=${countOf(json.texts)}，tables=${countOf(json.tables)}，pictures=${countOf(json.pictures)}，pages=${json.pages && typeof json.pages === 'object' ? Object.keys(json.pages).length : 0}`
+      )
       throw new Error(`Docling 未提取到可检索文字${details.length ? `：${details.join('；')}` : ''}`)
     }
     return { kind, status: 'ready', extractedText: text, errorMessage: '' }

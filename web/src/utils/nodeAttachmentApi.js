@@ -291,6 +291,18 @@ export async function getNodeAttachment(roomKey, attachmentId) {
   )
 }
 
+// Re-run extraction for a stored attachment (the original file is still in
+// object storage). The server resets the row to `processing` and schedules a
+// fresh parse; the caller then watches it until it reaches a terminal state.
+export async function reextractNodeAttachment(roomKey, attachmentId) {
+  return apiRequest(
+    `/api/files/${encodeURIComponent(roomKey)}/attachments/${encodeURIComponent(
+      attachmentId
+    )}`,
+    { method: 'POST', timeoutMs: 60000 }
+  )
+}
+
 export async function getRoomRevision(roomKey) {
   const data = await apiRequest(
     `/api/files/${encodeURIComponent(roomKey)}?format=meta`,

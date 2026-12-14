@@ -146,7 +146,21 @@ async function main() {
   assert.equal(errVm.source.id, 'att-pdf', 'original PDF is loaded despite extraction failure')
   assert.match(component.computed.extractionWarning.call(errVm), /原文件可以打开，但文字提取失败/)
   assert.match(component.computed.extractionWarning.call(errVm), /需 OCR/)
+  assert.equal(component.computed.canRetryExtraction.call(errVm), true)
+  errVm.retryExtraction()
+  assert.deepEqual(emitted[emitted.length - 1], ['manageNodeAttachment', {
+    action: 'retry', uid: 'n-pdf',
+    expectedAttachmentId: 'att-pdf', expectedAttachmentUrl: '', expectedAttachmentName: '扫描件.pdf'
+  }])
   assert.equal(errVm.previewComponent.render instanceof Function, true, 'PDF preview is mounted')
+  assert.ok(
+    emitted.some(entry =>
+      entry[0] === 'node_attachmentStatus' &&
+      entry[1] && entry[1].attachment && entry[1].attachment.id === 'att-pdf' &&
+      entry[1].roomKey === 'room-1'
+    ),
+    'opening a preview publishes fresh attachment metadata for node reconciliation'
+  )
   // Failed image OCR follows the same non-blocking path.
   const failedImageData = {
     attachmentId: 'att-image', attachmentName: '图片.png', attachmentMimeType: 'image/png',
@@ -178,7 +192,7 @@ async function main() {
     assert.equal(errVm.error, message, `${message} from original retrieval remains visible`)
     assert.equal(component.computed.extractionWarning.call(errVm), '', 'an unavailable original does not get a success-style extraction notice')
   }
-  for (const action of ['replace', 'delete', 'ignoreError']) {
+  for (const action of ['replace', 'delete', 'retry', 'ignoreError']) {
     errVm.errorDialog.visible = true
     errVm.errorAction(action)
     assert.equal(errVm.errorDialog.visible, false)

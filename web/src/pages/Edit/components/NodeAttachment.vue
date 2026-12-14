@@ -26,6 +26,7 @@ import {
   deleteNodeAttachment,
   uploadNodeAttachment,
   waitForAttachmentReady,
+  reextractNodeAttachment,
   maxAttachmentBytes,
   formatAttachmentMaxMb
 } from '@/utils/nodeAttachmentApi'
@@ -49,6 +50,14 @@ const ATTACHMENT_IDENTITY_FIELDS = [
   'attachmentName',
   'attachmentUrl',
   'attachmentMimeType'
+]
+const ATTACHMENT_STATUS_FIELDS = [
+  'attachmentId',
+  'attachmentMimeType',
+  'attachmentStatus',
+  'attachmentError',
+  'attachmentExtractedText',
+  'attachmentProgress'
 ]
 const RETRYABLE_ATTACHMENT_WRITE_CODES = new Set([
   'ECONNRESET',
@@ -195,6 +204,7 @@ export default {
     this.$bus.$on('manageNodeKnowledgeFiles', this.onManageKnowledgeFiles)
     this.$bus.$on('node_knowledgeFilesClick', this.onViewKnowledgeFiles)
     this.$bus.$on('manageNodeAttachment', this.onManageAttachment)
+    this.$bus.$on('node_attachmentStatus', this.onAttachmentStatus)
     this.$bus.$on('attachLocalFiles', this.onAttachLocalFiles)
   },
   mounted() {
@@ -212,6 +222,7 @@ export default {
     this.$bus.$off('manageNodeKnowledgeFiles', this.onManageKnowledgeFiles)
     this.$bus.$off('node_knowledgeFilesClick', this.onViewKnowledgeFiles)
     this.$bus.$off('manageNodeAttachment', this.onManageAttachment)
+    this.$bus.$off('node_attachmentStatus', this.onAttachmentStatus)
     this.$bus.$off('attachLocalFiles', this.onAttachLocalFiles)
     this.invalidateAttachmentTargets()
   },
@@ -818,45 +829,72 @@ export default {
         typeof AbortController !== 'undefined' ? new AbortController() : { abort() {}, signal: { aborted: false } }
       const task = { controller, attachmentId, roomKey, target }
       this.$set(this.inflight, uid, task)
-      waitForAttachmentReady(roomKey, attachmentId, {
-        signal: controller.signal,
-        onUpdate: attachment => {
-          if (
-            this.inflight[uid] !== task ||
-            !this.targetIsCurrent(target)
-          ) return
-          const node = this.liveNode(uid)
-          const current = (node && node.getData && node.getData()) || {}
-          this.applyAttachment(
+      const stillCurrent = () => this.inflight[uid] === task && this.targetIsCurrent(target)
+      const current = () => {
+        const node = this.liveNode(uid)
+        return { node, data: (node && node.getData && node.getData()) || {} }
+      }
+      const onUpdate = attachment => {
+        if (!stillCurrent()) return
+        const { node, data: live } = current()
+        this.applyAttachment(
+          { uid, node },
+          live.attachmentUrl || '',
+          (attachment && attachment.fileName) || live.attachmentName || '',
+          this.metaFromAttachment(attachment, null, { progress: 100 }),
+          { persist: false, progressOnly: true }
+        )
+      }
+      const applyTerminal = async attachment => {
+        for (let attempt = 1; attempt <= ATTACHMENT_WRITE_MAX_ATTEMPTS; attempt += 1) {
+          if (!stillCurrent()) return
+          const { node, data: live } = current()
+          const result = this.applyAttachment(
             { uid, node },
-            current.attachmentUrl || '',
-            (attachment && attachment.fileName) || current.attachmentName || '',
-            this.metaFromAttachment(attachment, null, { progress: 100 }),
-            { persist: false, progressOnly: true }
-          )
-        }
-      })
-        .then(attachment => {
-          if (
-            this.inflight[uid] !== task ||
-            !this.targetIsCurrent(target) ||
-            !attachment
-          ) return
-          const node = this.liveNode(uid)
-          const current = (node && node.getData && node.getData()) || {}
-          this.applyAttachment(
-            { uid, node },
-            current.attachmentUrl || '',
-            attachment.fileName || current.attachmentName || '',
+            live.attachmentUrl || '',
+            attachment.fileName || live.attachmentName || '',
             this.metaFromAttachment(attachment, null, { progress: 100 })
           )
-          if (attachment.status === 'failed') {
-            if (options.notify) {
-              const notice = attachmentUploadNotice(attachment)
-              this.$message[notice.type](notice.message)
-            }
+          if (!result || result.applied || attempt === ATTACHMENT_WRITE_MAX_ATTEMPTS) break
+          if (!isRetryableAttachmentWriteError(result.error)) break
+          await waitForAttachmentWriteRetry(attempt)
+        }
+        if (attachment.status === 'failed' && options.notify) {
+          const notice = attachmentUploadNotice(attachment)
+          this.$message[notice.type](notice.message)
+        }
+      }
+      const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+      ;(async () => {
+        const started = Date.now()
+        const maxWaitMs = Number(options.maxWaitMs) > 0
+          ? Number(options.maxWaitMs)
+          : 6 * 60 * 60 * 1000
+        let intervalMs = 1500
+        while (stillCurrent() && !controller.signal.aborted && Date.now() - started <= maxWaitMs) {
+          let attachment = null
+          try {
+            attachment = await waitForAttachmentReady(roomKey, attachmentId, {
+              signal: controller.signal,
+              intervalMs,
+              timeoutMs: 15 * 60 * 1000,
+              onUpdate
+            })
+          } catch (err) {
+            if ((err && err.name === 'AbortError') || controller.signal.aborted) return
           }
-        })
+          if (!stillCurrent()) return
+          if (attachment && (attachment.status === 'ready' || attachment.status === 'failed')) {
+            await applyTerminal(attachment)
+            return
+          }
+          // A slow Docling/OCR pass can outlive the 15-minute window inside
+          // waitForAttachmentReady. Keep watching with a slower cadence instead
+          // of leaving the node stuck on the processing spinner forever.
+          intervalMs = Math.min(30000, intervalMs * 2)
+          await sleep(intervalMs)
+        }
+      })()
         .catch(err => {
           if (err && err.name === 'AbortError') return
         })
@@ -865,6 +903,51 @@ export default {
             this.$delete(this.inflight, uid)
           }
         })
+    },
+    onAttachmentStatus(payload = {}) {
+      // A fresh metadata read (for example when opening the preview) can be the
+      // only chance to reconcile a node that is still stored as `processing`.
+      const attachment = payload && payload.attachment
+      const roomKey = String((payload && payload.roomKey) || '')
+      if (!attachment || !attachment.id) return
+      if (roomKey && roomKey !== roomFromLocation(this.$route)) return
+      const renderer = this.mindMap && this.mindMap.renderer
+      const root = renderer && renderer.root
+      if (!root) return
+      const nodes = []
+      const visit = node => {
+        if (!node) return
+        const data = (node.getData && node.getData()) || {}
+        if (String(data.attachmentId || '') === String(attachment.id)) nodes.push(node)
+        ;(node.children || []).forEach(visit)
+      }
+      visit(root)
+      const pending = []
+      nodes.forEach(node => {
+        if (this.destroyed) return
+        const data = (node.getData && node.getData()) || {}
+        const meta = this.metaFromAttachment(attachment, null, { progress: 100 })
+        // Only write when something actually changed; opening a preview must
+        // not emit a no-op cooperative edit (or undo entry) every time.
+        const changed = ATTACHMENT_STATUS_FIELDS.some(key =>
+          !sameAttachmentField(key, data[key], meta[key])
+        )
+        if (changed) {
+          this.applyAttachment(
+            { uid: this.nodeUid(node), node },
+            data.attachmentUrl || '',
+            data.attachmentName || attachment.fileName || '',
+            meta
+          )
+        }
+        if (attachment.status === 'processing' || attachment.status === 'pending') pending.push(node)
+      })
+      pending.forEach(node => {
+        if (this.destroyed) return
+        const data = (node.getData && node.getData()) || {}
+        if (String(data.attachmentId || '') !== String(attachment.id)) return
+        this.watchAttachment({ uid: this.nodeUid(node), node }, roomKey, attachment.id)
+      })
     },
     bindMindMapLocalFileEvents() {
       this.unbindMindMapLocalFileEvents()
@@ -1020,13 +1103,51 @@ export default {
         target.expectedAttachmentName ||
         data.attachmentStatus
       )
-      if (!hasAttachment || !['delete', 'replace', 'ignoreError', 'restoreError'].includes(action)) return
+      if (!hasAttachment || !['delete', 'replace', 'retry', 'ignoreError', 'restoreError'].includes(action)) return
       if (this.mindMap && this.mindMap.opt && this.mindMap.opt.readonly) {
         this.$message.warning('当前为只读权限，无法修改附件')
         return
       }
       if (action === 'ignoreError' || action === 'restoreError') {
         this.setAttachmentErrorIgnored(target, action === 'ignoreError')
+        return
+      }
+      if (action === 'retry') {
+        if (!target.expectedAttachmentId) {
+          this.$message.warning('该附件没有可重新解析的原文件')
+          return
+        }
+        this.beginOperation(target)
+        try {
+          const result = await reextractNodeAttachment(roomKey, target.expectedAttachmentId)
+          if (!this.targetIsCurrent(target)) return
+          const attachment =
+            (result && result.attachment) ||
+            (result && result.data && result.data.attachment) ||
+            {}
+          if (!attachment.id) {
+            this.$message.error('重新解析请求已提交，但服务端未返回附件信息')
+            return
+          }
+          const node = this.liveNode(target.uid)
+          const data = (node && node.getData && node.getData()) || {}
+          this.applyAttachment(
+            { uid: target.uid, node },
+            data.attachmentUrl || '',
+            data.attachmentName || attachment.fileName || '',
+            this.metaFromAttachment(attachment, null, { progress: 0 })
+          )
+          if (attachment.status === 'processing' || attachment.status === 'pending') {
+            this.watchAttachment({ uid: target.uid, node }, roomKey, attachment.id, { notify: true })
+          }
+          this.$message.success('已开始重新解析')
+        } catch (err) {
+          if (
+            target.attachmentTargetGeneration !== this.attachmentTargetGeneration ||
+            !this.roomIsCurrent(target.roomKey, target.navigationEpoch)
+          ) return
+          this.$message.error((err && err.message) || '重新解析失败')
+        }
         return
       }
       const fileName = target.expectedAttachmentName || '未命名附件'
@@ -1167,7 +1288,11 @@ export default {
           fileName: file.name,
           mimeType: file.type || 'application/octet-stream',
           nodeUid: validTargets[0].uid,
-          sourceKind: 'attachment'
+          sourceKind: 'attachment',
+          // Re-uploading identical bytes is deduplicated by content hash. Ask
+          // the server to re-extract when it collides with a failed record,
+          // otherwise "重新上传" would keep returning the old failure.
+          forceExtract: true
         })
         const attachment = (res && (res.attachment || (res.data && res.data.attachment))) || {}
         if (!attachment.id) {

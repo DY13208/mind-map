@@ -5,7 +5,8 @@ const assert = require('node:assert/strict')
 async function main() {
   const {
     uploadAttachmentAndMountNode,
-    AttachmentUploadWorkflowError
+    AttachmentUploadWorkflowError,
+    reconcileNodeAttachmentStatus
   } = await import('../simple-mind-map/bin/mcpAttachmentUpload.mjs')
 
   const targetUid = 'attachment-target'
@@ -111,7 +112,47 @@ async function main() {
   assert.equal(missingStableField.details.current_attachment_id, attachment.id)
   assert.equal(missingStableField.details.mount_attempts, 1)
 
-  process.stdout.write('PASS mcp attachment readback: API array + legacy UID map; missing/mismatched UID and stable fields fail closed; upload-once preserved\n')
+  // A processing attachment uploaded through MCP must eventually write its
+  // terminal status back to the node, even though no browser is polling it.
+  {
+    const reconcileCalls = []
+    let attachmentReads = 0
+    const reconcileApi = async (url, options = {}) => {
+      reconcileCalls.push({ url, method: options.method || 'GET', body: options.body })
+      if (url.endsWith(`/attachments/${attachment.id}`)) {
+        attachmentReads += 1
+        return { attachment: {
+          ...attachment,
+          status: attachmentReads === 1 ? 'processing' : 'ready'
+        } }
+      }
+      if (url.includes('/nodes?uids=')) {
+        return { version: 5, nodes: [{ uid: targetUid, data: { ...persistedData, attachmentStatus: 'processing' } }] }
+      }
+      if (url.endsWith(`/nodes/${targetUid}`) && options.method === 'PATCH') {
+        return { ok: true, uid: targetUid, version: 6 }
+      }
+      throw new Error(`Unexpected reconcile request: ${options.method || 'GET'} ${url}`)
+    }
+    const reconciled = await reconcileNodeAttachmentStatus({
+      api: reconcileApi,
+      roomKey: 'unit-room',
+      nodeUid: targetUid,
+      attachmentId: attachment.id,
+      delay: async () => {},
+      pollIntervalMs: 1
+    })
+    assert.equal(reconciled.status, 'ready')
+    assert.equal(attachmentReads, 2)
+    const patchCall = reconcileCalls.find(call => call.method === 'PATCH')
+    assert.ok(patchCall, 'terminal status is patched back to the node')
+    const patchBody = JSON.parse(patchCall.body)
+    assert.equal(patchBody.attachmentStatus, 'ready')
+    assert.equal(patchBody.expected.attachmentId, attachment.id)
+    assert.match(String(patchBody.operationId), /^[0-9a-f-]{36}$/)
+  }
+
+  process.stdout.write('PASS mcp attachment readback: API array + legacy UID map; missing/mismatched UID and stable fields fail closed; upload-once preserved; terminal status reconciled\n')
 }
 
 main().catch(error => {

@@ -17,6 +17,7 @@
   },
   "scripts": {
     "test:approval:jackyun": "node --test ./scripts/verifyJackyunReview.cjs ./scripts/verifyJackyunInventory.cjs ./scripts/verifyApprovalEvidence.cjs",
+    "test:attachment:extract": "node --test ./test/nodeKnowledgeExtract.test.js",
     "test:clipboard": "node ../web/scripts/nodeClipboardCheck.cjs && node ../web/scripts/copyNodeAttachmentsCheck.cjs && node ../web/scripts/clipboardAttachmentKnowledgeCheck.cjs",
     "test:clipboard:browser": "node ../web/scripts/nodeClipboardBrowserCheck.cjs",
     "test:mcp:history": "node ./test/mcpHistory.test.js",

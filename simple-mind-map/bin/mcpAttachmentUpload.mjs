@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { getUploadTicket, readTicketBytes } from './mcpUploadTickets.mjs'
 
 // JSON base64 upload shares the HTTP 32MiB body budget; leave headroom.
@@ -401,6 +402,97 @@ function safeRevision(value) {
   return Number.isSafeInteger(revision) && revision >= 0 ? revision : null
 }
 
+const TERMINAL_ATTACHMENT_STATUSES = new Set(['ready', 'failed'])
+
+function attachmentPayloadOf(payload) {
+  return (payload && payload.attachment) || payload || null
+}
+
+/**
+ * Poll an asynchronously extracted attachment and write its terminal status
+ * back to the node. The MCP upload path returns as soon as the node is mounted;
+ * without this follow-up the node data keeps `processing` forever, because no
+ * UI client is polling for an upload it did not start.
+ */
+export async function reconcileNodeAttachmentStatus({
+  api,
+  roomKey,
+  nodeUid,
+  attachmentId,
+  confirmSopChange = false,
+  delay = wait,
+  pollIntervalMs = 2000,
+  timeoutMs = 30 * 60 * 1000
+} = {}) {
+  if (typeof api !== 'function') throw new TypeError('api must be a function')
+  const room = String(roomKey || '').trim()
+  const uid = String(nodeUid || '').trim()
+  const id = String(attachmentId || '').trim()
+  if (!room || !uid || !id) return null
+
+  const started = Date.now()
+  let attachment = null
+  while (Date.now() - started <= timeoutMs) {
+    try {
+      const payload = await api(
+        `/api/files/${encodeURIComponent(room)}/attachments/${encodeURIComponent(id)}`,
+        { timeoutMs: 15000 }
+      )
+      const current = attachmentPayloadOf(payload)
+      if (
+        current &&
+        TERMINAL_ATTACHMENT_STATUSES.has(String(current.status || '').trim().toLowerCase())
+      ) {
+        attachment = current
+        break
+      }
+    } catch (_) {
+      // Transient read failure: keep polling until the timeout.
+    }
+    await delay(pollIntervalMs)
+  }
+  if (!attachment) return null
+
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    let readback
+    try {
+      const suffix = new URLSearchParams({ uids: uid }).toString()
+      readback = await api(
+        `/api/files/${encodeURIComponent(room)}/nodes?${suffix}`,
+        { timeoutMs: 15000 }
+      )
+    } catch (_) {
+      return null
+    }
+    const node = readbackNodeByUid(readback, uid)
+    const data = node && node.data
+    // A concurrent replace/detach owns the node now; never overwrite it.
+    if (!data || String(data.attachmentId || '') !== id) return null
+    const baseVersion =
+      safeRevision(readback && readback.version) ??
+      safeRevision(node && node.version)
+    if (baseVersion === null) return null
+    try {
+      await api(`/api/files/${encodeURIComponent(room)}/nodes/${encodeURIComponent(uid)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          ...attachmentMetaForNode(attachment),
+          expected: nodeExpectedSnapshot(data),
+          operationId: randomUUID(),
+          baseVersion,
+          confirm_sop_change: confirmSopChange === true
+        }),
+        timeoutMs: 30000
+      })
+      return attachment
+    } catch (_) {
+      if (attempt === 2) return null
+      await delay(pollIntervalMs)
+    }
+  }
+  return null
+}
+
 /**
  * Upload the bytes once, then attach them to the node with bounded, idempotent
  * retries. The final success decision always comes from a fresh node read.
@@ -413,7 +505,10 @@ export async function uploadAttachmentAndMountNode({
   confirmSopChange = false,
   operationId,
   maxMountAttempts = 3,
-  delay = wait
+  delay = wait,
+  reconcileDelay = wait,
+  reconcilePollIntervalMs = 2000,
+  reconcileTimeoutMs = 30 * 60 * 1000
 } = {}) {
   if (typeof api !== 'function') throw new TypeError('api must be a function')
   const room = String(roomKey || '').trim()
@@ -610,6 +705,21 @@ export async function uploadAttachmentAndMountNode({
     const persistedStatus = String(persistedData.attachmentStatus || '')
       .trim()
       .toLowerCase()
+    if (persistedStatus === 'processing' || persistedStatus === 'pending') {
+      // Do not block the MCP tool on a potentially long OCR pass, but keep
+      // reconciling in the background so node data leaves `processing` even
+      // when no browser is polling this upload.
+      void reconcileNodeAttachmentStatus({
+        api,
+        roomKey: room,
+        nodeUid,
+        attachmentId,
+        confirmSopChange: confirmSopChange === true,
+        delay: reconcileDelay,
+        pollIntervalMs: reconcilePollIntervalMs,
+        timeoutMs: reconcileTimeoutMs
+      }).catch(() => {})
+    }
     const contentUrl = `/api/files/${encodeURIComponent(
       room
     )}/attachments/${encodeURIComponent(attachmentId)}/content`

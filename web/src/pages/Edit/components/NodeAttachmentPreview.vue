@@ -43,6 +43,7 @@
       <template v-else>
       <div v-if="extractionWarning" class="attachmentExtractionWarning" role="status">
         <i class="el-icon-warning-outline"></i><span>{{ extractionWarning }}</span>
+        <el-button v-if="canRetryExtraction" size="mini" type="text" @click="retryExtraction">重新解析</el-button>
       </div>
       <component v-if="source && previewComponent" :is="previewComponent" :key="requestId" :source="source" :kind="kind" @download="download" />
       <div v-else-if="externalUrl" class="attachmentExternal">
@@ -68,6 +69,7 @@
       <el-button size="small" icon="el-icon-document-copy" @click="copyErrorMessage">复制错误信息</el-button>
       <el-button v-if="errorCanViewOriginal" size="small" icon="el-icon-view" @click="viewOriginalFromError">查看原文件</el-button>
       <template v-if="errorDialog.editable">
+        <el-button v-if="errorDialog.data && errorDialog.data.attachmentId" size="small" icon="el-icon-refresh" data-testid="attachment-error-retry" @click="errorAction('retry')">重新解析</el-button>
         <el-button size="small" data-testid="attachment-error-ignore" @click="errorAction('ignoreError')">忽略错误</el-button>
         <el-button size="small" type="danger" plain data-testid="attachment-error-delete" @click="errorAction('delete')">移除附件</el-button>
         <el-button size="small" type="primary" icon="el-icon-upload2" data-testid="attachment-error-replace" @click="errorAction('replace')">重新上传</el-button>
@@ -129,6 +131,9 @@ export default {
       return message
         ? `原文件可以打开，但文字提取失败：${message}`
         : '原文件可以打开，但文字提取失败。'
+    },
+    canRetryExtraction() {
+      return !!(this.attachmentId && this.selectedData && this.selectedData.uid)
     },
     typeLabel() {
       if (this.previewMode === 'browser') return '浏览器'
@@ -217,6 +222,20 @@ export default {
       const data = this.errorDialog.data
       this.errorDialog.visible = false
       if (data && data.attachmentId) this.openStoredAttachment(data)
+    },
+    retryExtraction() {
+      const data = this.selectedData || {}
+      const attachmentId = String(data.attachmentId || this.attachmentId || '')
+      if (!attachmentId) return
+      if (this.$bus && typeof this.$bus.$emit === 'function') {
+        this.$bus.$emit('manageNodeAttachment', {
+          action: 'retry',
+          uid: String(data.uid || ''),
+          expectedAttachmentId: attachmentId,
+          expectedAttachmentUrl: String(data.attachmentUrl || ''),
+          expectedAttachmentName: String(data.attachmentName || this.title || '')
+        })
+      }
     },
     async copyErrorMessage() {
       const data = this.errorDialog.data || {}
@@ -362,6 +381,11 @@ export default {
         this.attachmentId = attachment.id
         this.title = attachment.fileName || this.title
         this.kind = attachmentPreviewKind(this.title, attachment.mimeType || data.attachmentMimeType)
+        // Reconcile the node's stored processing/failed marker with the fresh
+        // metadata read; otherwise a stale spinner survives opening the file.
+        if (this.$bus && typeof this.$bus.$emit === 'function') {
+          this.$bus.$emit('node_attachmentStatus', { roomKey, attachment })
+        }
         if (this.kind === 'html') {
           this.openHtmlInNewPage({ attachmentId: attachment.id })
           this.visible = false

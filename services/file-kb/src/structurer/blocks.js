@@ -98,6 +98,18 @@ function docToBlocks(doc, { maxBlocks = 200000 } = {}) {
   }
   const body = doc.body || {}
   for (const ch of body.children || []) visit(ch.$ref || ch.cref)
+  // Some Docling versions leave recognized text out of the body reference tree
+  // (for example a standalone dense image that layout classifies as a single
+  // full-page picture). The ordered collections still carry the text, so use
+  // them instead of reporting an empty document.
+  if (!blocks.some(block => String(block.text || '').trim())) {
+    for (const kind of ['texts', 'tables']) {
+      const items = Array.isArray(doc[kind]) ? doc[kind] : []
+      for (let index = 0; index < items.length; index += 1) {
+        visit(`#/${kind}/${index}`)
+      }
+    }
+  }
   return blocks
 }
 
