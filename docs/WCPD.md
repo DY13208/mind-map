@@ -56,7 +56,7 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 
 - **数据库**：填写 `PGHOST`、`PGPORT`、`PGDATABASE`、`PGUSER`、`PGPASSWORD`。模板指定宿主机端口 `5432`，Compose 在未设置 `PGPORT` 时才回退到 `15432`。使用已有数据库时，先确认连接目标并备份，后端启动会执行数据库初始化和迁移。
 - **文件存储**：持久化和附件功能使用腾讯云 COS。检查 `TENCENT_COS_SECRET_ID`、`TENCENT_COS_SECRET_KEY`、`TENCENT_COS_BUCKET`、`TENCENT_COS_REGION` 和 `TENCENT_COS_LOCATION`。不同环境使用不同的桶或路径前缀。
-- **登录与地址**：团队部署前确定实际访问域名、端口和登录方式，按需配置 [企业微信](../WECOM_AUTH.md)、[OneID](../ONEID_AUTH.md) 或 [WorkBuddy](../WORKBUDDY_AUTH.md)。回调地址应与用户实际访问的站点一致。
+- **登录与地址**：团队部署前确定实际访问域名、端口和登录方式，按需配置 [企业微信](auth/WECOM_AUTH.md)、[OneID](auth/ONEID_AUTH.md) 或 [WorkBuddy](auth/WORKBUDDY_AUTH.md)。回调地址应与用户实际访问的站点一致。
 - **密钥**：妥善保管 `.env`、`.secrets/` 和 `certs/`，不要提交私钥、访问令牌或含有凭据的客户端配置。
 
 ## 本地开发
@@ -200,4 +200,4 @@ flowchart TB
 node --test web/tests/fileNavigation.test.cjs web/tests/editorFileReturn.test.cjs simple-mind-map/test/fileSystem.test.js simple-mind-map/test/roomAcl.test.js
 ```
 
-更多测试与构建命令见 [前端脚本](../web/package.json) 和 [引擎与服务端脚本](../simple-mind-map/package.json)。多人协同改动可配合 [手工验证清单](../MANUAL_COLLAB_V2_CHECKLIST.md) 检查。
+更多测试与构建命令见 [前端脚本](../web/package.json) 和 [引擎与服务端脚本](../simple-mind-map/package.json)。多人协同改动可配合 [手工验证清单](qa/MANUAL_COLLAB_V2_CHECKLIST.md) 检查。

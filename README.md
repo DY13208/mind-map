@@ -82,6 +82,8 @@ Docker 部署时，浏览器和 MCP 客户端从 HTTPS 网关进入。应用容�
 
 ## 开发与部署
 
+[仓库目录与文档索引](docs/README.md) · [使用与部署指南](docs/WCPD.md)
+
 本地修改编辑器或协同接口时，先停止占用同一端口的 Docker 主站，再从仓库根目录启动开发服务。
 
 ```powershell
@@ -93,8 +95,8 @@ node scripts/launcher.js start
 | 任务 | 入口 |
 | --- | --- |
 | 了解功能与目录 | [工作台入口](docs/WCPD.md#工作台入口) · [前端](web/) · [脑图引擎与后端](simple-mind-map/) · [独立服务](services/) |
-| 开发与验证 | [开发启动](docs/WCPD.md#本地开发) · [回归测试](docs/WCPD.md#代码与测试) · [协同验证清单](MANUAL_COLLAB_V2_CHECKLIST.md) |
-| 配置登录 | [企业微信](WECOM_AUTH.md) · [OneID](ONEID_AUTH.md) · [WorkBuddy](WORKBUDDY_AUTH.md) |
+| 开发与验证 | [开发启动](docs/WCPD.md#本地开发) · [回归测试](docs/WCPD.md#代码与测试) · [协同验证清单](docs/qa/MANUAL_COLLAB_V2_CHECKLIST.md) |
+| 配置登录 | [企业微信](docs/auth/WECOM_AUTH.md) · [OneID](docs/auth/ONEID_AUTH.md) · [WorkBuddy](docs/auth/WORKBUDDY_AUTH.md) |
 | 部署与维护 | [完整指南](docs/WCPD.md) · [启动验证](docs/WCPD.md#3-启动并验证) · [常见故障](docs/WCPD.md#常见故障) |
 
 ## 致谢与许可

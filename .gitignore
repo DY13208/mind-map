@@ -33,8 +33,8 @@ workbuddy_to_api/
 docker/.knowledge-mcp-src.sha
 
 .tmp/
-/tmp/librechat-reference/
-/tmp/librechat-web/
+/tmp/
+/.idea/
 **/__pycache__/
 *.pyc
 
@@ -54,7 +54,6 @@ output/*.py
 /data/wiki-compiler/
 /data/local-knowledge-ocr/
 /data/local-knowledge/
-/tmp/local-fill-build/
 
 /data/contracts/
 /data/fawu/
@@ -168,8 +167,6 @@ output/*.py
 # 临时代码备份
 *.bak
 
-# Wiki 数据备份
-/tmp/wiki-backup/
 # 远端部署包（只在本机留存，用于拷贝到服务器，不入库）
 /docker/deploy-mcp-upload/
 /docker/deploy-mcp-upload.zip
@@ -197,14 +194,24 @@ output/*.py
 # 概要相关回归测试（放在末尾，覆盖上面 /web/tests/ 的忽略）
 !/web/tests/generalization-*.test.cjs
 
-# 本地构建新产物和一次性排查文件。已入库的 dist、tmp 文件不受影响。
+# 保留静态部署使用的已跟踪 dist 文件，忽略新增打包产物。
 /dist/js/
 /dist/css/
 /dist/wcpd-logo.png
-/tmp/*
 
 # Browser module delivery and focused regressions.
 !/docs/browser-workspace.md
 
 # Local OpenClaw gate diagnostics
 /_g1_*.log
+
+# Documentation index and maintained guides
+!/docs/README.md
+!/docs/auth/*.md
+!/docs/qa/*.md
+
+# Local front-end build outputs and mobile logs
+/.mobile-build/
+/dist-build/
+/dist-docker/
+/mobile-*.log
