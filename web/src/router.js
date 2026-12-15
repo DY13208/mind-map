@@ -429,6 +429,11 @@ const routes = [
   {
     path: '/doc/zh',
     component: () => import(`./pages/Doc.vue`)
+  },
+  {
+    path: '*',
+    name: 'NotFound',
+    component: () => import(/* webpackChunkName: "not-found" */ './pages/NotFound/Index.vue')
   }
 ]
 

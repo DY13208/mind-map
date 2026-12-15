@@ -275,7 +275,9 @@ export default {
         (!this.$route.matched.length && /^\/wb-report\/[a-f0-9]{48}\/?$/.test(window.location.pathname))
     },
     publicRoute() {
-      return this.isPublicWbReport || this.$route.name === 'KbShare'
+      // 首次打开时异步页面尚未加载，先匹配地址，避免在 404 页启动自动登录。
+      const route = this.$route.matched.length ? this.$route : this.$router.match(window.location.pathname)
+      return this.isPublicWbReport || route.name === 'KbShare' || route.name === 'NotFound'
     },
     authErrorMessage() {
       return authErrors[this.authErrorCode] || ''
