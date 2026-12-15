@@ -205,3 +205,6 @@ output/*.py
 
 # Browser module delivery and focused regressions.
 !/docs/browser-workspace.md
+
+# Local OpenClaw gate diagnostics
+/_g1_*.log

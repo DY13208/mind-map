@@ -3,7 +3,7 @@
   <el-dialog :visible.sync="visible" :title="title" :width="previewMode === 'hyperlink' && !isMaximized ? '860px' : '92vw'" top="5vh" append-to-body
     :custom-class="'attachmentViewer' + (isMaximized ? ' is-maximized' : '') + (previewMode === 'browser' ? ' is-browser' : previewMode === 'hyperlink' ? ' is-hyperlink' : '')"
     :show-close="false" :close-on-click-modal="true" :close-on-press-escape="true" @closed="onClosed">
-    <header slot="title" :class="previewMode === 'browser' || previewMode === 'hyperlink' ? 'browserWindowControls' : 'attachmentViewerHeader'" :aria-label="previewMode === 'hyperlink' ? title : null">
+    <header slot="title" :class="previewMode === 'browser' || previewMode === 'hyperlink' ? 'browserWindowControls' : 'attachmentViewerHeader kb-quicklook-titlebar'" :aria-label="previewMode === 'hyperlink' ? title : null">
       <template v-if="previewMode === 'browser' || previewMode === 'hyperlink'">
         <strong v-if="previewMode === 'hyperlink'" class="hyperlinkWindowTitle" :title="title">{{ title }}</strong>
         <button v-if="previewMode === 'hyperlink'" type="button" title="新窗口打开" aria-label="新窗口打开" @click="openExternal"><i class="el-icon-top-right" aria-hidden="true"></i></button>
@@ -12,26 +12,20 @@
         <button type="button" class="browserWindowClose" title="关闭" :aria-label="previewMode === 'hyperlink' ? '关闭网页窗口' : '关闭浏览器窗口'" @click="visible = false"><i class="el-icon-close" aria-hidden="true"></i></button>
       </template>
       <template v-else>
-      <div class="attachmentFileIcon"><span class="attachmentFileIconSvg" aria-hidden="true" v-html="fileIconSvg"></span></div>
-      <div class="attachmentFileInfo">
-        <h2 :title="title">{{ title }}</h2>
-        <p><span v-if="fileSize">{{ fileSize }}</span><span v-if="fileSize" class="fileMetaDivider">·</span><span>{{ typeLabel }}</span></p>
-      </div>
-      <div class="attachmentViewerActions" role="toolbar" aria-label="附件操作">
-        <el-button size="small" icon="el-icon-full-screen" :aria-label="isMaximized ? '还原预览窗口' : '最大化预览窗口'" @click="toggleMaximize">
-          <span class="actionLabel">{{ isMaximized ? '还原' : '最大化' }}</span>
-        </el-button>
-        <el-button v-if="attachmentId" size="small" type="primary" icon="el-icon-download" @click="download">下载</el-button>
-        <el-button v-else-if="externalUrl" class="newWindowButton" size="small" type="primary" @click="openExternal">
-          <svg class="newWindowIcon" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M14 3h7v7"></path>
-            <path d="M21 3l-9 9"></path>
-            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
-          </svg>
-          <span>新窗口打开</span>
-        </el-button>
-        <el-button class="attachmentCloseButton" size="small" icon="el-icon-close" aria-label="关闭附件预览" @click="visible = false"></el-button>
-      </div>
+        <div class="kb-window-controls">
+          <button class="close" type="button" aria-label="关闭附件预览" title="关闭" @click="visible = false"><i class="el-icon-close" aria-hidden="true" /></button>
+          <button class="minimize" type="button" aria-label="返回脑图" title="返回脑图" @click="visible = false"><i class="el-icon-minus" aria-hidden="true" /></button>
+          <button class="maximize" type="button" :aria-label="isMaximized ? '还原预览窗口' : '最大化预览窗口'" :title="isMaximized ? '还原' : '最大化'" @click="toggleMaximize"><i class="el-icon-full-screen" aria-hidden="true" /></button>
+        </div>
+        <div class="kb-quicklook-title">
+          <i class="el-icon-document" aria-hidden="true" />
+          <strong :title="title">{{ title }}</strong>
+          <span v-if="fileSize" class="attachmentSize">{{ fileSize }}</span>
+        </div>
+        <div class="kb-quicklook-actions">
+          <button v-if="attachmentId" type="button" aria-label="下载原文件" title="下载原文件" @click="download"><i class="el-icon-download" aria-hidden="true" /></button>
+          <button v-else-if="externalUrl" type="button" aria-label="新窗口打开" title="新窗口打开" @click="openExternal"><i class="newWindowIcon el-icon-top-right" aria-hidden="true" /></button>
+        </div>
       </template>
     </header>
     <main v-if="visible" class="attachmentViewerMain" :class="{ 'has-extraction-warning': extractionWarning }">

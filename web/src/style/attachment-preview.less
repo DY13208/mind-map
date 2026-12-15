@@ -18,12 +18,28 @@
   button:focus-visible, input:focus-visible, [tabindex]:focus-visible { outline: 2px solid #2f7fff; outline-offset: -2px; }
   &.is-maximized { width: 100vw !important; max-width: none; height: 100vh; max-height: none; margin: 0 !important; border-radius: 0; }
 }
-.attachmentViewerHeader {
-  display: flex; align-items: center; gap: 12px; min-height: 70px; padding: 0 22px; box-sizing: border-box;
+// Shared by KbQuickLook and NodeAttachmentPreview.
+.kb-quicklook-window.el-dialog, .attachmentViewer.el-dialog {
+  .kb-quicklook-titlebar { min-height: 52px; display: grid; grid-template-columns: 100px minmax(0, 1fr) 100px; align-items: center; gap: 12px; padding: 0 18px; }
+  .kb-window-controls { display: flex; gap: 8px; align-items: center; button { display: flex; align-items: center; justify-content: center; width: 13px; height: 13px; padding: 0; border: 1px solid #00000014; border-radius: 50%; cursor: pointer; color: #452b24; i { font-size: 9px; opacity: 0; } &:hover i, &:focus-visible i { opacity: 1; } } .close { background: #ff6059; } .minimize { background: #ffbd2e; } .maximize { background: #28c840; } }
+  .kb-quicklook-title { display: flex; align-items: center; justify-content: center; gap: 7px; min-width: 0; font-size: 13px; strong { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } i { color: var(--ui-text-muted, #748078); } }
+  .kb-quicklook-actions { display: flex; justify-content: flex-end; align-items: center; gap: 4px; button, a { width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; border: 0; border-radius: 6px; background: transparent; color: inherit; text-decoration: none; cursor: pointer; &:hover { background: var(--ui-hover-overlay, #e7ece9); } &:disabled { opacity: .3; cursor: default; } } }
+  .kb-window-controls button { position: relative; box-sizing: border-box; }
+  .kb-window-controls button::after { content: ''; position: absolute; inset: -7px -5px; }
+  .kb-quicklook-actions button { padding: 0; font-size: 16px; }
 }
-.attachmentFileIcon {
-  display: flex; align-items: center; justify-content: center; flex: 0 0 44px; height: 44px;
-  .attachmentFileIconSvg { width: 44px; height: 44px; }
+.attachmentViewerHeader {
+  background: var(--ui-surface-muted, #f4f6f5);
+  .attachmentSize { flex: none; font-size: 11px; color: #68776f; }
+}
+@media (max-width: 600px) {
+  .kb-quicklook-window.el-dialog .kb-quicklook-titlebar { grid-template-columns: 62px minmax(0, 1fr) 88px; gap: 6px; padding: 0 10px; }
+  .attachmentViewer.el-dialog .attachmentViewerHeader {
+    grid-template-columns: 60px minmax(0, 1fr) 32px;
+    gap: 6px; padding: 0 10px;
+    .attachmentSize { display: none; }
+    .kb-window-controls button i { opacity: 1; }
+  }
 }
 .attachmentErrorDialog {
   .attachmentErrorHead { display: flex; align-items: center; gap: 10px; min-width: 0;
@@ -41,20 +57,6 @@
   display: inline-flex; width: 24px; height: 24px; flex: 0 0 auto;
   svg { display: block; width: 100%; height: 100%; }
   &.is-large { width: 72px; height: 72px; }
-}
-.attachmentFileInfo {
-  flex: 1; min-width: 0;
-  h2 { overflow: hidden; margin: 0 0 5px; font-size: 15px; line-height: 1.4; font-weight: 600; white-space: nowrap; text-overflow: ellipsis; }
-  p { margin: 0; color: #8290a5; font-size: 12px; }
-}
-.fileMetaDivider { margin: 0 8px; }
-.attachmentViewerActions {
-  display: flex; align-items: center; flex-shrink: 0; gap: 8px;
-  .el-button { margin: 0; min-height: 34px; border-radius: 6px; border-color: #e3e9f2; }
-  .el-button--primary { background: #287bff; border-color: #287bff; box-shadow: 0 2px 5px rgba(40, 123, 255, .14); }
-  .newWindowButton > span { display: inline-flex; align-items: center; gap: 6px; }
-  .newWindowIcon { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
-  .attachmentCloseButton { padding: 9px 10px; font-size: 16px; }
 }
 .attachmentViewerMain { flex: 1; min-width: 0; min-height: 0; display: flex; overflow: hidden; }
 .attachmentViewerMain.has-extraction-warning { flex-direction: column; }
@@ -220,11 +222,6 @@ body.isDark .browserWindowControls { background: #262a2e; color: #b5becb; }
 @media (max-width: 640px) {
   .attachmentViewer.el-dialog { width: calc(100vw - 20px) !important; height: 94vh; margin: 3vh auto !important; max-height: none; }
   .attachmentViewer.el-dialog.is-maximized { width: 100vw !important; height: 100vh; margin: 0 !important; }
-  .attachmentViewerHeader { gap: 8px; padding: 0 12px; min-height: 64px; }
-  .attachmentFileIcon { flex-basis: 36px; height: 36px; .attachmentFileIconSvg { width: 36px; height: 36px; } }
-  .attachmentFileInfo h2 { font-size: 13px; }
-  .attachmentFileInfo p { font-size: 10px; }
-  .attachmentViewerActions { gap: 5px; .actionLabel { display: none; } .el-button { padding: 8px; } }
   .attachmentOutline { display: none; }
   .attachmentMarkdownDocument, .attachmentWordDocument { padding: 20px 18px; }
   .attachmentDocumentChunk h1 { font-size: 25px; }
@@ -251,10 +248,10 @@ body.isDark {
     .el-dialog__header { border-bottom-color: rgba(255, 255, 255, .08); }
     .el-dialog__body { background: #262a2e; }
   }
-  .attachmentFileInfo p { color: rgba(255, 255, 255, .45); }
+  .attachmentViewerHeader { background: #30353a; }
+  .attachmentViewerHeader .kb-quicklook-title i, .attachmentViewerHeader .attachmentSize { color: #bdc6ce; }
+  .attachmentViewerHeader .kb-quicklook-actions button:hover { background: #ffffff1a; }
   .attachmentFileIconSvg { --afc-paper: #343a41; --afc-ring: rgba(255, 255, 255, .14); --afc-ink: #fff; }
-  .attachmentViewerActions .el-button { border-color: rgba(255, 255, 255, .12); }
-  .attachmentViewerActions .el-button--primary { background: #287bff; border-color: #287bff; color: #fff; }
   .attachmentViewerState { color: rgba(255, 255, 255, .55);
     strong { color: rgba(255, 255, 255, .88); }
   }

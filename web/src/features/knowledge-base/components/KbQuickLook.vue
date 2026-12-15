@@ -73,10 +73,6 @@ export default {
   &.is-fullscreen { height: 100vh; border-radius: 0; }
   .el-dialog__header { padding: 0; flex-shrink: 0; border-bottom: 1px solid var(--ui-border, #e5e9e6); background: var(--ui-surface-muted, #f4f6f5); }
   .el-dialog__body { padding: 0; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; color: inherit; }
-  .kb-quicklook-titlebar { min-height: 52px; display: grid; grid-template-columns: 100px minmax(0, 1fr) 100px; align-items: center; gap: 12px; padding: 0 18px; }
-  .kb-window-controls { display: flex; gap: 8px; align-items: center; button { display: flex; align-items: center; justify-content: center; width: 13px; height: 13px; padding: 0; border: 1px solid #00000014; border-radius: 50%; cursor: pointer; color: #452b24; i { font-size: 9px; opacity: 0; } &:hover i, &:focus-visible i { opacity: 1; } } .close { background: #ff6059; } .minimize { background: #ffbd2e; } .maximize { background: #28c840; } }
-  .kb-quicklook-title { display: flex; align-items: center; justify-content: center; gap: 7px; min-width: 0; font-size: 13px; strong { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } i { color: var(--ui-text-muted, #748078); } }
-  .kb-quicklook-actions { display: flex; justify-content: flex-end; align-items: center; gap: 4px; button, a { width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; border: 0; border-radius: 6px; background: transparent; color: inherit; text-decoration: none; cursor: pointer; &:hover { background: var(--ui-hover-overlay, #e7ece9); } &:disabled { opacity: .3; cursor: default; } } }
   .kb-quicklook-content { display: flex; flex: 1; min-height: 0; overflow: hidden; background: var(--ui-surface, #fff); .knowledge-source-preview { display: flex; flex: 1; min-width: 0; height: 100%; min-height: 0; overflow: hidden; background: var(--ui-surface, #fff); } .kb-preview { width: 100%; height: 100%; min-height: 0; border-radius: 0; background: var(--ui-surface, #fff); } .attachmentPresentationLayout { height: 100%; } }
   .kb-quicklook-status { display: flex; flex-wrap: wrap; align-items: center; gap: 0 16px; min-height: 36px; padding: 0 16px; border-top: 1px solid var(--ui-border, #e5e9e6); color: var(--ui-text-muted, #748078); font-size: 11px; flex-shrink: 0; .el-button { margin: 0; color: var(--ui-primary, #087854); font-size: 11px; } }
   .kb-quicklook-status-actions { display: flex; align-items: center; gap: 12px; margin-left: auto; }
@@ -86,6 +82,5 @@ export default {
   .kb-markdown-source { padding: 24px 32px; }
   .el-radio-button__orig-radio:checked + .el-radio-button__inner { background: var(--ui-primary, #087854); border-color: var(--ui-primary, #087854); box-shadow: -1px 0 0 0 var(--ui-primary, #087854); }
 }
-@media (max-width: 600px) { .kb-quicklook-window.el-dialog .kb-quicklook-titlebar { grid-template-columns: 62px minmax(0, 1fr) 88px; gap: 6px; padding: 0 10px; } }
 @media (max-width: 600px) { .kb-quicklook-window.el-dialog .kb-markdown-body { padding: 20px 24px 32px; } }
 </style>

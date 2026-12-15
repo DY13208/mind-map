@@ -211,10 +211,43 @@ export default {
   color: #9a6641;
   font-size: 13px;
 }
+@media (max-width: 768px) {
+  .profileCard {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 14px;
+    padding: 16px;
+  }
+  .profileMeta h1 { font-size: 19px; }
+  .adminMode {
+    grid-column: span 2;
+    margin: 0;
+    border-top: 1px solid var(--ui-border, #e5e7eb);
+    padding-top: 6px;
+    p { margin-top: 0; line-height: 1.5; }
+  }
+  .adminModeControl { flex-wrap: nowrap; gap: 8px; }
+  #adminModeLabel { flex: 1; font-weight: 600; }
+  .adminModeState { min-width: 0; white-space: nowrap; }
+  .adminModeSwitchHousing { order: 1; padding: 9px 0; }
+  .adminModeSwitchHousing .adminModeSwitch {
+    width: 46px; height: 26px;
+    border: 0; background: #a6b0b7; box-shadow: none;
+    // Extend the touch target to 44px without enlarging the track.
+    &::before { inset: -9px 0; width: auto; height: auto; background: transparent; border: 0; box-shadow: none; }
+    &::after { display: none; }
+    &.active {
+      background: #087854;
+      .adminModeThumb { transform: translateX(20px); }
+    }
+  }
+  .adminModeThumb {
+    top: 3px; left: 3px; width: 20px; height: 20px;
+    background: #fff; border: 0; box-shadow: 0 1px 3px #0003;
+    &::before, &::after { display: none; }
+  }
+}
 @media (max-width: 560px) {
-  .profileCard { flex-wrap: wrap; }
-  .adminMode { margin-left: 0; width: 100%; }
-  #adminModeLabel { flex-basis: 100%; }
   .profilePage {
     padding: 14px 14px 30px;
   }
@@ -235,7 +268,10 @@ export default {
     color: #b4bac0;
   }
   .adminMode p { color: #9aa0a6; }
-  .adminModeSwitch { background: rgba(0, 0, 0, .35); border-color: rgba(255, 255, 255, .1); }
+  @media (min-width: 769px) {
+    .adminModeSwitch { background: rgba(0, 0, 0, .35); border-color: rgba(255, 255, 255, .1); }
+  }
+  .adminMode { border-color: #3a3d42; }
   .adminModeState { color: #b4bac0; }
   .profileBack {
     color: #b4bac0;
