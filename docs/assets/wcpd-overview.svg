@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" viewBox="0 0 1080 420" font-family="Segoe UI, Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif">
+  <title>新品发布示例脑图，四个分支分别为用户调研、产品设计、上线准备和复盘</title>
+  <defs>
+    <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse">
+      <circle cx="11" cy="11" r="1.2" fill="#cbd8de"/>
+    </pattern>
+    <linearGradient id="bg" x2="1" y2="1">
+      <stop stop-color="#eef5ff"/><stop offset="1" stop-color="#edfaf4"/>
+    </linearGradient>
+    <path id="cursor" d="M0 0L9 29 14 15 29 10Z" stroke="white" stroke-width="2" stroke-linejoin="round"/>
+    <g id="branch" stroke-width="3" stroke-linecap="round" fill="none">
+      <path d="M0 0C72 0 35 -100 112 -100"/>
+      <path d="M260 -100C300 -100 277 -139 317 -139H425M260 -100C300 -100 277 -61 317 -61H425"/>
+    </g>
+  </defs>
+  <rect width="1080" height="420" rx="24" fill="url(#bg)"/>
+  <rect width="1080" height="420" rx="24" fill="url(#dots)"/>
+  <g transform="translate(540 210)">
+    <use href="#branch" x="58" stroke="#0c9684"/>
+    <use href="#branch" x="58" transform="scale(-1 1)" stroke="#5083df"/>
+    <use href="#branch" x="58" transform="scale(-1 -1)" stroke="#9363d8"/>
+    <use href="#branch" x="58" transform="scale(1 -1)" stroke="#de8350"/>
+  </g>
+  <g text-anchor="middle" font-size="22" font-weight="600">
+    <rect x="444" y="172" width="192" height="76" rx="21" fill="#183650"/>
+    <text x="540" y="220" fill="white" font-size="29">新品发布</text>
+    <rect x="218" y="81" width="155" height="58" rx="17" fill="#dceaff" stroke="#8eb3f6"/>
+    <text x="295" y="118" fill="#224d98">用户调研</text>
+    <rect x="218" y="281" width="155" height="58" rx="17" fill="#ede4ff" stroke="#c2a4ed"/>
+    <text x="295" y="318" fill="#6944a5">产品设计</text>
+    <rect x="707" y="81" width="155" height="58" rx="17" fill="#cff3e9" stroke="#72caba"/>
+    <text x="785" y="118" fill="#08665c">上线准备</text>
+    <rect x="707" y="281" width="155" height="58" rx="17" fill="#ffe7d5" stroke="#f2af85"/>
+    <text x="785" y="318" fill="#994415">项目复盘</text>
+  </g>
+  <g text-anchor="middle" fill="#2b4054" font-size="21">
+    <text x="110" y="59">访谈记录</text><text x="110" y="137">需求清单</text>
+    <text x="110" y="259">原型评审</text><text x="110" y="337">设计稿</text>
+    <text x="970" y="59">验收清单</text><text x="970" y="137">发布流程</text>
+    <text x="970" y="259">用户反馈</text><text x="970" y="337">改进计划</text>
+  </g>
+  <g transform="translate(353 130)" fill="#336bd2">
+    <use href="#cursor"/><rect x="16" y="19" width="66" height="32" rx="10"/>
+    <text x="49" y="41" text-anchor="middle" fill="white" font-size="17">小林</text>
+  </g>
+  <g transform="translate(834 329)" fill="#bb5826">
+    <use href="#cursor"/><rect x="16" y="19" width="66" height="32" rx="10"/>
+    <text x="49" y="41" text-anchor="middle" fill="white" font-size="17">阿宁</text>
+  </g>
+</svg>

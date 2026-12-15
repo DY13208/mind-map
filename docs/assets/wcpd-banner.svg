@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="354" viewBox="0 0 1200 354">
+  <title>WCPD · 团队脑图与知识协作工作台</title>
+  <defs>
+    <linearGradient id="paper" x2="1" y2=".55">
+      <stop stop-color="#ddf4ec"/><stop offset=".46" stop-color="#f6fbf8"/><stop offset="1" stop-color="#e0f0f7"/>
+    </linearGradient>
+    <pattern id="grid" width="22" height="22" patternUnits="userSpaceOnUse">
+      <circle cx="11" cy="11" r="1.2" fill="#296753" opacity=".13"/>
+    </pattern>
+    <g id="sprig" fill="none" stroke="currentColor" stroke-width="3">
+      <path d="M-5 177H126C211 177 168 84 255 84H301M126 177C211 177 168 270 255 270H301"/>
+      <path d="M76 177C141 177 102 38 177 38M76 177C141 177 102 316 177 316" opacity=".45"/>
+      <g fill="#fff"><circle cx="301" cy="84" r="7"/><circle cx="301" cy="270" r="7"/><circle cx="177" cy="38" r="5"/><circle cx="177" cy="316" r="5"/></g>
+      <rect x="47" y="160" width="100" height="34" rx="17" fill="currentColor" stroke="none"/>
+    </g>
+  </defs>
+  <rect width="1200" height="354" rx="22" fill="url(#paper)"/>
+  <rect width="1200" height="354" rx="22" fill="url(#grid)"/>
+  <use href="#sprig" color="#70bda6"/>
+  <use href="#sprig" color="#75acc6" transform="translate(1200 0) scale(-1 1)"/>
+  <g fill="none" transform="translate(341 74) scale(.55)">
+    <g stroke="#218a78" stroke-width="18" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M198 48h12a25 25 0 0 1 25 25v146a25 25 0 0 1-25 25H76a25 25 0 0 1-25-25v-13" />
+      <rect x="22" y="14" width="176" height="192" rx="28" />
+      <path d="m61 124 36-44 28 68 35-39" stroke-width="12" />
+    </g>
+    <g fill="#218a78">
+      <circle cx="61" cy="124" r="14" />
+      <circle cx="97" cy="80" r="14" />
+      <circle cx="125" cy="148" r="14" />
+      <circle cx="160" cy="109" r="14" />
+    </g>
+  </g>
+  <text x="494" y="196" font-family="Arial,Helvetica,sans-serif" font-size="131" font-weight="800" letter-spacing="-6" fill="#102f32">WCPD</text>
+  <text x="600" y="267" text-anchor="middle" font-family="Microsoft YaHei,PingFang SC,sans-serif" font-size="29" font-weight="500" letter-spacing="6" fill="#345b5a">团队脑图与知识协作工作台</text>
+</svg>

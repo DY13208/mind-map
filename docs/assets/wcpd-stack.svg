@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="870" height="44" viewBox="0 0 870 44" font-family="Arial,sans-serif" font-size="17" fill="white" text-anchor="middle">
+<g transform="translate(0 5)"><rect width="143" height="34" rx="5" fill="#16836b"/><path d="M5 0H87V34H5Q0 34 0 29V5Q0 0 5 0" fill="#374550"/><text x="43.5" y="23">License</text><text x="115.0" y="23">MIT</text></g>
+<g transform="translate(155 5)"><rect width="97" height="34" rx="5" fill="#248364"/><path d="M5 0H42V34H5Q0 34 0 29V5Q0 0 5 0" fill="#374550"/><text x="21.0" y="23">UI</text><text x="69.5" y="23">Vue</text></g>
+<g transform="translate(264 5)"><rect width="170" height="34" rx="5" fill="#43853d"/><path d="M5 0H87V34H5Q0 34 0 29V5Q0 0 5 0" fill="#374550"/><text x="43.5" y="23">Runtime</text><text x="128.5" y="23">Node.js</text></g>
+<g transform="translate(446 5)"><rect width="180" height="34" rx="5" fill="#336791"/><path d="M5 0H60V34H5Q0 34 0 29V5Q0 0 5 0" fill="#374550"/><text x="30.0" y="23">Data</text><text x="120.0" y="23">PostgreSQL</text></g>
+<g transform="translate(638 5)"><rect width="232" height="34" rx="5" fill="#2475c5"/><path d="M5 0H78V34H5Q0 34 0 29V5Q0 0 5 0" fill="#374550"/><text x="39.0" y="23">Deploy</text><text x="155.0" y="23">Docker Compose</text></g>
+</svg>

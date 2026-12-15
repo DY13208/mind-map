@@ -1,253 +1,102 @@
-# SimpleMindMap（思绪思维导图）
+# WCPD · 让团队在一张脑图上协作
 
-> 一个强大的思维导图。A powerful mind map.
+![WCPD 团队脑图与知识协作工作台](docs/assets/wcpd-banner.svg)
 
-基于 [simple-mind-map](https://github.com/wanglin2/mind-map) 二次使用，用于在本机和局域网里画思维导图，并支持多人实时协同。
+![MIT · Vue · Node.js · PostgreSQL · Docker Compose](docs/assets/wcpd-stack.svg)
 
-![GitHub License](https://img.shields.io/github/license/DY13208/mind-map)
-![Language](https://img.shields.io/badge/Language-JavaScript%20%7C%20Vue-blue)
+**WCPD** 把多人脑图、文件管理、SOP 台账和知识库放在一个工作台里。团队可以从一次项目讨论开始，把资料挂到对应节点，和同事一起修改方案，最后把验证过的步骤整理成下次能复用的流程。
 
-Docker 与开发启动的完整端口列表见 [PORTS.md](./PORTS.md)。
+[界面预览](#界面预览) · [Windows 启动](#windows-启动) · [服务架构](#服务架构) · [权限管理](#权限管理) · [开发与部署](#开发与部署)
 
-功能说明仍以官方文档为准：
+## 界面预览
 
-> [https://wanglin2.github.io/mind-map-docs/](https://wanglin2.github.io/mind-map-docs/)
+以下截图来自 WCPD 实际前端，使用隔离的演示数据。项目名称、成员和同步状态仅作展示。
 
----
+### 脑图编辑器
 
-## ✨ 能做什么
+打开「新品发布计划」，一张图就能看到从用户调研到项目复盘的四个阶段。评审时可以展开某个分支，添加附件、调整节点样式，或从文件菜单查看历史版本。
 
-- 💻 本机打开网页即可编辑思维导图
-- 🌐 一键探测本机 IP，局域网同事用同一个地址访问
-- 👥 同一房间实时协同编辑
-- 💾 导图自动保存到 PostgreSQL + 腾讯云 COS（`mind-map/` 文件夹）
-- 📤 导入 / 导出常见格式，主题、大纲、演示等功能可直接用
-- 🤖 可选 AI 功能（需自行配置密钥）
-- ⚡ 「补齐流程」等功能依赖本机 **WorkBuddy 桌面客户端**；用 `启动.bat` / Docker 启动时会自动拉起 API 代理
+![WCPD 编辑器中的新品发布计划，含四个工作分支、顶部工具栏和画布控件](docs/assets/wcpd-editor.png)
 
----
+### 文件工作台
 
-## 🔧 补齐流程前置条件（每台 Windows 电脑各装一次）
+左侧可以切换最近、收藏、共享和回收站。右侧按文件夹和脑图展示项目资料。需要找同事共享的文件时，先打开「共享」，再通过搜索缩小范围。
 
-1. 安装 [Python 3.10+](https://www.python.org/)，勾选 **Add python.exe to PATH**
-2. 安装并登录 **WorkBuddy 桌面版**（默认路径 `%LOCALAPPDATA%\Programs\WorkBuddy\WorkBuddy.exe`）
-3. 再运行 `启动.bat` 或 `启动-Docker.bat`
+![WCPD 文件工作台，左侧是功能导航，右侧是项目文件夹和脑图卡片](docs/assets/wcpd-files.png)
 
-> 未安装 WorkBuddy 时导图、协同仍可用，只是「补齐流程」会提示未就绪。
+### 从项目讨论到团队手册
 
----
+![新品发布示例脑图，四个分支分别展示调研、设计、上线和复盘的关键资料](docs/assets/wcpd-overview.svg)
 
-## 📋 环境要求
+- **调研与设计**　把访谈记录、需求清单和设计稿挂到相关节点，评审时能直接找到原始资料。
+- **上线准备**　将验收项拆成子节点，确定分工，把可重复执行的发布步骤整理到 SOP 台账。
+- **项目复盘**　把用户反馈和改进计划放在一起，归档到[文件知识库](docs/file-kb/README.md)，方便下次检索。
+- **连接工具**　从「AI 工具」打开工作台，或按 [MCP 接入指南](MCP.md) 将外部客户端连接到已授权的内容。
 
-- **操作系统：** Windows、macOS
-- **容器化：** 日常运行推荐 [Docker Desktop](https://www.docker.com/products/docker-desktop/)
-- **本地开发：** [Node.js](https://nodejs.org/)（建议 18+）
-- **数据库：** PostgreSQL（Docker 中自带）
-- **对象存储：** 腾讯云 COS（可选）
+### 工作台功能地图
 
-数据库和对象存储配置写在项目根目录的 `.env`（和启动脚本同一级）。可先复制 `.env.example`。COS 密钥仍用你现在的；Postgres 在 Docker 里自带，不必再另行配置。
+![WCPD 的四组功能，脑图协作、团队空间、知识管理和智能工具](docs/assets/wcpd-features.png)
 
-如需限制为企业成员访问，可启用企业微信扫码登录，或接入 WorkBuddy / 腾讯 OneID 单点登录。配置与验收步骤分别见 [WECOM_AUTH.md](./WECOM_AUTH.md) 和 [ONEID_AUTH.md](./ONEID_AUTH.md)。
+## Windows 启动
 
-Cognee 可直接复用本项目企业微信登录，配置见 [COGNEE_SSO.md](./COGNEE_SSO.md)。
+**已经配置好的电脑**，打开 Docker Desktop，等待引擎就绪后双击根目录的 **[Start-Docker.bat](Start-Docker.bat)**。浏览器访问终端打印的 HTTPS 地址，默认端口为 `8989`。
 
----
+![Windows 启动流程，成功后打开 HTTPS 地址，失败时检查对应服务日志](docs/assets/wcpd-startup.png)
 
-## 🚀 推荐：Docker 一键启动
+**第一次部署**，先按[环境准备清单](docs/WCPD.md#启动前准备)配置 Node.js、PostgreSQL、对象存储和登录方式，再[配置 HTTPS 证书](docs/WCPD.md#1-配置-https-入口)。团队已有站点时，成员直接访问管理员提供的地址即可。
 
-协同、MCP、AI、数据库都在容器里，**对外只开一个端口**（默认 `8080`）。
+也可以在仓库根目录打开 PowerShell，启动后检查容器状态。
 
-### 快速开始
-
-1. 先装并打开 Docker Desktop。
-2. 双击 `启动-Docker.bat`（或 `启动.bat` 选 `[5]`）。
-3. 用窗口打印的地址访问，例如 `http://192.168.x.x:8080`。
-
-```bash
-node scripts/docker-up.js        # 探测 IP、构建、启动
-node scripts/docker-up.js down   # 停止
+```powershell
+.\Start-Docker.bat
+docker compose ps
 ```
 
-启动脚本会比较前端源码与 `.docker-build-stamps/app.sha`，只有源码变化、镜像不存在时才重建前端 `app`；需要强制重建时设置 `APP_FORCE_BUILD=1`。
+关闭终端后容器仍会运行。需要停站时，分别停止 AI 工作台与主站。
 
-### MCP 配置
+```powershell
+node integrations/librechat/manage.cjs stop
+.\Start-Docker.bat down
+```
 
-WorkBuddy 用同一个端口的 MCP：`http://主机IP:8080/mcp`，启动脚本会写入 `.mcp.json`。防火墙只放行 `8080`。
+## 服务架构
 
-本地改代码调试，再用下面的 Node 多进程启动。
+Docker 部署时，浏览器和 MCP 客户端从 HTTPS 网关进入。应用容器中的 Nginx 将页面、文件请求、协同连接和 MCP 请求分发给对应服务。图中的 `1234` 和 `3847` 是容器内部端口。
 
----
+![主站请求链路，从 TLS 网关到 Vue 工作台、协同服务、脑图 MCP 和存储](docs/assets/wcpd-architecture.png)
 
-## 💻 本地开发启动
+| 扩展能力 | 适合的场景 | 配置说明 |
+| --- | --- | --- |
+| File KB 与 Docling | 文件归档、文档解析和检索 | [知识库部署](docs/file-kb/README.md) |
+| Wiki 与 Docmost | 将脑图内容同步到团队文档 | [Wiki 同步](docs/wiki-compiler-auto-sync.md) |
+| LibreChat | 在工作台中使用 AI 工具 | [启动与检查](docs/WCPD.md#2-按需要启用服务) |
+| 持久化浏览器 | 从脑图打开需要登录的业务系统 | [浏览器工作区](docs/browser-workspace.md) |
 
-需要本机已装 Node.js。Windows 双击 `启动.bat`，macOS 双击
-`启动.command`。macOS 第一次运行若被系统拦截，可在 Finder 中右键脚本并选择“打开”。
+## 权限管理
 
-### 菜单选项
+**给子文件夹单独增删成员或修改角色，会关闭该文件夹的上级继承。** 因此，同一次调整可能让部分同事失去访问权限，其他人仍可打开某些脑图。
 
-| 选项 | 作用 |
+![子文件夹授权变化，分别展示仅继承上级、文件夹直接授权和单张脑图授权的结果](docs/assets/wcpd-permissions.png)
+
+调整前先看继承人数和直接成员。遇到访问异常时，分别核对账号、文件夹路径和具体脑图的角色，详见[权限排查步骤](docs/WCPD.md#权限排查)。
+
+## 开发与部署
+
+本地修改编辑器或协同接口时，先停止占用同一端口的 Docker 主站，再从仓库根目录启动开发服务。
+
+```powershell
+node scripts/launcher.js start
+```
+
+开发页面默认使用 `http://localhost:8989`。检查协同服务可访问 `http://127.0.0.1:1234/api/health`。
+
+| 任务 | 入口 |
 | --- | --- |
-| `1` | 获取本机 IP，并设为对外使用的地址 |
-| `2` | 启动全部服务（页面、协同、AI、MCP） |
-| `3` | 设 IP 并启动全部服务 |
-| `4` | 停止全部本地服务 |
-| `5` | Docker 一键启动（只对外开一个端口） |
-| `6` | 停止 Docker |
+| 了解功能与目录 | [工作台入口](docs/WCPD.md#工作台入口) · [前端](web/) · [脑图引擎与后端](simple-mind-map/) · [独立服务](services/) |
+| 开发与验证 | [开发启动](docs/WCPD.md#本地开发) · [回归测试](docs/WCPD.md#代码与测试) · [协同验证清单](MANUAL_COLLAB_V2_CHECKLIST.md) |
+| 配置登录 | [企业微信](WECOM_AUTH.md) · [OneID](ONEID_AUTH.md) · [WorkBuddy](WORKBUDDY_AUTH.md) |
+| 部署与维护 | [完整指南](docs/WCPD.md) · [启动验证](docs/WCPD.md#3-启动并验证) · [常见故障](docs/WCPD.md#常见故障) |
 
-关掉启动窗口，或双击 Windows 的 `停止.bat` / macOS 的 `停止.command`，
-本地 Node 服务会一起停掉。Docker 用 `启动-Docker.bat down` 或菜单 `[6]`。
+## 致谢与许可
 
-### 命令行启动
-
-也可以用命令行：
-
-```bash
-node scripts/launcher.js          # 打开菜单
-node scripts/launcher.js docker   # Docker 启动
-node scripts/launcher.js start    # 本地 Node 启动
-node scripts/launcher.js stop     # 停止本地 Node 服务
-```
-
-### 可选：CodeGraph 代码索引
-
-本地安装 CodeGraph 后，可在项目根目录初始化代码索引：
-
-```bash
-codegraph init .
-codegraph sync .
-codegraph status .
-```
-
-索引会自动排除 `dist-build/` 和 `dist-docker/`。`.codegraph/` 中的 SQLite 数据库和运行状态文件仅保存在本机，Git 只跟踪用于阻止这些数据误提交的 `.codegraphignore`。
-
----
-
-## 🌐 对外端口
-
-### Docker（推荐）只暴露：
-
-| 地址 | 说明 |
-| --- | --- |
-| `http://本机IP:8080` | 网页、协同、AI、MCP 都走这里 |
-| `http://本机IP:8080/mcp` | WorkBuddy MCP |
-
-容器内部仍有协同、MCP、AI、Postgres，不映射到主机。
-
-### 本地 Node 开发才会用到这些端口：
-
-| 服务 | 地址 |
-| --- | --- |
-| 页面 | `http://本机IP:8989` |
-| 协同 | `ws://本机IP:1234` |
-| AI | `http://本机IP:3456` |
-| MCP | `http://本机IP:3847/mcp` |
-
-WorkBuddy、Cursor 的 MCP 配置见 [MCP.md](./MCP.md)。
-
----
-
-## 👥 多人协同指南
-
-### 局域网协同步骤
-
-1. 主机用 `启动.bat` 把服务跑起来。
-2. 所有人打开同一个页面地址，例如 `http://192.168.0.204:8989`。
-3. 点工具栏 **协同**，填昵称，加入**同一个房间号**。
-4. 协同服务地址用 `ws://本机IP:1234`。启动脚本写过 IP 后，页面会自动带上，一般不用改。
-5. 点 **复制邀请链接** 发给同事，链接里会带房间号。
-
-### 防火墙配置
-
-同一局域网才能连上。
-- **Docker 模式：** 放行 `8080`
-- **本地 Node 模式：** 放行 `8989`、`1234`、`3847`
-
-### WorkBuddy 集成
-
-WorkBuddy 也可以进同一个房间：先让 MCP 服务跟着启动台起来，按 [MCP.md](./MCP.md) 配好后，把 `share_url` 发给同事即可两边一起改。
-
-### 协同数据存储
-
-协同面板里可以看到已保存的文件，支持打开、重命名、删除。进入房间后会自动写入：
-
-- PostgreSQL 表 `rooms`：房间号、标题、更新时间
-- COS 对象：`mind-map/{房间号}.yjs`（和现有 `media/` 等目录分开）
-
----
-
-## 📁 项目结构
-
-```
-mind-map/
-├── 启动-Docker.bat           # Docker 一键启动（推荐）
-├── 启动.bat                  # 本地 Node / 菜单
-├── 停止.bat                  # 停止本地 Node 服务
-├── docker-compose.yml        # 容器编排
-├── .env.example              # 环境变量示例
-├── MCP.md                    # WorkBuddy / Cursor MCP 配置
-├── WECOM_AUTH.md             # 企业微信扫码登录配置
-├── PORTS.md                  # 完整端口列表
-├── scripts/
-│   └── launcher.js           # 启动台
-├── web/                      # 网页端（Vue + JavaScript）
-└── simple-mind-map/          # 思维导图库（含协同服务和 MCP）
-```
-
----
-
-## ❓ 常见问题
-
-### 页面能开，但协同连不上
-
-- **Docker：** 确认容器在跑，页面地址是 `http://本机IP:8080`，双方房间号一致。
-- **本地 Node：** 协同地址是 `ws://本机IP:1234`。
-
-### 同事访问不了 192.168.x.x
-
-双方要在同一局域网。Docker 放行 8080；不要把 `localhost` 链接发给别人。
-
-### 协同面板里没有文件
-
-先加入房间并稍等 2 秒，再点刷新。文件会写到 PostgreSQL 的 `rooms` 表，以及 COS 的 `mind-map/` 文件夹。
-
-### AI 不可用
-
-AI 服务会随启动脚本一起起来。还要在页面里填好自己的 API Key。不配也能正常画图和协同。
-
-### Docker 容器启动失败
-
-1. 确保 Docker Desktop 已启动并正常运行
-2. 检查端口 8080 是否被占用：`netstat -ano | findstr :8080`
-3. 查看 Docker 日志：`docker logs mind-map-web`
-4. 尝试删除容器重新启动：`docker-compose down && docker-compose up`
-
----
-
-## 🔗 相关链接
-
-- **上游项目：** [wanglin2/mind-map](https://github.com/wanglin2/mind-map)
-- **官方文档：** [https://wanglin2.github.io/mind-map-docs/](https://wanglin2.github.io/mind-map-docs/)
-- **企业微信登录配置：** [WECOM_AUTH.md](./WECOM_AUTH.md)
-- **MCP 配置：** [MCP.md](./MCP.md)
-
----
-
-## 📊 技术栈
-
-- **前端：** Vue.js, JavaScript (78.5%)
-- **标记语言：** HTML (0.3%), CSS (0.1%)
-- **后端：** Node.js, JavaScript
-- **数据库：** PostgreSQL
-- **容器化：** Docker
-- **协同编辑：** Yjs
-- **其他：** Shell, PLpgSQL
-
----
-
-## 📝 License
-
-查看 LICENSE 文件获取许可证信息。
-
----
-
-**最后更新：** 2026-09-14
+WCPD 的脑图引擎基于 [simple-mind-map](https://github.com/wanglin2/mind-map) 二次开发。仓库采用 [MIT 许可证](LICENSE)，第三方项目和镜像遵循各自的许可证。
