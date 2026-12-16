@@ -255,6 +255,12 @@ export function createEditSessionManager() {
     return sessionCopy(session)
   }
 
+  const draftMatchesBase = id => {
+    const session = sessions.get(String(id || ''))
+    if (!session) return false
+    return session.fields.every(field => stableValue(session.draft[field]) === stableValue(session.baseValues[field]))
+  }
+
   const rebase = (id, latestSnapshot) => {
     const session = sessions.get(String(id || ''))
     if (!session) return null
@@ -308,6 +314,7 @@ export function createEditSessionManager() {
     acknowledgeCreation,
     validate,
     retainConflict,
+    draftMatchesBase,
     rebase,
     serialize,
     restore,

@@ -32,6 +32,27 @@ function sanitizeName(name) {
   return clean || 'unnamed'
 }
 
+// Finder-style names: "报告.pdf", "报告 副本.pdf", "报告 副本 2.pdf".
+// Folders keep a trailing dot as part of the name instead of treating it as an extension.
+function duplicateCandidates(name, keepExtension = true) {
+  const clean = sanitizeName(name)
+  let stem = clean
+  let ext = ''
+  if (keepExtension) {
+    const dot = clean.lastIndexOf('.')
+    if (dot > 0) { stem = clean.slice(0, dot); ext = clean.slice(dot) }
+  }
+  const out = []
+  const push = value => {
+    const next = sanitizeName(value)
+    if (!out.includes(next)) out.push(next)
+  }
+  push(clean)
+  push(`${stem} 副本${ext}`)
+  for (let i = 2; i <= 30; i++) push(`${stem} 副本 ${i}${ext}`)
+  return out
+}
+
 function checkMagic(ext, head) {
   const spec = ALLOWED[ext]
   if (!spec) return false
@@ -44,4 +65,4 @@ function checkMagic(ext, head) {
   return spec.magic.some(sig => sig.every((b, i) => head[i] === b))
 }
 
-module.exports = { ALLOWED, EXCEL, extOf, sanitizeName, checkMagic }
+module.exports = { ALLOWED, EXCEL, extOf, sanitizeName, duplicateCandidates, checkMagic }

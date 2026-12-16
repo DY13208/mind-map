@@ -75,6 +75,52 @@ async function main() {
     assert.match(moving.message, /anchor_side/)
     const unknownReason = buildWriteGuidance({ code: 'MCP_DIRECT_UNAVAILABLE', details: { fallbackReason: 'secret-string' } })
     assert.ok(!JSON.stringify(unknownReason).includes('secret-string'))
+    const shape = buildWriteGuidance({
+      code: 'MCP_DIRECT_UNAVAILABLE',
+      details: {
+        fallbackReason: 'direct_policy_unsupported',
+        rejection: {
+          operationIndex: 2,
+          field: 'expected.index',
+          code: 'index_in_expected',
+          message: 'index 要写在操作上，不能放进 expected。'
+        }
+      }
+    })
+    assert.equal(shape.reason, 'invalid_parameter')
+    assert.equal(shape.field, 'expected.index')
+    assert.equal(shape.operation_index, 2)
+    assert.equal(shape.next_action, 'correct_and_resubmit')
+    assert.equal(shape.auto_retry_allowed, false)
+    assert.match(shape.message, /不能放进 expected/)
+    assert.match(shape.message, /批量通道可用/)
+    const channel = buildWriteGuidance({ code: 'MCP_DIRECT_UNAVAILABLE', details: { fallbackReason: 'room_nodes_not_initialized' } })
+    assert.equal(channel.reason, 'capability_unavailable')
+    assert.equal(channel.next_action, 'report_and_stop')
+    const kept = sandbox.serialize(Object.assign(new Error('批量参数不合格：index 要写在操作上'), {
+      code: 'MCP_DIRECT_UNAVAILABLE',
+      statusCode: 400,
+      details: {
+        fallbackReason: 'direct_policy_unsupported',
+        rejection: {
+          operationIndex: 2,
+          field: 'expected.index',
+          rejection: 'index_in_expected',
+          message: 'index 要写在操作上，不能放进 expected。'
+        },
+        sql: 'must-not-leak'
+      }
+    }))
+    assert.deepEqual(JSON.parse(JSON.stringify(kept.body.details)), {
+      fallbackReason: 'direct_policy_unsupported',
+      rejection: {
+        operationIndex: 2,
+        field: 'expected.index',
+        code: 'index_in_expected',
+        message: 'index 要写在操作上，不能放进 expected。'
+      }
+    })
+    assert.ok(!JSON.stringify(kept).includes('must-not-leak'))
   })
 
   let revision = 20

@@ -1,7 +1,7 @@
 'use strict'
 const { withTx } = require('./tx')
 const { receiveFiles, cleanup } = require('./upload')
-const { sanitizeName, EXCEL } = require('./limits')
+const { sanitizeName, duplicateCandidates, extOf, EXCEL } = require('./limits')
 const access = require('./access')
 const readApi = require('./read')
 const { previewExcel } = require('./structurer/excel')
@@ -200,18 +200,50 @@ function createApi({ pool, storage, queue, config, limiter, geekcloud = null }) 
       const f = await getFile(c, user, id, 'editor')
       const sets = []
       const params = [f.id]
+      let nextName = f.name
       if (body.name != null) {
         if (!String(body.name).trim()) throw new HttpError(400, 'name_required')
-        params.push(sanitizeName(body.name)); sets.push(`name = $${params.length}`)
+        nextName = sanitizeName(body.name)
+        params.push(nextName); sets.push(`name = $${params.length}`)
       }
-      if (Object.prototype.hasOwnProperty.call(body, 'folderId')) {
-        if (Array.isArray(user.scopeFolderIds) && !body.folderId) throw new HttpError(403, 'folder_required')
-        if (body.folderId) await getFolder(c, user, body.folderId, 'editor')
-        params.push(body.folderId || null); sets.push(`folder_id = $${params.length}`)
+      const folderKey = Object.prototype.hasOwnProperty.call(body, 'folderId') ? 'folderId'
+        : Object.prototype.hasOwnProperty.call(body, 'folder_id') ? 'folder_id' : ''
+      let moving = false
+      let nextFolder = f.folder_id
+      if (folderKey) {
+        const raw = body[folderKey]
+        const dest = raw == null || raw === '' ? null : String(raw)
+        if (dest && !UUID.test(dest)) throw new HttpError(400, 'bad_folder_id')
+        if (String(dest || '') !== String(f.folder_id || '')) {
+          if (Array.isArray(user.scopeFolderIds) && !dest) throw new HttpError(403, 'folder_required')
+          if (dest) await getFolder(c, user, dest, 'editor')
+          moving = true
+          nextFolder = dest
+          params.push(dest); sets.push(`folder_id = $${params.length}`)
+        }
       }
       if (!sets.length) return f
-      const r = await c.query(`update kb.files set ${sets.join(', ')}, updated_at = now() where id = $1 returning *`, params)
-      await c.query(`insert into kb.audit (actor, action, target, meta) values ($1,'file.update',$2,$3)`, [user.id, f.id, body])
+      const clash = await c.query(
+        `select id from kb.files
+          where deleted_at is null and id <> $1
+            and owner_id = $2
+            and coalesce(team_id, '') = coalesce($3, '')
+            and coalesce(folder_id, '00000000-0000-0000-0000-000000000000'::uuid)
+              = coalesce($4::uuid, '00000000-0000-0000-0000-000000000000'::uuid)
+            and name = $5 and sha256 = $6
+          limit 1`,
+        [f.id, f.owner_id, f.team_id || '', nextFolder, nextName, f.sha256])
+      if (clash.rows[0]) throw new HttpError(409, 'file_exists', '目标位置已有相同内容的同名文件')
+      let r
+      try {
+        r = await c.query(`update kb.files set ${sets.join(', ')}, updated_at = now() where id = $1 returning *`, params)
+      } catch (err) {
+        if (err && err.code === '23505') throw new HttpError(409, 'file_exists', '目标位置已有相同内容的同名文件')
+        throw err
+      }
+      await c.query(
+        `insert into kb.audit (actor, action, target, meta) values ($1,$2,$3,$4)`,
+        [user.id, moving ? 'file.move' : 'file.update', f.id, moving ? { fromFolderId: f.folder_id, folderId: nextFolder, name: nextName } : body])
       return r.rows[0]
     })
     send(res, 200, fileView(out))
@@ -607,19 +639,162 @@ function createApi({ pool, storage, queue, config, limiter, geekcloud = null }) 
     const stamp = body.updatedAt || body.updated_at
     if (stamp && new Date(stamp).getTime() !== new Date(f.updated_at).getTime()) throw new HttpError(409, 'stale_update')
     const parentId = Object.prototype.hasOwnProperty.call(body, 'parentId') ? (body.parentId || null) : undefined
+    const name = sanitizeName(body.name)
+    const moving = parentId !== undefined && String(parentId || '') !== String(f.parent_id || '')
     if (parentId !== undefined) {
       if (Array.isArray(user.scopeFolderIds) && !parentId) throw new HttpError(403, 'folder_required')
       await getFolder(pool, user, id, 'manager')
       if (parentId) await getFolder(pool, user, parentId, 'editor')
       await access.assertNoCycle(pool, id, parentId)
     }
-    const r = await pool.query(
-      `update kb.folders set name = $2,
-         parent_id = case when $3::boolean then $4::uuid else parent_id end,
-         updated_at = now() where id = $1 returning *`,
-      [id, sanitizeName(body.name), parentId !== undefined, parentId || null])
-    r.rows[0].role = await access.effectiveRole(pool, 'folder', id, user)
-    send(res, 200, folderView(r.rows[0]))
+    let row
+    if (moving) {
+      const parent = parentId ? await getFolder(pool, user, parentId, 'editor') : null
+      const base = parent ? String(parent.path || '').replace(/\/$/, '') : ''
+      const r = await pool.query(
+        `with recursive walk as (
+           select id, $2::text as path, 0 as n from kb.folders where id = $1 and deleted_at is null
+           union all
+           select c.id, w.path || '/' || c.name, w.n + 1
+             from kb.folders c
+             join walk w on c.parent_id = w.id
+            where c.deleted_at is null and w.n < 64
+         )
+         update kb.folders f set
+           name = case when f.id = $1 then $3 else f.name end,
+           parent_id = case when f.id = $1 then $4::uuid else f.parent_id end,
+           path = walk.path,
+           updated_at = now()
+         from walk where f.id = walk.id
+         returning f.*`,
+        [id, `${base}/${name}`, name, parentId])
+      row = r.rows.find(item => item.id === id)
+    } else {
+      const r = await pool.query(
+        `update kb.folders set name = $2,
+           parent_id = case when $3::boolean then $4::uuid else parent_id end,
+           updated_at = now() where id = $1 returning *`,
+        [id, name, parentId !== undefined, parentId || null])
+      row = r.rows[0]
+    }
+    if (!row) throw new HttpError(404, 'missing')
+    row.role = await access.effectiveRole(pool, 'folder', id, user)
+    send(res, 200, folderView(row))
+  }
+
+  async function freshName(db, candidates, takenSql, params) {
+    const taken = new Set((await db.query(takenSql, params.concat([candidates]))).rows.map(row => row.name))
+    const name = candidates.find(item => !taken.has(item))
+    if (!name) throw new HttpError(409, 'file_exists', '目标位置已有相同内容的同名文件')
+    return name
+  }
+
+  async function insertFileCopy(db, user, file, folderId, name) {
+    const processable = ['document', 'text'].includes(file.processing_kind) && Number(file.size) > 0
+    let created
+    try {
+      created = (await db.query(
+        `insert into kb.files (folder_id, owner_id, name, ext, mime, size, sha256, storage_key, status, created_by, processing_kind, status_detail)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$2,$10,$11) returning *`,
+        [folderId, user.id, name, extOf(name), file.mime, file.size, file.sha256, file.storage_key, processable ? 'pending' : 'stored', file.processing_kind || 'document', processable ? '已保存，等待建立索引' : '仅存储，可下载原文件'])).rows[0]
+    } catch (err) {
+      if (err && err.code === '23505') throw new HttpError(409, 'file_exists', '目标位置已有相同内容的同名文件')
+      throw err
+    }
+    if (processable) await db.query('insert into kb.parse_runs (file_id, options) values ($1,$2)', [created.id, { source: 'copy', from: file.id }])
+    await db.query(`insert into kb.audit (actor, action, target, meta) values ($1,'file.copy',$2,$3)`, [user.id, created.id, { from: file.id, folderId, name }])
+    return { file: created, processable }
+  }
+
+  async function copyFile(req, res, user, id) {
+    const body = await readJson(req)
+    const source = await getFile(pool, user, id, 'viewer')
+    const hasFolder = Object.prototype.hasOwnProperty.call(body, 'folderId') || Object.prototype.hasOwnProperty.call(body, 'folder_id')
+    const folderId = hasFolder ? (body.folderId || body.folder_id || null) : source.folder_id
+    if (folderId && !UUID.test(String(folderId))) throw new HttpError(400, 'bad_folder_id')
+    if (Array.isArray(user.scopeFolderIds) && !folderId) throw new HttpError(403, 'folder_required')
+    if (folderId) await getFolder(pool, user, folderId, 'editor')
+    const out = await withTx(pool, async c => {
+      const name = await freshName(c, duplicateCandidates(source.name, true),
+        `select name from kb.files
+          where deleted_at is null and owner_id = $1 and coalesce(team_id, '') = ''
+            and folder_id is not distinct from $2::uuid and sha256 = $3 and name = any($4::text[])`,
+        [user.id, folderId, source.sha256])
+      return insertFileCopy(c, user, source, folderId, name)
+    })
+    if (out.processable) await require('./admission').admitUploads(pool, queue, config).catch(() => {})
+    send(res, 201, fileView(out.file))
+  }
+
+  async function copyFolder(req, res, user, id) {
+    const body = await readJson(req)
+    const source = await getFolder(pool, user, id, 'viewer')
+    const hasParent = Object.prototype.hasOwnProperty.call(body, 'parentId') || Object.prototype.hasOwnProperty.call(body, 'parent_id')
+    const parentId = hasParent ? (body.parentId || body.parent_id || null) : source.parent_id
+    if (parentId && !UUID.test(String(parentId))) throw new HttpError(400, 'bad_parent_id')
+    if (Array.isArray(user.scopeFolderIds) && !parentId) throw new HttpError(403, 'folder_required')
+    let parentPath = '/'
+    if (parentId) {
+      const parent = await getFolder(pool, user, parentId, 'editor')
+      await access.assertNoCycle(pool, id, parentId)
+      parentPath = parent.path || '/'
+    }
+    const dirs = (await pool.query(
+      `with recursive walk as (
+         select id, parent_id, name, 0 as n from kb.folders where id = $1 and deleted_at is null
+         union all
+         select c.id, c.parent_id, c.name, w.n + 1
+           from kb.folders c join walk w on c.parent_id = w.id
+          where c.deleted_at is null and w.n < 64
+       ) select * from walk order by n, name, id`, [id])).rows
+    const visible = []
+    const skipped = new Set()
+    for (const dir of dirs) {
+      if (skipped.has(dir.parent_id)) { skipped.add(dir.id); continue }
+      if (dir.id !== id && !(await access.effectiveRole(pool, 'folder', dir.id, user))) { skipped.add(dir.id); continue }
+      visible.push(dir)
+    }
+    if (dirs.some(dir => dir.n >= 63) || visible.length > 200) throw new HttpError(413, 'folder_too_large', '一次最多复制 200 个文件夹、1000 个文件')
+    const files = visible.length ? (await pool.query(
+      'select * from kb.files where deleted_at is null and folder_id = any($1::uuid[])',
+      [visible.map(dir => dir.id)])).rows : []
+    if (files.length > 1000) throw new HttpError(413, 'folder_too_large', '一次最多复制 200 个文件夹、1000 个文件')
+    const readable = []
+    for (const file of files) {
+      if (await access.effectiveRole(pool, 'file', file.id, user)) readable.push(file)
+    }
+    const out = await withTx(pool, async c => {
+      const rootName = await freshName(c, duplicateCandidates(source.name, false),
+        `select name from kb.folders where deleted_at is null and parent_id is not distinct from $1::uuid and name = any($2::text[])`,
+        [parentId])
+      const idMap = new Map()
+      const pathMap = new Map()
+      let copiedFiles = 0
+      let processable = false
+      for (const dir of visible) {
+        const destParent = dir.id === id ? parentId : idMap.get(dir.parent_id)
+        if (dir.id !== id && !destParent) continue
+        const name = dir.id === id ? rootName : dir.name
+        const base = dir.id === id ? String(parentPath || '').replace(/\/$/, '') : pathMap.get(dir.parent_id)
+        const path = `${base}/${name}`
+        const created = (await c.query(
+          'insert into kb.folders (owner_id, parent_id, name, path) values ($1,$2,$3,$4) returning id',
+          [user.id, destParent, name, path])).rows[0]
+        idMap.set(dir.id, created.id)
+        pathMap.set(dir.id, path)
+      }
+      for (const file of readable) {
+        const dest = idMap.get(file.folder_id)
+        if (!dest) continue
+        const copied = await insertFileCopy(c, user, file, dest, file.name)
+        copiedFiles += 1
+        processable = processable || copied.processable
+      }
+      await c.query(`insert into kb.audit (actor, action, target, meta) values ($1,'folder.copy',$2,$3)`, [user.id, idMap.get(id), { from: id, parentId, folders: idMap.size, files: copiedFiles }])
+      return { id: idMap.get(id), folders: idMap.size, files: copiedFiles, processable }
+    })
+    if (out.processable) await require('./admission').admitUploads(pool, queue, config).catch(() => {})
+    send(res, 201, out)
   }
 
   async function deleteFolder(res, user, id) {
@@ -635,6 +810,12 @@ function createApi({ pool, storage, queue, config, limiter, geekcloud = null }) 
 
   function route(req, res, user, pathname, method, url) {
     let m
+    if ((m = /^\/api\/kb\/folders\/([^/]+)\/download$/.exec(pathname)) && method === 'GET') {
+      return packages.download(user, m[1]).then(out => {
+        res.writeHead(200, { ...readApi.rawHeaders({ name: out.name, mime: 'application/zip' }), 'Content-Length': out.buffer.length })
+        res.end(out.buffer)
+      })
+    }
     if ((m = /^\/api\/kb\/(files|folders)\/([^/]+)\/package(?:\/(zip|expand))?$/.exec(pathname))) {
       const kind=m[1]==='files'?'file':'folder', id=m[2], action=m[3]
       if(method==='GET'&&!action)return packages.inspect(user,kind,id).then(body=>send(res,200,body))
@@ -709,11 +890,13 @@ function createApi({ pool, storage, queue, config, limiter, geekcloud = null }) 
     if ((m = /^\/api\/kb\/files\/([^/]+)\/raw$/.exec(pathname)) && (method === 'GET' || method === 'HEAD')) return fileRaw(req, res, user, m[1])
     if (pathname === '/api/kb/fields' && method === 'GET') return listFields(res, user, url)
     if (pathname === '/api/kb/records' && method === 'GET') return listRecords(res, user, url)
+    if ((m = /^\/api\/kb\/files\/([^/]+)\/copy$/.exec(pathname)) && method === 'POST') return copyFile(req, res, user, m[1])
     if ((m = /^\/api\/kb\/files\/([^/]+)\/reparse$/.exec(pathname)) && method === 'POST') return reparse(res, user, m[1])
     if (pathname === '/api/kb/jobs/failed' && method === 'GET') return listFailedJobs(res, user, url)
     if ((m = /^\/api\/kb\/jobs\/([^/]+)\/dismiss$/.exec(pathname)) && method === 'POST') return dismissJob(res, user, m[1])
     if ((m = /^\/api\/kb\/files\/([^/]+)\/layout$/.exec(pathname)) && method === 'GET') return fileLayout(res, user, m[1], url)
     if ((m = /^\/api\/kb\/files\/([^/]+)\/structure$/.exec(pathname)) && method === 'POST') return restructure(req, res, user, m[1])
+    if ((m = /^\/api\/kb\/folders\/([^/]+)\/copy$/.exec(pathname)) && method === 'POST') return copyFolder(req, res, user, m[1])
     if (pathname === '/api/kb/folders' && method === 'POST') return createFolder(req, res, user)
     if (pathname === '/api/kb/folders' && method === 'GET') return listFolders(res, user, url)
     if ((m = /^\/api\/kb\/folders\/([^/]+)\/files$/.exec(pathname)) && method === 'GET') {

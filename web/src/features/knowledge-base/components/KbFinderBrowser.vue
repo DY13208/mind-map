@@ -15,7 +15,23 @@
         <button type="button" aria-label="前进" title="前进" :disabled="!canForward" @click="$emit('forward')">
           <i class="el-icon-arrow-right" />
         </button>
-        <strong v-if="!compact">{{ title }}</strong>
+        <nav v-if="showCrumbs" ref="crumbs" class="finderCrumbs" aria-label="文件夹路径">
+          <template v-for="(crumb, index) in crumbItems">
+            <i v-if="index" :key="crumb.key + '-sep'" class="el-icon-arrow-right" aria-hidden="true" />
+            <button
+              :key="crumb.key"
+              type="button"
+              :title="crumb.name"
+              :aria-current="index === crumbItems.length - 1 ? 'page' : null"
+              :class="{ on: index === crumbItems.length - 1, 'is-drop': index !== crumbItems.length - 1 && dropKey === destKey(crumb.id) }"
+              @click="goCrumb(index)"
+              @dragover="onCrumbDragOver($event, crumb, index)"
+              @dragleave="onCrumbDragLeave($event, crumb, index)"
+              @drop="onCrumbDrop($event, crumb, index)"
+            >{{ crumb.name }}</button>
+          </template>
+        </nav>
+        <strong v-else-if="!compact">{{ title }}</strong>
       </div>
       <div class="finderViews" role="tablist" aria-label="视图">
         <button
@@ -95,10 +111,10 @@
     </div>
 
     <nav v-if="view === 'columns' && columnPanels.length" ref="columnPath" class="finderColumnPath" aria-label="文件夹路径">
-      <button type="button" @click="showColumn(0)">{{ title }}</button>
+      <button type="button" :class="{ 'is-drop': dropKey === destKey(folderId) }" @click="showColumn(0)" @dragover="onDestDragOver($event, folderId)" @dragleave="onDestDragLeave($event, folderId)" @drop="onDestDrop($event, folderId)">{{ title }}</button>
       <template v-for="(panel, index) in columnPanels">
         <i :key="panel.folder.key + '-separator'" class="el-icon-arrow-right" aria-hidden="true" />
-        <button :key="panel.folder.key" type="button" :aria-current="index === columnPanels.length - 1 ? 'location' : null" @click="showColumn(index + 1)">{{ panel.folder.name }}</button>
+        <button :key="panel.folder.key" type="button" :aria-current="index === columnPanels.length - 1 ? 'location' : null" :class="{ 'is-drop': dropKey === destKey(panel.folder.id) }" @click="showColumn(index + 1)" @dragover="onDestDragOver($event, panel.folder.id)" @dragleave="onDestDragLeave($event, panel.folder.id)" @drop="onDestDrop($event, panel.folder.id)">{{ panel.folder.name }}</button>
       </template>
     </nav>
 
@@ -113,10 +129,12 @@
           role="option"
           :aria-selected="selectedKey === entry.key ? 'true' : 'false'"
           class="finderTile"
-          :class="{ on: selectedKey === entry.key }"
+          :class="entryClass(entry, { on: selectedKey === entry.key })"
+          draggable="true"
           @click.stop="select(entry)"
           @dblclick.stop="open(entry)"
           @contextmenu.prevent.stop="showContext($event, entry)"
+          v-on="entryDrag(entry)"
         >
           <span class="finderGlyph" :class="{ on: selectedKey === entry.key }">
             <FinderFolder v-if="entry.kind === 'folder'" />
@@ -139,10 +157,12 @@
           role="option"
           tabindex="0"
           class="finderRow"
-          :class="{ on: selectedKey === entry.key, checked: isChecked(entry) }"
+          :class="entryClass(entry, { on: selectedKey === entry.key, checked: isChecked(entry) })"
+          draggable="true"
           @click="select(entry)"
           @dblclick="open(entry)"
           @contextmenu.prevent.stop="showContext($event, entry)"
+          v-on="entryDrag(entry)"
         >
           <span class="finderRowName">
             <el-checkbox
@@ -178,12 +198,14 @@
             type="button"
             class="finderColRow"
             :data-entry-key="entry.key"
-            :class="{ on: selectedKey === entry.key, trail: columnPanels[column.index] && columnPanels[column.index].folder.key === entry.key }"
+            :class="entryClass(entry, { on: selectedKey === entry.key, trail: columnPanels[column.index] && columnPanels[column.index].folder.key === entry.key })"
             :aria-pressed="selectedKey === entry.key"
             :title="entry.name"
+            draggable="true"
             @click="select(entry)"
             @dblclick.stop="entry.kind === 'folder' && open(entry)"
             @contextmenu.prevent.stop="showContext($event, entry)"
+            v-on="entryDrag(entry)"
           >
             <FinderFolder v-if="entry.kind === 'folder'" small />
             <FinderFile v-else :name="entry.name" small />
@@ -227,7 +249,7 @@
             <div><dt>修改时间</dt><dd>{{ active.when }}</dd></div>
             <div v-if="active.kind === 'file'"><dt>状态</dt><dd><KbStatusTag :status="active.raw.status" :detail="active.raw.error || active.raw.statusDetail || ''" /></dd></div>
           </dl>
-          <FinderActions :entry="active" @command="run" />
+          <FinderActions :entry="active" :can-paste="canPaste" @command="run" />
         </aside>
         <div class="finderStrip" role="listbox" aria-label="文件">
           <button
@@ -235,10 +257,12 @@
             :key="entry.key"
             type="button"
             :title="entry.name"
-            :class="{ on: (active && active.key) === entry.key }"
+            :class="entryClass(entry, { on: (active && active.key) === entry.key })"
+            draggable="true"
             @click="select(entry)"
             @dblclick="open(entry)"
-          @contextmenu.prevent.stop="showContext($event, entry)"
+            @contextmenu.prevent.stop="showContext($event, entry)"
+            v-on="entryDrag(entry)"
           >
             <FinderFolder v-if="entry.kind === 'folder'" small />
             <FinderFile v-else :name="entry.name" small />
@@ -252,6 +276,7 @@
       <span v-if="loading"><i class="el-icon-loading" /> 正在加载…</span>
       <button v-else-if="hasMore" class="finderLoadMore" type="button" @click="$emit('load-more')">{{ loadError || '向下滚动加载更多' }}</button>
       <span v-else> · 已全部加载</span>
+      <span v-if="clipboardHint"> · {{ clipboardHint }}</span>
       <span v-if="selected"> · 已选「{{ selected.name }}」</span>
       <span v-if="checked.length"> · 已勾选 {{ checked.length }} 个文件</span>
       <el-button v-if="selected" type="text" size="mini" aria-label="更多文件操作" @click="showContext($event, selected)">更多操作</el-button>
@@ -346,12 +371,12 @@ const FinderFile = {
 const FinderActions = {
   name: 'FinderActions',
   functional: true,
-  props: { entry: Object },
+  props: { entry: Object, canPaste: Boolean },
   render(h, ctx) {
     const entry = ctx.props.entry
     if (!entry) return null
     const emit = command => ctx.listeners.command && ctx.listeners.command(command, entry)
-    const items = finderActions(entry)
+    const items = finderActions(entry, { canPaste: ctx.props.canPaste })
     return h('div', { class: 'finderActs' }, items.map(([command, label]) => h('button', {
       attrs: { type: 'button' },
       class: command === 'delete' ? 'is-danger' : '',
@@ -375,11 +400,17 @@ export default {
     loadError: { type: String, default: '' },
     canBack: { type: Boolean, default: false },
     canForward: { type: Boolean, default: false },
-    fetchColumn: { type: Function, default: null }
+    fetchColumn: { type: Function, default: null },
+    folderId: { type: String, default: '' },
+    path: { type: Array, default: () => [] },
+    pathFromRoot: { type: Boolean, default: true },
+    canPaste: { type: Boolean, default: false },
+    cutKeys: { type: Array, default: () => [] },
+    clipboardHint: { type: String, default: '' }
   },
   data() {
     return {
-      menu: null, menuSequence: 0,
+      menu: null, menuSequence: 0, dragging: null, dropKey: '',
       view: 'icons',
       sortKey: 'name',
       sortDir: 'asc',
@@ -396,7 +427,7 @@ export default {
     }
   },
   computed: {
-    menuItems() { return finderActions(this.menu && this.menu.entry) },
+    menuItems() { return finderActions(this.menu && this.menu.entry, { canPaste: this.canPaste }) },
     entries() {
       return this.folders.map(folder => this.decorate('folder', folder))
         .concat(this.files.map(file => this.decorate('file', file)))
@@ -460,11 +491,21 @@ export default {
     },
     chevron() {
       return this.sortDir === 'asc' ? 'el-icon-caret-top' : 'el-icon-caret-bottom'
-    }
+    },
+    crumbItems() {
+      const items = Array.isArray(this.path) ? this.path.filter(item => item && item.id) : []
+      if (this.folderId && !items.length) return []
+      const crumbs = items.map(item => ({ id: item.id, key: item.id, name: item.name || '未命名文件夹' }))
+      if (!this.folderId || this.pathFromRoot) crumbs.unshift({ id: '', key: 'root', name: '全部文件' })
+      return crumbs
+    },
+    showCrumbs() { return !this.searchLocked && this.crumbItems.length > 0 }
   },
   watch: {
     loading(value) { if (!value) this.$nextTick(this.fillViewport) },
     files() { this.pruneChecks() },
+    folderId() { this.showColumn(0); this.dropKey = '' },
+    path() { this.$nextTick(this.scrollCrumbs) },
     view(next) {
       if (next === 'columns' && this.selected?.kind === 'folder') this.select(this.selected)
       if (next !== 'columns') this.showColumn(0, this.selectedKey)
@@ -669,6 +710,110 @@ export default {
         }
       }
     },
+    entryClass(entry, extra) {
+      return Object.assign({}, extra, {
+        'is-drop': entry.kind === 'folder' && this.dropKey === entry.key,
+        'is-cut': this.cutKeys.includes(entry.key)
+      })
+    },
+    entryDrag(entry) {
+      return {
+        dragstart: event => this.onItemDragStart(event, entry),
+        dragend: () => this.onItemDragEnd(),
+        dragover: event => this.onItemDragOver(event, entry),
+        dragleave: event => this.onItemDragLeave(event, entry),
+        drop: event => this.onItemDrop(event, entry)
+      }
+    },
+    dragPayload(entry) {
+      if (entry.kind === 'file' && this.isChecked(entry)) {
+        return this.checked.filter(file => file && file.id).map(file => ({
+          kind: 'file', id: file.id, name: fileName(file), folderId: file.folderId || null, parentId: null
+        }))
+      }
+      return [{
+        kind: entry.kind,
+        id: entry.id,
+        name: entry.name,
+        folderId: entry.kind === 'file' ? (entry.raw.folderId || null) : null,
+        parentId: entry.kind === 'folder' ? (entry.raw.parentId || null) : null
+      }]
+    },
+    onItemDragStart(event, entry) {
+      const items = this.dragPayload(entry).filter(item => item.id)
+      if (!items.length) { event.preventDefault(); return }
+      this.dragging = items
+      event.dataTransfer.effectAllowed = 'move'
+      event.dataTransfer.setData('application/x-kb-move', '1')
+      event.dataTransfer.setData('text/plain', items.map(item => item.name).join('\n'))
+    },
+    onItemDragEnd() { this.dragging = null; this.dropKey = '' },
+    canDropOn(id) {
+      return !!(this.dragging && this.dragging.length && !this.dragging.some(item => item.kind === 'folder' && item.id === id))
+    },
+    destKey(id) { return 'dest:' + (id || 'root') },
+    onItemDragOver(event, entry) {
+      if (entry.kind !== 'folder' || !this.canDropOn(entry.id)) return
+      event.preventDefault()
+      event.stopPropagation()
+      event.dataTransfer.dropEffect = 'move'
+      this.dropKey = entry.key
+    },
+    onItemDragLeave(event, entry) {
+      if (event.currentTarget.contains(event.relatedTarget)) return
+      if (this.dropKey === entry.key) this.dropKey = ''
+    },
+    onItemDrop(event, entry) {
+      if (entry.kind !== 'folder' || !this.canDropOn(entry.id)) return
+      event.preventDefault()
+      event.stopPropagation()
+      const items = this.dragging
+      this.dragging = null
+      this.dropKey = ''
+      if (items && items.length) this.$emit('transfer', { items, destId: entry.id, destName: entry.name })
+    },
+    onDestDragOver(event, id) {
+      if (!this.canDropOn(id || null)) return
+      event.preventDefault()
+      event.stopPropagation()
+      event.dataTransfer.dropEffect = 'move'
+      this.dropKey = this.destKey(id)
+    },
+    onDestDragLeave(event, id) {
+      if (event.currentTarget.contains(event.relatedTarget)) return
+      if (this.dropKey === this.destKey(id)) this.dropKey = ''
+    },
+    scrollCrumbs() {
+      const el = this.$refs.crumbs
+      if (el) el.scrollLeft = el.scrollWidth
+    },
+    goCrumb(index) {
+      if (index === this.crumbItems.length - 1) return
+      const target = this.crumbItems[index]
+      const next = target.id ? this.path.slice(0, this.path.findIndex(item => item.id === target.id) + 1) : []
+      this.$emit('navigate-path', next.map(item => ({ id: item.id, name: item.name })))
+    },
+    onCrumbDragOver(event, crumb, index) {
+      if (index === this.crumbItems.length - 1) return
+      this.onDestDragOver(event, crumb.id)
+    },
+    onCrumbDragLeave(event, crumb, index) {
+      if (index === this.crumbItems.length - 1) return
+      this.onDestDragLeave(event, crumb.id)
+    },
+    onCrumbDrop(event, crumb, index) {
+      if (index === this.crumbItems.length - 1) return
+      this.onDestDrop(event, crumb.id)
+    },
+    onDestDrop(event, id) {
+      if (!this.canDropOn(id || null)) return
+      event.preventDefault()
+      event.stopPropagation()
+      const items = this.dragging
+      this.dragging = null
+      this.dropKey = ''
+      if (items && items.length) this.$emit('transfer', { items, destId: id || null })
+    },
     onKeydown(event) {
       const target = event.target
       if (target?.closest?.('.finderPreview')) return
@@ -739,11 +884,27 @@ export default {
   .finderTools { grid-column-start: 1; grid-column-end: -1; }
 }
 .finderNav strong { margin-left: 6px; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.finderCrumbs {
+  display: flex; align-items: center; gap: 2px; min-width: 0; margin-left: 4px; overflow-x: auto;
+  scrollbar-width: none;
+  &::-webkit-scrollbar { display: none; }
+  i { flex: none; font-size: 11px; color: var(--ui-text-secondary); }
+  button {
+    width: auto; max-width: 168px; height: 24px; padding: 0 6px; border-radius: 6px;
+    font-size: 13px; line-height: 24px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  button.on { color: var(--ui-text); font-weight: 600; cursor: default; }
+  button.is-drop { box-shadow: inset 0 0 0 2px var(--ui-primary); background: var(--ui-primary-soft, var(--ui-hover-overlay)); color: var(--ui-text); }
+}
 .finderNav button, .finderGhost {
   width: 28px; height: 28px; border: 0; border-radius: 8px; background: transparent;
   color: var(--ui-text-secondary); cursor: pointer;
   &:hover { background: var(--ui-hover-overlay); color: var(--ui-text); }
   &:disabled { opacity: 0.35; cursor: default; }
+}
+.finderNav .finderCrumbs button {
+  width: auto; max-width: 168px; height: 24px; padding: 0 6px; border-radius: 6px;
+  font-size: 13px; line-height: 24px;
 }
 .finderGhost { position: relative; }
 .finderGhost.marked::after {
@@ -790,6 +951,8 @@ export default {
 .finderTile {
   display: flex; flex-direction: column; align-items: center; gap: 6px; border: 0; background: transparent;
   cursor: pointer; padding: 0; color: inherit;
+  &.is-drop .finderGlyph { box-shadow: inset 0 0 0 2px var(--ui-primary); background: var(--ui-primary-soft, var(--ui-hover-overlay)); }
+  &.is-cut { opacity: 0.45; }
 }
 .finderGlyph { display: flex; width: 80px; height: 64px; align-items: center; justify-content: center; border-radius: 10px; }
 .finderGlyph.on { background: var(--ui-hover-overlay); }
@@ -813,6 +976,8 @@ export default {
   color: inherit; cursor: pointer; text-align: left; font-size: 13px;
   &:hover { background: var(--ui-hover-overlay); }
   &.on { background: var(--ui-primary); color: var(--ui-on-primary); }
+  &.is-drop { box-shadow: inset 0 0 0 2px var(--ui-primary); }
+  &.is-cut { opacity: 0.45; }
 }
 .finderRowName { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .finderRowName em { font-style: normal; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -822,6 +987,7 @@ export default {
   i { font-size: 11px; flex: none; }
   button { flex: none; min-height: 32px; padding: 0 6px; border: 0; border-radius: 6px; color: inherit; background: transparent; cursor: pointer; }
   button:hover { background: var(--ui-hover-overlay); }
+  button.is-drop { box-shadow: inset 0 0 0 2px var(--ui-primary); }
 }
 .finderColumns { display: flex; height: 100%; min-width: 0; min-height: 0; overflow: hidden; }
 .finderColumn {
@@ -840,6 +1006,8 @@ export default {
   &:hover { background: var(--ui-hover-overlay); }
   &.on { background: var(--ui-primary); color: var(--ui-on-primary); }
   &.trail:not(.on) { background: var(--ui-hover-overlay); }
+  &.is-drop { box-shadow: inset 0 0 0 2px var(--ui-primary); }
+  &.is-cut { opacity: 0.45; }
 }
 .finderPreview { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
 .finderPreviewHeader {
@@ -873,6 +1041,8 @@ export default {
     .finderPaper { width: 32px; height: 40px; border-radius: 5px; background: var(--ui-surface); box-shadow: 0 1px 3px #18372b16; i { font-size: 22px; } }
     &:hover { background: var(--ui-hover-overlay); }
     &.on { border-color: var(--ui-border-strong); background: var(--ui-hover-overlay); }
+    &.is-drop { box-shadow: inset 0 0 0 2px var(--ui-primary); }
+    &.is-cut { opacity: 0.45; }
   }
 }
 .finderFoot {

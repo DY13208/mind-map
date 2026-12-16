@@ -99,7 +99,7 @@ function assertMoveTargetMode(expected, payload) {
   const hasAnchor = assertExpectedLocationTuple(expected, MOVE_EXPECTED_KEYS[1], '锚点节点')
   const targetEmpty = assertTargetEmpty(expected)
   if (targetEmpty && payload.index === undefined) {
-    preconditionError('expected.target_empty 只能与明确的 index 一起使用', PRECONDITION_INVALID, 400)
+    preconditionError('expected.target_empty 只能与操作上的 index 一起使用；index 写在 move 操作上，不能放进 expected', PRECONDITION_INVALID, 400)
   }
   if (hasAnchor && targetEmpty) {
     preconditionError('expected.anchor_* 与 expected.target_empty 不能同时提供', PRECONDITION_INVALID, 400)

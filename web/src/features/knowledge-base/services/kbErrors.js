@@ -14,6 +14,11 @@ const CODE_MESSAGES = {
   INVALID_SUBJECT: '授权对象无效',
   UNKNOWN_TEAM: '团队不存在',
   FOLDER_NOT_EMPTY: '文件夹不为空',
+  file_exists: '目标位置已有相同内容的同名文件',
+  folder_cycle: '不能把文件夹放进它自己或它的子文件夹',
+  folder_required: '请移动到一个文件夹里',
+  folder_too_large: '文件夹太大，一次最多复制 200 个文件夹、1000 个文件',
+  package_too_large: '文件夹太大，无法打包下载（最多 50 MB、1000 个文件）',
   job_in_progress: '该文件已有进行中的解析任务',
   job_not_failed: '该任务已不是失败状态，请刷新',
   bad_job_id: '任务编号无效',
@@ -70,11 +75,22 @@ const KIND_MESSAGES = {
   error: '请求失败，请重试'
 }
 
+function errorBody(data) {
+  if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
+    try {
+      const text = new TextDecoder().decode(data).trim()
+      if (text.startsWith('{')) return JSON.parse(text)
+    } catch (_) { /* binary body is not an error payload */ }
+    return {}
+  }
+  return data && typeof data === 'object' ? data : {}
+}
+
 export function normalizeKbError(error) {
   if (error && error.__kb) return error
   const response = error && error.response
   const status = response ? Number(response.status || 0) : 0
-  const data = (response && response.data) || {}
+  const data = errorBody(response && response.data)
   const code = String((data && typeof data === 'object' && (data.code || '')) || '')
   let kind
   if (error && error.__CANCEL__) kind = 'canceled'

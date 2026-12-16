@@ -1,9 +1,8 @@
 <template>
   <div class="kb-page">
-    <div v-if="needsAttention" class="kb-bar">
-      <button v-if="needsAttention" type="button" class="kb-attention" :aria-expanded="attentionOpen ? 'true' : 'false'" @click="attentionOpen = !attentionOpen">{{ attentionLabel }}</button>
-    </div>
+    <button v-if="needsAttention" type="button" class="kb-attention" :aria-expanded="attentionOpen ? 'true' : 'false'" @click="attentionOpen = !attentionOpen">{{ attentionLabel }}</button>
     <KbServiceBanner
+      class="kb-attention-panel"
       v-show="attentionOpen && needsAttention"
       :health="health" :error="healthError" :loading="healthLoading"
       :failed-jobs="failedJobs" :failed-total="failedTotal"
@@ -147,6 +146,7 @@ export default {
 </script>
 <style scoped lang="less">
 .kb-page {
+  position: relative;
   padding: 10px;
   height: 100dvh;
   min-height: 0;
@@ -207,12 +207,13 @@ export default {
     padding: 16px;
   }
 }
-.kb-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 12px;
+.kb-attention-panel {
+  position: absolute;
+  z-index: 6;
+  top: 10px;
+  left: 10px;
+  right: 10px;
+  margin-bottom: 0;
 }
 .kb-inspector-title { display: flex; align-items: center; gap: 10px; min-width: 0;
   i { color: var(--ui-primary); font-size: 21px; }
@@ -228,15 +229,20 @@ export default {
   &.kb-inspector-connection { height: auto; .el-dialog__body { max-height: calc(88vh - 62px); flex: 0 1 auto; } }
 }
 .kb-attention {
-  height: 30px;
+  position: absolute;
+  z-index: 5;
+  left: 16px;
+  bottom: 12px;
+  height: 28px;
   padding: 0 10px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
+  border: 1px solid var(--ui-border);
+  border-radius: 999px;
+  background: var(--ui-surface);
   color: var(--ui-danger);
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
+  box-shadow: 0 6px 18px #152c2614;
 }
 </style>
 <style lang="less" src="../mobile.less"></style>

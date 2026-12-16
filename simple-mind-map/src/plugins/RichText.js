@@ -480,12 +480,31 @@ class RichText {
         // editor open rather than replaying an unconditional write per node.
         return Promise.resolve(false)
       }
-      this.syncEditSessionDraft()
-      this._hideEditTextPromise = cooperate
-        .commitEditSession(sessionId, patch)
-        .then(result => result && result.draftSaved === false ? false : finish(true))
-        .catch(() => false)
-        .finally(() => { this._hideEditTextPromise = null })
+      let finishHide
+      this._hideEditTextPromise = new Promise(resolve => {
+        finishHide = resolve
+      })
+      try {
+        this.syncEditSessionDraft()
+        try {
+          if (typeof cooperate.applyLocalNodeText === 'function') {
+            cooperate.applyLocalNodeText(node, patch, true)
+          }
+        } catch (err) {
+          // The draft stays on the edit session even if the local paint fails.
+        }
+        if (typeof cooperate.enqueueEditSessionCommit === 'function') {
+          cooperate.enqueueEditSessionCommit(sessionId, patch)
+        } else {
+          cooperate.commitEditSession(sessionId, patch).catch(() => {})
+        }
+        finishHide(finish(true))
+      } catch (err) {
+        finishHide(false)
+      }
+      this._hideEditTextPromise.finally(() => {
+        this._hideEditTextPromise = null
+      })
       return this._hideEditTextPromise
     }
     return finish(false)

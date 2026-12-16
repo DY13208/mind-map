@@ -629,9 +629,14 @@ async function executeDirectOperation(roomKey, command, source, mcpRequest, http
   const refs = []
   const payload = command.payload || {}
   if (command.type === 'node.batch') {
-    // 批量直写只开放给 MCP（逐项 uid 校验）
-    if (!mcpRequest || !policy.isMcpDirectBatch(command)) {
+    // 批量直写只开放给 MCP（逐项 uid 校验）。形状不合格时带回具体字段，
+    // 避免和通道故障共用一句「批量通道不可用」。
+    if (!mcpRequest) {
       return { committed: null, fallbackReason: 'direct_policy_unsupported' }
+    }
+    const shape = policy.explainMcpDirectBatch(command)
+    if (shape) {
+      return { committed: null, fallbackReason: 'direct_policy_unsupported', shape }
     }
   } else {
     if (command.type === 'node.insert') {
@@ -760,6 +765,7 @@ async function executeOperation(req, roomKey, command, internalOptions = {}) {
       }
     }
     let committed = null
+    let directAttempt = null
     let submissionPath = 'legacy'
     const preflight = directPreflightMeta.get(req)
     const preflightMeta = preflight && preflight.roomKey === roomKey ? preflight.meta : null
@@ -773,7 +779,7 @@ async function executeOperation(req, roomKey, command, internalOptions = {}) {
       mcpRequest &&
       !hasAdditionalValidation
     ) {
-      const directAttempt = await executeDirectOperation(
+      directAttempt = await executeDirectOperation(
         roomKey,
         command,
         req.verifiedMcpSource,
@@ -789,14 +795,18 @@ async function executeOperation(req, roomKey, command, internalOptions = {}) {
       }
     }
     if (!committed && command.type === 'node.batch' && mcpRequest) {
+      const shape = directAttempt && directAttempt.shape
       const err = new Error(
-        fallbackReason === 'room_nodes_not_initialized'
-          ? 'MCP Direct 批量写入不可用：房间节点表尚未就绪'
-          : 'MCP Direct 批量写入不可用；当前 REST/MCP legacy 路径不支持 node.batch'
+        shape
+          ? `批量参数不合格：${shape.message}`
+          : fallbackReason === 'room_nodes_not_initialized'
+            ? 'MCP Direct 批量写入不可用：房间节点表尚未就绪'
+            : 'MCP Direct 批量写入不可用；当前 REST/MCP legacy 路径不支持 node.batch'
       )
       err.statusCode = fallbackReason === 'direct_policy_unsupported' ? 400 : 503
       err.code = 'MCP_DIRECT_UNAVAILABLE'
       err.details = { fallbackReason: fallbackReason || 'direct_unavailable' }
+      if (shape) err.details.rejection = shape
       throw err
     }
     if (!mcpRequest && !Object.keys(internalOptions || {}).length && isHttpDirectEnabled()) {
@@ -1664,6 +1674,24 @@ function serializeMapOperationError(err) {
     allowedFallbackReasons.has(fallbackReason)
   ) {
     body.details = { fallbackReason }
+    const rejection = err.details && err.details.rejection
+    const operationIndex = rejection && rejection.operationIndex == null
+      ? null
+      : Number(rejection && rejection.operationIndex)
+    const field = rejection && typeof rejection.field === 'string' ? rejection.field : ''
+    const rejectionCode = rejection && typeof rejection.rejection === 'string' ? rejection.rejection : ''
+    const message = rejection && typeof rejection.message === 'string'
+      ? rejection.message.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 240)
+      : ''
+    if (
+      rejection &&
+      (operationIndex == null || (Number.isInteger(operationIndex) && operationIndex >= 0 && operationIndex <= 99)) &&
+      /^[A-Za-z0-9_.]{1,80}$/.test(field) &&
+      /^[a-z0-9_]{1,40}$/.test(rejectionCode) &&
+      message
+    ) {
+      body.details.rejection = { operationIndex, field, code: rejectionCode, message }
+    }
   }
   return { status: err.statusCode || 400, body }
 }

@@ -40,12 +40,14 @@
 | GET | /health | health | – | `{ok,enabled,db:{ok,error?},docling:{ok,status},queue:{queued,running,failed},user:{id}}`。数据库失败时 HTTP 503，结构相同 |
 | GET | /folders | listFolders | `parent_id=root\|uuid&limit&cursor` | `{items:[{id,parentId,name,path,effectiveRole,inherit,hasChildren}],next_cursor}`。`root` 同时包含父级对当前用户不可见的文件夹（例如单独分享的子文件夹） |
 | POST | /folders | createFolder | `{name,parentId?,reuse?}` | 201 folder。父级需要 editor。`reuse:true`（文件夹上传用）：同一父级下已有同名且当前用户可编辑的文件夹时返回它（200，`reused:true`），按（父级, 名称）串行，并发也只建一个；根目录只沿用自己的文件夹 |
-| PATCH | /folders/:id | renameFolder | `{name,parentId?,updatedAt?}` | folder。改父级需要 manager，拒绝成环。时间戳不一致 409 `stale_update` |
+| PATCH | /folders/:id | renameFolder / moveFolder | `{name,parentId?,updatedAt?}` | folder。改父级需要 manager，拒绝成环，并重写该文件夹及子文件夹的 path。时间戳不一致 409 `stale_update` |
+| POST | /folders/:id/copy | copyFolder | `{parentId?}` | 201 `{id,folders,files}`。查看源目录、在目标父级有 editor。复制可见的子文件夹和文件，文件仍指向同一存储对象；文档类副本会重新解析。不能复制到自身或子孙目录。同级重名时名称加「副本」。最多 200 个文件夹、1000 个文件 |
 | DELETE | /folders/:id | deleteFolder | – | `{id,deleted:true}`。非空 409 `FOLDER_NOT_EMPTY`。需要 manager |
 | GET | /files | listFiles | `folder_id&q&status&limit&cursor`；轮询 `ids` 最多 50 个 | `{items:[{id,folderId,name,ext,mime,size,status,statusDetail,error,parseVersion,updatedAt}],next_cursor,total?}` |
 | POST | /files | uploadFile | multipart 字段 `file`；`folder_id` 同时放在查询串和表单字段（令牌限定文件夹时后端在读正文前就要查询串里的 folder_id）；可选查询 `batch_id`、`client_key`（批次上传时传，见下文「批次任务」） | 单文件：文件对象本身，另带 `duplicate`、`files`、`rejected`；201 新建，200 去重命中（返回已有文件，可能在其他文件夹）。全部被拒：400/413，正文 `{files:[],rejected:[{name,code}],code}`。详见下文「上传」 |
 | GET | /files/:id | getFile | – | file，另含 `runs`、`jobs`、`counts` |
-| PATCH | /files/:id | updateFile | `{name?,folderId?}` | file。需要 editor |
+| PATCH | /files/:id | updateFile / moveFile | `{name?,folderId?}`。`folderId` 为空表示根目录，也接受 `folder_id`。目标文件夹需要 editor；与当前位置相同则不改。同名且内容相同为 409 `file_exists`。移动记 `file.move` | file。需要 editor |
+| POST | /files/:id/copy | copyFile | `{folderId?}` | 201 file。需要源文件查看权限、目标文件夹 editor。新行共用原存储对象；同名且内容相同则命名为「副本」。文档和文本会新建解析任务 |
 | DELETE | /files/:id | deleteFile | – | `{id,deleted:true}`。需要 manager |
 | POST | /files/:id/reparse | reparseFile | – | 202 `{id,status,runId,jobId}`。需要 editor。已有任务 409 `job_in_progress` |
 | GET | /jobs/failed | listFailedJobs | – | `{items:[{id,fileId,fileName,ext,fileStatus,kind,attempts,maxAttempts,lastError,failedAt,canRetry}],total}`。只含当前用户可见、未删除文件的最新一次任务；已被新任务取代的失败不计入。`/health` 的 `queue.failed` 仍是全库原始计数，页面不再用它提示 |
@@ -220,3 +222,4 @@ smart-query 与 MCP 工具 `smart_knowledge_query` 返回同一结构：
 - GET `/files/:id/package` 或 `/folders/:id/package` 返回文件清单、大小、SKILL.md 元数据和校验结果；权限逐文件、逐目录检查。
 - POST `/files/:id/package/expand` 将 ZIP、.skill、tar、tgz、tar.gz 展开为新文件夹，保留原归档。仅普通文件，禁止链接、绝对路径、路径穿越和冲突路径；最多 1000 个文件、50 MiB 展开内容、32 层目录。
 - GET `/{files|folders}/:id/package/zip` 将有效的单技能目录规范化为 SKILL.md 位于根目录的 ZIP。前端使用当前用户 SSO 会话调用 LibreChat 原生 `/api/skills/import`；导入后到 AI 工具的智能体编辑器选择技能。上传、预览和展开均不执行脚本。
+- GET `/folders/:id/download` 把文件夹及其子目录打成 ZIP 下载。压缩包内以文件夹名作为根目录，不要求 SKILL.md。查看权限逐目录、逐文件检查；最多 1000 个文件、50 MiB。空文件夹也会得到只含该目录的压缩包。

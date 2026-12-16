@@ -718,6 +718,19 @@ class Cooperate {
 
   beginEditSession({ uid, fields, kind, initialDraft } = {}) {
     if (!uid) return null
+    const roomKey = this.httpRoomKey || ''
+    const normalizedKind = String(kind || 'field')
+    const open = this.editSessionManager.list().find(session =>
+      session.uid === String(uid) &&
+      session.state === 'editing' &&
+      session.kind === normalizedKind &&
+      (!session.roomKey || session.roomKey === roomKey)
+    )
+    if (open) {
+      const existing = this.editSessionManager.get(open.id) || open
+      this.mindMap.emit('edit_session_open', existing)
+      return existing
+    }
     const snapshot = this.getEditSessionSnapshot(uid)
     if (!snapshot) return null
     const session = this.editSessionManager.begin({
@@ -975,7 +988,7 @@ class Cooperate {
     }
   }
 
-  async commitEditSession(id, patch = {}) {
+  async commitEditSession(id, patch = {}, options = {}) {
     const session = this.editSessionManager.get(id)
     if (!session) {
       const err = new Error('edit session missing')
@@ -1002,12 +1015,15 @@ class Cooperate {
     // update must follow the insert ACK, which establishes its first versions.
     try {
       const uninitializedVersion = Object.values(session.baseVersions || {}).every(version => Number(version) === 0)
-      if (this.httpInsertPromise && (!this.isPersistAcked(session.uid) || uninitializedVersion)) {
+      const skipUnrelatedInsertWait = !!(options && options.skipUnrelatedInsertWait)
+      if (!skipUnrelatedInsertWait && this.httpInsertPromise && (!this.isPersistAcked(session.uid) || uninitializedVersion)) {
         await this.httpInsertPromise
       }
       await this.waitForEditNodeCreation(session.uid)
     } catch (err) {
-      if (this.editSessionManager.get(id)) this.retainEditSessionConflict(id, { error: err })
+      const code = String((err && err.code) || '')
+      const keepQueued = !!(options && options.keepQueued && code === 'NODE_CREATE_NOT_CONFIRMED')
+      if (!keepQueued && this.editSessionManager.get(id)) this.retainEditSessionConflict(id, { error: err })
       throw err
     }
     if (!this.editSessionManager.get(id) ||
@@ -1124,6 +1140,233 @@ class Cooperate {
       saved: true,
       draftSaved: false,
       session: this.getEditSession(id)
+    }
+  }
+
+  // Close the editor immediately. The draft stays on an editing session so the
+  // background text flush cannot upload or overwrite it, and this queue submits
+  // it once the node row exists. A not-yet-sent insert absorbs the draft so a
+  // refresh while offline still uploads the typed text with the new node.
+  enqueueEditSessionCommit(id, patch = {}) {
+    const session = this.editSessionManager.get(id)
+    if (!session || session.state !== 'editing') return false
+    this.updateEditSessionDraft(id, patch)
+    if (!this._queuedEditCommits) this._queuedEditCommits = new Map()
+    const prev = this._queuedEditCommits.get(id)
+    this._queuedEditCommits.set(id, { running: !!(prev && prev.running) })
+    this.scheduleQueuedEditFlush()
+    return true
+  }
+
+  applyLocalNodeText(node, patch, richText) {
+    if (!node || !this.mindMap || !patch) return
+    const prev = this.isApplyingRemote
+    this.isApplyingRemote = true
+    try {
+      if (Object.prototype.hasOwnProperty.call(patch, 'text')) {
+        this.mindMap.execCommand('SET_NODE_TEXT', node, patch.text, !!richText)
+      }
+      if (Object.prototype.hasOwnProperty.call(patch, 'textMentions')) {
+        this.mindMap.execCommand('SET_NODE_DATA', node, { textMentions: patch.textMentions })
+      }
+    } finally {
+      this.isApplyingRemote = prev
+    }
+  }
+
+  scheduleQueuedEditFlush() {
+    if (this._disposed || this._queuedEditTimer) return
+    this._queuedEditTimer = setTimeout(() => {
+      this._queuedEditTimer = null
+      this.flushQueuedEditCommits()
+    }, 0)
+  }
+
+  scheduleQueuedEditRetry() {
+    if (this._disposed || this._queuedEditRetry) return
+    this._queuedEditRetry = setTimeout(() => {
+      this._queuedEditRetry = null
+      this.flushQueuedEditCommits()
+    }, 800)
+  }
+
+  editVersionsReady(session) {
+    return Object.values((session && session.baseVersions) || {}).some(version => Number(version) > 0)
+  }
+
+  rewritePendingInsertPayload(op, uid, patch) {
+    const id = String(uid || '')
+    if (!op || !id || !patch) return null
+    const applyPayload = payload => {
+      if (!payload || String(payload.uid || '') !== id) return null
+      const data = payload.data && typeof payload.data === 'object' ? { ...payload.data } : {}
+      const nextText = Object.prototype.hasOwnProperty.call(patch, 'text') ? patch.text : payload.text
+      const textChanged = Object.prototype.hasOwnProperty.call(patch, 'text') && (payload.text !== patch.text || data.text !== patch.text)
+      const richChanged = Object.prototype.hasOwnProperty.call(patch, 'richText') && data.richText !== patch.richText
+      if (!textChanged && !richChanged) return null
+      if (Object.prototype.hasOwnProperty.call(patch, 'text')) data.text = patch.text
+      if (Object.prototype.hasOwnProperty.call(patch, 'richText')) data.richText = patch.richText
+      return { ...payload, text: nextText, data }
+    }
+    const type = String(op.type || '')
+    if (type === 'node.insert' || type === 'node.create') return applyPayload(op.payload)
+    if (type === 'node.batch' && op.payload && Array.isArray(op.payload.ops)) {
+      let touched = false
+      const ops = op.payload.ops.map(inner => {
+        const innerType = String((inner && inner.type) || '')
+        if (innerType !== 'node.insert' && innerType !== 'node.create') return inner
+        const payload = applyPayload(inner.payload)
+        if (!payload) return inner
+        touched = true
+        return { ...inner, payload }
+      })
+      return touched ? { ...op.payload, ops } : null
+    }
+    return null
+  }
+
+  async absorbDraftIntoPendingInsert(session) {
+    const adapter = this.collabV2Adapter
+    if (!session || !adapter || !adapter.outbox || typeof adapter.outbox.list !== 'function') return false
+    if (this.editVersionsReady(session) || this.hasServerNodeRow(session.uid)) return false
+    const roomKey = this.httpRoomKey || ''
+    if (!roomKey) return false
+    const clientId = typeof adapter.getClientId === 'function' ? adapter.getClientId() : ''
+    let rows = []
+    try {
+      rows = await adapter.outbox.list(clientId, roomKey)
+    } catch (err) {
+      return false
+    }
+    let changed = false
+    for (const row of rows || []) {
+      if (!row || !row.opId) continue
+      if (row.status && row.status !== 'pending' && row.status !== 'retryable') continue
+      const payload = this.rewritePendingInsertPayload(row, session.uid, session.draft)
+      if (!payload || typeof adapter.outbox.update !== 'function') continue
+      try {
+        await adapter.outbox.update(row.opId, { payload })
+        changed = true
+      } catch (err) {
+        // A failed rewrite leaves the queued session to submit after the insert ACK.
+      }
+    }
+    return changed
+  }
+
+  releaseQueuedEdit(id, uid) {
+    this.resolveEditSession(id)
+    const renderer = this.mindMap && this.mindMap.renderer
+    const node = uid && renderer && renderer.findNodeByUid && renderer.findNodeByUid(uid)
+    if (node) this.rememberPushedNode(node)
+    if (this._queuedEditCommits) this._queuedEditCommits.delete(id)
+  }
+
+  launchQueuedEditCommit(id, session) {
+    const job = this._queuedEditCommits && this._queuedEditCommits.get(id)
+    if (!job || job.running || !session) return
+    job.running = true
+    const patch = {}
+    session.fields.forEach(field => {
+      if (Object.prototype.hasOwnProperty.call(session.draft, field)) patch[field] = session.draft[field]
+    })
+    const renderer = this.mindMap && this.mindMap.renderer
+    const node = renderer && renderer.findNodeByUid && renderer.findNodeByUid(session.uid)
+    if (node && node.getData && Object.prototype.hasOwnProperty.call(patch, 'text') && node.getData('text') !== patch.text) {
+      this.applyLocalNodeText(node, patch, patch.richText === true || session.kind === 'rich-text')
+    }
+    this.commitEditSession(id, patch, { keepQueued: true, skipUnrelatedInsertWait: true }).then(() => {
+      const after = this.editSessionManager.get(id)
+      const queued = this._queuedEditCommits && this._queuedEditCommits.get(id)
+      if (after && after.state === 'editing') {
+        if (queued) queued.running = false
+        this.scheduleQueuedEditFlush()
+        return
+      }
+      if (queued) this._queuedEditCommits.delete(id)
+    }).catch(err => {
+      const code = String((err && err.code) || '')
+      const after = this.editSessionManager.get(id)
+      const queued = this._queuedEditCommits && this._queuedEditCommits.get(id)
+      if (!after || after.state === 'conflict') {
+        if (this._queuedEditCommits) this._queuedEditCommits.delete(id)
+        return
+      }
+      if (queued) queued.running = false
+      if (
+        code === 'NODE_CREATE_NOT_CONFIRMED' ||
+        code === 'COLLAB_WRITE_UNAVAILABLE' ||
+        code === 'IME_COMPOSITION_ACTIVE'
+      ) {
+        this.scheduleQueuedEditRetry()
+        return
+      }
+      this.scheduleQueuedEditRetry()
+    })
+  }
+
+  async flushQueuedEditCommits() {
+    if (this._disposed) return
+    if (this._flushingQueuedEdits) {
+      this._queuedEditFlushAgain = true
+      return
+    }
+    this._flushingQueuedEdits = true
+    let waiting = false
+    try {
+      const entries = [...(this._queuedEditCommits || new Map()).entries()]
+      for (const [id, job] of entries) {
+        if (job.running) continue
+        let session = this.editSessionManager.get(id)
+        if (!session || session.state !== 'editing') {
+          this._queuedEditCommits.delete(id)
+          continue
+        }
+        if (this.isTombstonedUid(session.uid)) {
+          this.launchQueuedEditCommit(id, session)
+          continue
+        }
+        if (!this.editVersionsReady(session) && !this.hasServerNodeRow(session.uid)) {
+          await this.absorbDraftIntoPendingInsert(session)
+          session = this.editSessionManager.get(id) || session
+        }
+        if (!session || session.state !== 'editing') {
+          this._queuedEditCommits.delete(id)
+          continue
+        }
+        if (!this.editVersionsReady(session) && this.hasServerNodeRow(session.uid)) {
+          const snapshot = this.getEditSessionSnapshot(session.uid)
+          const snapshotReady = !!snapshot && Object.values(snapshot.fieldVersions || {}).some(version => Number(version) > 0)
+          if (snapshotReady && typeof this.editSessionManager.rebase === 'function') {
+            const rebased = this.editSessionManager.rebase(session.id, snapshot)
+            if (rebased) {
+              this.mindMap.emit('edit_session_draft_change', rebased)
+              session = rebased
+            }
+          }
+        }
+        if (!this.hasServerNodeRow(session.uid)) {
+          waiting = true
+          continue
+        }
+        if (
+          session.state === 'editing' &&
+          this.editVersionsReady(session) &&
+          this.editSessionManager.draftMatchesBase(session.id)
+        ) {
+          this.releaseQueuedEdit(id, session.uid)
+          continue
+        }
+        this.launchQueuedEditCommit(id, session)
+      }
+    } finally {
+      this._flushingQueuedEdits = false
+      if (this._queuedEditFlushAgain) {
+        this._queuedEditFlushAgain = false
+        this.scheduleQueuedEditFlush()
+      } else if (waiting) {
+        this.scheduleQueuedEditRetry()
+      }
     }
   }
 
@@ -2250,7 +2493,7 @@ class Cooperate {
       })
       if (commandUids.length) this.scheduleHttpTextSync()
     }
-    if (this.collabV2Adapter && (name === 'SET_NODE_TEXT' || name === 'SET_NODE_NOTE')) {
+    if (this.collabV2Adapter && !this.isApplyingRemote && (name === 'SET_NODE_TEXT' || name === 'SET_NODE_NOTE')) {
       const node = arguments[1]
       // 概要虚拟子树节点不进文本队列：它们由 generalization 通道整体提交。
       if (node && node.getData && !isGeneralizationScopeNode(node)) {
@@ -3299,6 +3542,7 @@ class Cooperate {
       }, revision, initialValues)
       if (initialized) this.mindMap.emit('edit_session_draft_change', initialized)
     })
+    this.scheduleQueuedEditFlush()
   }
 
   submitV2(type, payload) {

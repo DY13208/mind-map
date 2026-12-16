@@ -2256,7 +2256,7 @@ function createServer(authorization, { local = false, publicBaseUrl = '' } = {})
               .optional(),
             expected: z
               .record(z.any())
-              .describe(UPDATE_EXPECTED_HELP + ' move 另提供原 parent_uid/position，有明确 index 时提供 anchor_* + anchor_side=before|after 或 target_empty=true；delete 提供 subtree_token。')
+              .describe(UPDATE_EXPECTED_HELP + ' move 另提供原 parent_uid/position，有明确 index 时提供 anchor_* + anchor_side=before|after 或 target_empty=true。index 写在操作上，不能放进 expected；delete 提供 subtree_token。')
               .optional(),
             confirm_sop_change: z
               .boolean()

@@ -49,6 +49,7 @@ export default {
   inspectPackage: (kind, id) => http.get(`/${kind === 'folder' ? 'folders' : 'files'}/${enc(id)}/package`, { timeout: 60000 }),
   expandPackage: id => http.post(`/files/${enc(id)}/package/expand`, {}, { timeout: 120000 }),
   packageZip: (kind, id) => http.get(`/${kind === 'folder' ? 'folders' : 'files'}/${enc(id)}/package/zip`, { responseType: 'arraybuffer', timeout: 60000 }),
+  downloadFolder: id => http.get(`/folders/${enc(id)}/download`, { responseType: 'arraybuffer', timeout: 120000 }),
 
   // 文件夹
   // 懒加载：每次只取某个父文件夹的直接子级；parentId 为空表示根
@@ -59,6 +60,8 @@ export default {
   listFolderFiles: (id, { cursor, limit = 100 } = {}) =>
     http.get(`/folders/${enc(id)}/files`, { params: query({ cursor, limit }) }).then(d => pickList(d, 'files')),
   renameFolder: (id, name) => http.patch(`/folders/${enc(id)}`, { name }),
+  moveFolder: (id, name, parentId) => http.patch(`/folders/${enc(id)}`, { name, parentId: parentId || null }),
+  copyFolder: (id, parentId) => http.post(`/folders/${enc(id)}/copy`, { parentId: parentId || null }),
   deleteFolder: id => http.delete(`/folders/${enc(id)}`),
 
   // 文件
@@ -75,6 +78,8 @@ export default {
   createDirectLink: (id, body) => http.post(`/files/${enc(id)}/direct-links`, body),
   revokeDirectLink: (id, linkId) => http.delete(`/files/${enc(id)}/direct-links/${enc(linkId)}`),
   updateFile: (id, body) => http.patch(`/files/${enc(id)}`, body),
+  moveFile: (id, folderId) => http.patch(`/files/${enc(id)}`, { folderId: folderId || null }),
+  copyFile: (id, folderId) => http.post(`/files/${enc(id)}/copy`, { folderId: folderId || null }),
   deleteFile: id => http.delete(`/files/${enc(id)}`),
   // 后端变更请求要求 JSON Content-Type；axios 在没有请求体时会去掉它，所以必须带 {}
   reparseFile: id => http.post(`/files/${enc(id)}/reparse`, {}),

@@ -118,6 +118,18 @@ function createPackages(pool,storage,queue,config) {
     for(const e of entries.filter(e=>e.path.startsWith(info.skill.root))) { const path=e.path.slice(info.skill.root.length);if(e.directory)zip.folder(path);else zip.file(path,e.data) }
     return {name:info.skill.name+'.zip',buffer:await zip.generateAsync({type:'nodebuffer',compression:'DEFLATE'})}
   }
+  async function download(user,id) {
+    const entries=await load(user,'folder',id)
+    const folder=(await pool.query('select name from kb.folders where id=$1 and deleted_at is null',[id])).rows[0]
+    if(!folder)throw httpError(404,'missing')
+    const dirs=(await pool.query(`with recursive dirs as (
+      select id,''::text path from kb.folders where id=$1 and deleted_at is null
+      union all select c.id,d.path||c.name||'/' from kb.folders c join dirs d on c.parent_id=d.id where c.deleted_at is null
+    ) select id,path from dirs where path<>''`,[id])).rows
+    if(dirs.length>MAX_FILES)throw httpError(413,'package_too_large','最多支持 1000 个文件')
+    for(const dir of dirs) await access.requireRole(pool,user,'folder',dir.id,'viewer')
+    return folderArchive(folder.name, entries, dirs.map(dir=>safePath(dir.path.replace(/\/$/,''))))
+  }
   async function expand(user,id) {
     await access.requireRole(pool,user,'file',id,'editor')
     const archive=(await pool.query('select * from kb.files where id=$1 and deleted_at is null',[id])).rows[0]
@@ -148,6 +160,14 @@ function createPackages(pool,storage,queue,config) {
     await require('./admission').admitUploads(pool,queue,config).catch(()=>{})
     return result
   }
-  return {inspect,zip,expand}
+  return {inspect,zip,expand,download}
 }
-module.exports={safePath,archiveEntries,manifest,createPackages}
+async function folderArchive(name, entries, directories=[]) {
+  const base=String(name||'文件夹').replace(/[\\/:*?"<>|\u0000-\u001f]/g,'_').trim().slice(0,180)||'文件夹'
+  const zip=new JSZip()
+  zip.folder(base)
+  for(const dir of directories) zip.folder(base+'/'+dir)
+  for(const entry of entries) zip.file(base+'/'+entry.path, entry.data)
+  return {name:base+'.zip', buffer:await zip.generateAsync({type:'nodebuffer',compression:'DEFLATE'})}
+}
+module.exports={safePath,archiveEntries,manifest,createPackages,folderArchive}

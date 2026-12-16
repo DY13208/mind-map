@@ -9,10 +9,13 @@
           :all-selected="checkedFiles.length === files.length && files.length > 0"
           :indeterminate="checkedFiles.length > 0 && checkedFiles.length < files.length"
           show-delete
+          show-move
           :can-delete="true"
+          :can-move="true"
           @select-all="checkAllFiles"
           @clear="clearFinder"
           @exit="clearFinder"
+          @move="openMove(checkedFiles.slice())"
           @delete="remove(checkedFiles.slice())"
         />
         <div v-if="checkedFiles.length" class="kb-finder-batch">
@@ -36,8 +39,15 @@
             :can-back="navIndex > 0"
             :can-forward="navIndex < navStack.length - 1"
             :fetch-column="fetchColumn"
+            :folder-id="folderId"
+            :path="globalSearch.trim() ? [] : folderPath"
+            :path-from-root="pathFromRoot"
+            :can-paste="!!clip"
+            :cut-keys="cutKeys"
+            :clipboard-hint="clipboardHint"
             @update:query="onFinderQuery"
             @update:status="onFinderStatus"
+            @navigate-path="openPath"
             @back="stepNav(-1)"
             @forward="stepNav(1)"
             @open-folder="openChildFolder"
@@ -45,6 +55,7 @@
             @folder-acl="folder => openAcl({ type: 'folder', id: folder.id, name: folder.name })"
             @check="checkedFiles = $event"
             @command="onFinderCommand"
+            @transfer="onTransfer"
           >
             <template #column-preview="{ file }">
               <KnowledgeSourcePreview :key="file.id" :file="file" inline />
@@ -89,6 +100,7 @@
       <p class="kb-upload-footnote"><i class="el-icon-info" />关闭弹窗后上传仍会继续，请保持当前页面打开。</p>
     </el-dialog>
     <KbFolderNameDialog :visible.sync="nameVisible" :target="nameTarget" :parent-id="folderId" @saved="load" />
+    <KbMoveDialog :visible.sync="moveVisible" :files="moveFiles" @moved="onMoved" />
     <KbQuickLook :visible.sync="previewVisible" :file="previewFile" :files="previewFiles" @select="selectPreview" @parse="f => { previewVisible = false; go('parse', f) }" />
     <KbPackageDialog :visible.sync="packageVisible" :target="packageTarget" @expanded="load" />
     <KbPermissionDialog :visible.sync="aclVisible" :target="aclTarget" />
@@ -126,17 +138,18 @@ import mobileViewport from '@/utils/mobileViewport'
 import KbPackageDialog from '../components/KbPackageDialog.vue'
 import KbQuickLook from '../components/KbQuickLook.vue'
 import KbFolderNameDialog from '../components/KbFolderNameDialog.vue'
+import KbMoveDialog from '../components/KbMoveDialog.vue'
 import KnowledgeSourcePreview from '@/pages/Edit/components/KnowledgeSourcePreview.vue'
 // 文件夹和文件共用游标，每次追加 50 项；预取一批，滚动时再展示。
 // 搜索 300ms 防抖后走服务端；轮询只针对当前页中处于进行中状态的行（ids=...）。
 export default {
   name: 'KbFilesTab',
   mixins: [mobileViewport],
-  components: { KbFolderNameDialog, KbQuickLook, KbPackageDialog, KbUploadPanel, KbFinderBrowser, KbStateBlock, KbPermissionDialog, KbBatchPermissionDialog, KbBatchDrawer, KbDirectLinkDialog, KbShareDialog, BatchActionBar, KnowledgeSourcePreview },
+  components: { KbMoveDialog, KbFolderNameDialog, KbQuickLook, KbPackageDialog, KbUploadPanel, KbFinderBrowser, KbStateBlock, KbPermissionDialog, KbBatchPermissionDialog, KbBatchDrawer, KbDirectLinkDialog, KbShareDialog, BatchActionBar, KnowledgeSourcePreview },
   data() {
     const folderId = typeof this.$route.query.folder === 'string' ? this.$route.query.folder : ''
     return {
-      folderId, folderPath: [], childFolders: [], files: [], total: null, limit: DEFAULT_LIMIT, q: '', globalSearch: '', status: '',
+      folderId, folderPath: [], pathFromRoot: !folderId, childFolders: [], files: [], total: null, limit: DEFAULT_LIMIT, q: '', globalSearch: '', status: '',
       nextCursor: null, loadingMore: false, moreError: '', dragDepth: 0, loading: false, loaded: false, error: null, showUpload: false, uploadTheme: {},
       aclVisible: false, aclTarget: null, statuses: FILE_STATUS, reqSeq: 0, localActiveBatches: [],
       batchAclVisible: false, batchAclTargets: [],
@@ -144,6 +157,7 @@ export default {
       linkVisible: false, linkFile: null, shareVisible: false, shareTarget: null,
       packageVisible: false, packageTarget: null,
       previewVisible: false, previewFile: null, previewFiles: [], nameVisible: false, nameTarget: null,
+      moveVisible: false, moveFiles: [], downloadingFolder: '', clip: null, transferring: false,
       navStack: [{ id: folderId, path: [] }], navIndex: 0, historyLock: false
     }
   },
@@ -156,7 +170,19 @@ export default {
     hasActive() { return this.activeIds.length > 0 },
     // 批次视图放在路由 query 里（batches=1、batch=<id>），刷新后从后端重新读取，不依赖内存
     batchesVisible() { return this.$route.query.batches === '1' || !!this.$route.query.batch },
-    batchId() { const v = this.$route.query.batch; return typeof v === 'string' && /^[0-9a-f-]{36}$/i.test(v) ? v : '' }
+    batchId() { const v = this.$route.query.batch; return typeof v === 'string' && /^[0-9a-f-]{36}$/i.test(v) ? v : '' },
+    cutKeys() {
+      if (!this.clip || this.clip.mode !== 'cut') return []
+      return this.clip.items.map(item => item.kind + ':' + item.id)
+    },
+    clipboardHint() {
+      if (!this.clip || !this.clip.items.length) return ''
+      const label = this.clip.mode === 'cut' ? '已剪切' : '已复制'
+      return `${label} ${this.clip.items.length} 项，Ctrl+V 粘贴`
+    },
+    shortcutBlocked() {
+      return this.previewVisible || this.aclVisible || this.nameVisible || this.packageVisible || this.batchAclVisible || this.linkVisible || this.shareVisible || this.moveVisible || this.showUpload || this.batchesVisible
+    }
   },
   watch: {
     '$route.query.folder'(id) {
@@ -174,7 +200,10 @@ export default {
     this.loadLinkedFolderPath()
     this.load()
   },
-  mounted() { document.addEventListener('paste', this.onBrowserPaste) },
+  mounted() {
+    document.addEventListener('paste', this.onBrowserPaste)
+    document.addEventListener('keydown', this.onBrowserKeydown)
+  },
   activated() { this.pasteActive = true; if (this.hasActive) this.poller.start() },
   deactivated() { this.pasteActive = false; this.dragDepth = 0; this.poller.stop() },
   beforeDestroy() {
@@ -182,6 +211,7 @@ export default {
     if (this.browserController) this.browserController.abort()
     this.pasteActive = false
     document.removeEventListener('paste', this.onBrowserPaste)
+    document.removeEventListener('keydown', this.onBrowserKeydown)
     this.poller.stop()
     clearTimeout(this.timer)
   },
@@ -213,14 +243,25 @@ export default {
     },
     async loadLinkedFolderPath() {
       const id = this.folderId
-      this.folderPath = []
-      if (!id) return
-      try {
-        const folder = await kbApi.getFolder(id)
-        if (this.folderId === id) this.folderPath = [{ id: folder.id, name: folder.name }]
-      } catch (error) {
-        // File listing supplies the normal access/deletion error state.
-        if (this.folderId === id) this.folderPath = [{ id, name: '挂载文件夹' }]
+      if (!id) { this.folderPath = []; this.pathFromRoot = true; return }
+      this.pathFromRoot = false
+      const path = []
+      const seen = new Set()
+      let current = id
+      while (current && !seen.has(current) && path.length < 32) {
+        seen.add(current)
+        let folder
+        try { folder = await kbApi.getFolder(current) } catch (error) { break }
+        if (this.folderId !== id) return
+        path.unshift({ id: folder.id, name: folder.name })
+        this.folderPath = path.slice()
+        this.pathFromRoot = !folder.parentId
+        this.rememberNav(id, this.folderPath)
+        current = folder.parentId || ''
+      }
+      if (this.folderId === id && !path.length) {
+        this.folderPath = [{ id, name: '挂载文件夹' }]
+        this.pathFromRoot = false
       }
     },
     rememberNav(id, path) {
@@ -245,6 +286,15 @@ export default {
       this.folderId = item.id
       this.$nextTick(() => { this.historyLock = false })
     },
+    openPath(path) {
+      const next = (path || []).map(item => ({ id: item.id, name: item.name }))
+      const id = next.length ? next[next.length - 1].id : ''
+      if (id === (this.folderId || '') && next.length === this.folderPath.length) return
+      this.folderPath = next
+      if (!id) this.pathFromRoot = true
+      this.rememberNav(id, next)
+      this.folderId = id
+    },
     openChildFolder(folder, parents = []) {
       const path = this.folderPath.concat(parents.concat(folder).map(item => ({ id: item.id, name: item.name })))
       this.folderPath = path
@@ -258,17 +308,49 @@ export default {
       if (command === 'search' && kind === 'folder') { this.$emit('navigate', { tab: 'search', query: { folder: file.id, fileName: file.name } }); return }
       if (command === 'parse') { this.go('parse', file); return }
       if (command === 'package') { this.packageTarget = { kind, id: file.id }; this.packageVisible = true; return }
+      if (kind === 'folder' && command === 'download') return this.downloadFolder(file)
+      if (command === 'copy' || command === 'cut') return this.holdClipboard(command === 'cut' ? 'cut' : 'copy', { kind, raw: file })
+      if (command === 'paste') return this.pasteClipboard(kind === 'folder' ? file.id : this.folderId)
       if (kind === 'folder' && command === 'rename') return this.renameFolder(file)
       if (kind === 'folder' && command === 'delete') return this.deleteFolder(file)
       if (command === 'data') this.go('data', file)
       else if (command === 'acl') this.openAcl({ type: 'file', id: file.id, name: file.name || file.fileName })
       else if (command === 'reparse') this.reparse([file])
+      else if (command === 'move') this.openMove([file])
       else if (command === 'delete') this.remove([file])
       else if (command === 'direct-link') { this.linkFile = file; this.linkVisible = true }
       else if (command === 'share') { this.shareTarget = { kind: kind === 'folder' ? 'folder' : 'file', id: file.id, name: file.name || file.fileName }; this.shareVisible = true }
     },
     createFolder() { this.nameTarget = null; this.nameVisible = true },
+    openMove(list) {
+      const files = (list || []).filter(file => file && file.id)
+      if (!files.length) return
+      this.moveFiles = files
+      this.moveVisible = true
+    },
+    onMoved() { this.clearFinder(); this.load() },
     renameFolder(folder) { this.nameTarget = { id: folder.id, name: folder.name }; this.nameVisible = true },
+    async downloadFolder(folder) {
+      if (!folder || !folder.id || this.downloadingFolder) return
+      this.downloadingFolder = folder.id
+      const name = String(folder.name || '文件夹').replace(/[\\/:*?"<>|]/g, '_').trim().slice(0, 180) || '文件夹'
+      try {
+        this.$message.info('正在打包文件夹…')
+        const bytes = await kbApi.downloadFolder(folder.id)
+        const url = URL.createObjectURL(new Blob([bytes], { type: 'application/zip' }))
+        const link = document.createElement('a')
+        link.href = url
+        link.download = name + '.zip'
+        document.body.appendChild(link)
+        link.click()
+        link.remove()
+        setTimeout(() => URL.revokeObjectURL(url), 1500)
+      } catch (e) {
+        this.$message.error((e && e.message) || '下载失败')
+      } finally {
+        this.downloadingFolder = ''
+      }
+    },
     async deleteFolder(folder) {
       try {
         await this.$confirm(`确定删除文件夹「${folder.name}」？`, '删除文件夹', { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' })
@@ -384,13 +466,107 @@ export default {
       this.receiveUpload({ files, scan }).catch(e => this.$message.error(e.message || '上传失败'))
     },
     onBrowserPaste(event) {
-      if (!this.pasteActive || this.previewVisible || this.aclVisible || this.nameVisible || this.packageVisible || this.batchAclVisible || this.linkVisible || this.shareVisible) return
+      if (!this.pasteActive || this.shortcutBlocked) return
       const target = event.target
-      if (target && target.closest && target.closest('input, textarea, [contenteditable="true"], [role="textbox"]')) return
+      if (target && target.closest && target.closest('input, textarea, [contenteditable="true"], [role="textbox"], .el-dialog, .el-message-box')) return
       const files = Array.from((event.clipboardData && event.clipboardData.files) || [])
-      if (!files.length) return
-      event.preventDefault()
-      this.receiveUpload({ files }).catch(e => this.$message.error(e.message || '上传失败'))
+      if (files.length) {
+        event.preventDefault()
+        this.receiveUpload({ files }).catch(e => this.$message.error(e.message || '上传失败'))
+        return
+      }
+      if (this.clip && this.clip.items.length) {
+        event.preventDefault()
+        this.pasteClipboard(this.folderId)
+      }
+    },
+    onBrowserKeydown(event) {
+      if (!this.pasteActive || this.shortcutBlocked || event.repeat) return
+      const target = event.target
+      if (!target || !target.closest || !this.$el || !this.$el.contains(target)) return
+      if (target.closest('input, textarea, [contenteditable="true"], [role="textbox"], .el-dialog, .el-message-box')) return
+      if (event.key === 'Escape' && this.clip && this.clip.mode === 'cut') {
+        this.clip = null
+        return
+      }
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return
+      const key = String(event.key || '').toLowerCase()
+      if (key === 'c') { event.preventDefault(); this.holdClipboard('copy') }
+      else if (key === 'x') { event.preventDefault(); this.holdClipboard('cut') }
+    },
+    clipOf(kind, raw) {
+      if (!raw || !raw.id) return null
+      return {
+        kind,
+        id: raw.id,
+        name: kind === 'folder' ? (raw.name || '未命名文件夹') : (raw.name || raw.fileName || '未命名文件'),
+        folderId: raw.folderId || null,
+        parentId: raw.parentId || null
+      }
+    },
+    clipboardItems(forced) {
+      const checked = this.checkedFiles || []
+      if (forced) {
+        if (forced.kind === 'file' && checked.some(file => file.id === forced.raw.id)) return checked.map(file => this.clipOf('file', file)).filter(Boolean)
+        const one = this.clipOf(forced.kind, forced.raw)
+        return one ? [one] : []
+      }
+      const selected = this.$refs.finder && this.$refs.finder.selected
+      if (selected && selected.kind === 'file' && checked.some(file => file.id === selected.id)) return checked.map(file => this.clipOf('file', file)).filter(Boolean)
+      if (selected) {
+        const one = this.clipOf(selected.kind, selected.raw)
+        return one ? [one] : []
+      }
+      return checked.map(file => this.clipOf('file', file)).filter(Boolean)
+    },
+    holdClipboard(mode, forced) {
+      const items = this.clipboardItems(forced)
+      if (!items.length) { this.$message.info('先选择要操作的文件或文件夹'); return }
+      if (items.length > 100) { this.$message.warning('一次最多处理 100 项'); return }
+      this.clip = { mode, items }
+      this.$message.success(mode === 'cut' ? `已剪切 ${items.length} 项` : `已复制 ${items.length} 项`)
+    },
+    pasteClipboard(destId) {
+      if (!this.clip || !this.clip.items.length) return
+      this.placeItems(this.clip.items, destId || null, this.clip.mode === 'cut' ? 'move' : 'copy', true)
+    },
+    onTransfer({ items, destId }) {
+      this.placeItems(items, destId || null, 'move')
+    },
+    async placeItems(items, destId, mode, fromClipboard) {
+      if (this.transferring) return
+      const dest = destId || null
+      const list = (items || []).filter(item => item && item.id)
+      if (list.length > 100) { this.$message.warning('一次最多处理 100 项'); return }
+      const pending = list.filter(item => {
+        if (item.kind === 'folder' && item.id === dest) return false
+        if (mode === 'move') {
+          const current = item.kind === 'folder' ? item.parentId : item.folderId
+          if (String(current || '') === String(dest || '')) return false
+        }
+        return true
+      })
+      if (!pending.length) {
+        this.$message.info(mode === 'copy' ? '没有可复制的项目' : '已在此文件夹')
+        return
+      }
+      this.transferring = true
+      const results = await Promise.allSettled(pending.map(item => (
+        item.kind === 'folder'
+          ? (mode === 'copy' ? kbApi.copyFolder(item.id, dest) : kbApi.moveFolder(item.id, item.name, dest))
+          : (mode === 'copy' ? kbApi.copyFile(item.id, dest) : kbApi.moveFile(item.id, dest))
+      )))
+      this.transferring = false
+      const failed = results.filter(item => item.status === 'rejected')
+      const verb = mode === 'copy' ? '复制' : '移动'
+      if (!failed.length && fromClipboard && mode === 'move') this.clip = null
+      if (failed.length) {
+        const reason = failed[0].reason
+        this.$message.error(failed.length === pending.length ? ((reason && reason.message) || `${verb}失败`) : `${failed.length} 项未能${verb}：${(reason && reason.message) || '请重试'}`)
+      } else {
+        this.$message.success(pending.length > 1 ? `已${verb} ${pending.length} 项` : `已${verb}`)
+      }
+      if (failed.length < pending.length) { this.clearFinder(); this.load() }
     },
     // 每次最多刷新 50 个进行中的文件，避免滚动加载后超出 API 的 ids 上限。
     async refreshActive() {

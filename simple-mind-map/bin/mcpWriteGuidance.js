@@ -40,6 +40,19 @@ function buildWriteGuidance(error = {}, context = {}) {
   if (code === 'MCP_DIRECT_UNAVAILABLE') {
     const rawReason = error.details && error.details.fallbackReason
     const fallbackReason = FALLBACK_REASONS.has(rawReason) ? rawReason : null
+    const rejection = readShapeRejection(error.details && error.details.rejection)
+    if (fallbackReason === 'direct_policy_unsupported' && rejection) {
+      return {
+        reason: 'invalid_parameter',
+        fallback_reason: fallbackReason,
+        operation_index: rejection.operationIndex,
+        field: rejection.field,
+        rejection: rejection.code,
+        next_action: 'correct_and_resubmit',
+        auto_retry_allowed: false,
+        message: `${rejection.message} 这是参数问题，批量通道可用。按该字段改正后再提交这一批，不要原样重试，也不要改用单项工具。`
+      }
+    }
     return {
       reason: 'capability_unavailable',
       ...(typeof fallbackReason === 'string' ? { fallback_reason: fallbackReason } : {}),
@@ -77,7 +90,7 @@ function buildWriteGuidance(error = {}, context = {}) {
     ...(!conflict && context.nextCall ? { next_call: context.nextCall } : {}),
     message: conflict
       ? '节点标识或并发基线不匹配；报告冲突并等待用户指示，不得读取最新条件覆盖旧内容。'
-      : `${nested ? '检测到嵌套 __fv；' : ''}${required.length ? `expected 需要完整键名 ${required.map(key => JSON.stringify(key)).join('、')}；` : ''}${isUpdate ? '"__fv.text" 等是完整 JSON 键名，不可拆为嵌套对象。按所改字段组使用查询返回的条件，base_revision 不能替代字段版本；' : moving ? '指定 index 时提供 anchor_* 与 anchor_side，或 target_empty=true；' : deleting ? '删除前按 UID 查询自身并请求 include_subtree_token=true；' : '核对失败项目和对应工具的并发条件；'}报告问题并等待用户指示，不自动换基线重写。`
+      : `${nested ? '检测到嵌套 __fv；' : ''}${required.length ? `expected 需要完整键名 ${required.map(key => JSON.stringify(key)).join('、')}；` : ''}${isUpdate ? '"__fv.text" 等是完整 JSON 键名，不可拆为嵌套对象。按所改字段组使用查询返回的条件，base_revision 不能替代字段版本；' : moving ? '指定 index 时，index 写在操作上；expected 提供 anchor_* 与 anchor_side，或 target_empty=true。index 不能放进 expected；' : deleting ? '删除前按 UID 查询自身并请求 include_subtree_token=true；' : '核对失败项目和对应工具的并发条件；'}报告问题并等待用户指示，不自动换基线重写。`
   }
 }
 
@@ -92,6 +105,25 @@ function decorateBatchResult(data, context = {}) {
       return guidance ? { ...item, guidance } : item
     })
   }
+}
+
+function readShapeRejection(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const operationIndex = value.operationIndex == null ? null : Number(value.operationIndex)
+  const field = typeof value.field === 'string' ? value.field : ''
+  const code = typeof value.code === 'string'
+    ? value.code
+    : typeof value.rejection === 'string' ? value.rejection : ''
+  const message = typeof value.message === 'string'
+    ? value.message.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 240)
+    : ''
+  if (
+    (operationIndex != null && (!Number.isInteger(operationIndex) || operationIndex < 0 || operationIndex > 99)) ||
+    !/^[A-Za-z0-9_.]{1,80}$/.test(field) ||
+    !/^[a-z0-9_]{1,40}$/.test(code) ||
+    !message
+  ) return null
+  return { operationIndex, field, code, message }
 }
 
 module.exports = { buildNodeWriteHints, buildWriteGuidance, decorateBatchResult }
