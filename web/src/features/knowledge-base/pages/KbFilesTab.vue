@@ -77,29 +77,29 @@
               <button type="button" class="kb-finder-tool" aria-label="批次任务" title="批次任务" @click="openBatches('')"><i class="el-icon-files" /></button>
             </template>
             <template slot="primary-action">
-              <button type="button" class="kb-finder-tool kb-finder-tool--primary" @click="showUpload = true"><span>上传</span></button>
+              <button type="button" class="kb-finder-tool kb-finder-tool--primary" @click="openUpload()"><span>上传</span></button>
             </template>
           </KbFinderBrowser>
         </KbStateBlock>
       </div>
     </section>
-    <el-dialog :visible.sync="showUpload" :style="uploadTheme" title="上传文件" width="min(720px, 94vw)" top="10vh" append-to-body :close-on-click-modal="false" custom-class="kb-upload-dialog" @open="syncUploadTheme">
+    <el-dialog :visible.sync="showUpload" :style="uploadTheme" title="上传文件" width="min(720px, 94vw)" top="10vh" append-to-body :close-on-click-modal="false" custom-class="kb-upload-dialog" @open="syncUploadTheme" @closed="uploadFolderId = null">
       <div slot="title" class="kb-upload-heading"><span class="kb-upload-heading-icon"><i class="el-icon-upload2" /></span><div><strong>上传文件</strong><p>添加文档、代码或技能资料</p></div></div>
-      <div class="kb-upload-destination"><i class="el-icon-folder-opened" /><span>保存至</span><strong>{{ folderPath.length ? folderPath[folderPath.length - 1].name : '全部文件' }}</strong></div>
+      <div class="kb-upload-destination"><i class="el-icon-folder-opened" /><span>保存至</span><strong>{{ uploadDestination }}</strong></div>
         <KbUploadPanel
           ref="upload"
-          :folder-id="folderId"
-          :folder-label="folderPath.length ? folderPath[folderPath.length - 1].name : '全部文件（根目录）'"
+          :folder-id="uploadFolderId != null ? uploadFolderId : folderId"
+          :folder-label="uploadDestination"
           class="kb-upload-wrap"
-          @folders-changed="load"
-          @uploaded="load"
+          @folders-changed="onLibraryChanged"
+          @uploaded="onLibraryChanged"
           @open-batches="openBatches('')"
           @open-batch="openBatches"
           @batch-changed="onBatchChanged"
         />
       <p class="kb-upload-footnote"><i class="el-icon-info" />关闭弹窗后上传仍会继续，请保持当前页面打开。</p>
     </el-dialog>
-    <KbFolderNameDialog :visible.sync="nameVisible" :target="nameTarget" :parent-id="folderId" @saved="load" />
+    <KbFolderNameDialog :visible.sync="nameVisible" :target="nameTarget" :parent-id="nameParentId != null ? nameParentId : folderId" @saved="onLibraryChanged" />
     <KbMoveDialog :visible.sync="moveVisible" :files="moveFiles" @moved="onMoved" />
     <KbQuickLook :visible.sync="previewVisible" :file="previewFile" :files="previewFiles" @select="selectPreview" @parse="f => { previewVisible = false; go('parse', f) }" />
     <KbPackageDialog :visible.sync="packageVisible" :target="packageTarget" @expanded="load" />
@@ -156,7 +156,8 @@ export default {
       checkedFiles: [],
       linkVisible: false, linkFile: null, shareVisible: false, shareTarget: null,
       packageVisible: false, packageTarget: null,
-      previewVisible: false, previewFile: null, previewFiles: [], nameVisible: false, nameTarget: null,
+      previewVisible: false, previewFile: null, previewFiles: [], nameVisible: false, nameTarget: null, nameParentId: null,
+      uploadFolderId: null, uploadFolderLabel: '', libraryParentId: '',
       moveVisible: false, moveFiles: [], downloadingFolder: '', clip: null, transferring: false,
       navStack: [{ id: folderId, path: [] }], navIndex: 0, historyLock: false
     }
@@ -164,6 +165,10 @@ export default {
   computed: {
     finderTitle() {
       if (this.globalSearch.trim()) return '搜索：' + this.globalSearch.trim()
+      return this.folderPath.length ? this.folderPath[this.folderPath.length - 1].name : '全部文件'
+    },
+    uploadDestination() {
+      if (this.uploadFolderId != null) return this.uploadFolderLabel || '当前文件夹'
       return this.folderPath.length ? this.folderPath[this.folderPath.length - 1].name : '全部文件'
     },
     activeIds() { return this.files.filter(f => ACTIVE_STATUSES.includes(f.status)).map(f => f.id) },
@@ -304,7 +309,21 @@ export default {
     fetchColumn(id, cursor, signal) {
       return kbApi.listBrowser({ folderId: id, cursor, limit: this.limit, signal })
     },
-    onFinderCommand({ command, file, kind }) {
+    onFinderCommand({ command, file, kind, folderId, folderName }) {
+      if (kind === 'background') {
+        const parent = folderId || this.folderId || ''
+        if (command === 'new-folder') {
+          this.nameTarget = null
+          this.nameParentId = parent
+          this.libraryParentId = parent
+          this.nameVisible = true
+          return
+        }
+        if (command === 'upload') return this.openUpload(parent, folderName)
+        if (command === 'paste') return this.pasteClipboard(parent)
+        if (command === 'refresh') return this.load()
+        return
+      }
       if (command === 'search' && kind === 'folder') { this.$emit('navigate', { tab: 'search', query: { folder: file.id, fileName: file.name } }); return }
       if (command === 'parse') { this.go('parse', file); return }
       if (command === 'package') { this.packageTarget = { kind, id: file.id }; this.packageVisible = true; return }
@@ -321,7 +340,19 @@ export default {
       else if (command === 'direct-link') { this.linkFile = file; this.linkVisible = true }
       else if (command === 'share') { this.shareTarget = { kind: kind === 'folder' ? 'folder' : 'file', id: file.id, name: file.name || file.fileName }; this.shareVisible = true }
     },
-    createFolder() { this.nameTarget = null; this.nameVisible = true },
+    createFolder() { this.nameTarget = null; this.nameParentId = null; this.libraryParentId = this.folderId || ''; this.nameVisible = true },
+    openUpload(folderId, label) {
+      this.uploadFolderId = folderId == null ? null : folderId
+      this.uploadFolderLabel = label || ''
+      this.libraryParentId = folderId == null ? (this.folderId || '') : folderId
+      this.showUpload = true
+    },
+    onLibraryChanged() {
+      const parent = this.libraryParentId
+      this.libraryParentId = ''
+      this.load()
+      if (parent && this.$refs.finder && parent !== (this.folderId || '')) this.$refs.finder.reloadColumnFolder(parent)
+    },
     openMove(list) {
       const files = (list || []).filter(file => file && file.id)
       if (!files.length) return
@@ -329,7 +360,7 @@ export default {
       this.moveVisible = true
     },
     onMoved() { this.clearFinder(); this.load() },
-    renameFolder(folder) { this.nameTarget = { id: folder.id, name: folder.name }; this.nameVisible = true },
+    renameFolder(folder) { this.nameTarget = { id: folder.id, name: folder.name }; this.nameParentId = null; this.nameVisible = true },
     async downloadFolder(folder) {
       if (!folder || !folder.id || this.downloadingFolder) return
       this.downloadingFolder = folder.id

@@ -1,3 +1,13 @@
+export function finderBackgroundActions(options = {}) {
+  return [
+    ['new-folder', '新建文件夹'],
+    ['upload', '上传文件'],
+    ['sep'],
+    ...(options.canPaste ? [['paste', '粘贴', 'Ctrl+V']] : []),
+    ['refresh', '刷新']
+  ]
+}
+
 export function finderActions(entry, options = {}) {
   if (!entry) return []
   const paste = options.canPaste ? [['paste', '粘贴']] : []

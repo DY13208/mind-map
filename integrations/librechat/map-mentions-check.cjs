@@ -3,7 +3,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const http = require('node:http')
-const { mentionAt, nativeQuery, outlineNodes, referenceText, chatRequest } = require('./map-mentions.js')
+const { mentionAt, nativeQuery, outlineNodes, referenceText, chatRequest, modelKeyRequest } = require('./map-mentions.js')
 
 test('WCPD namespace ignores letter case and leaves other mentions and draft text alone', () => {
   assert.equal(mentionAt('@模型', 3), null)
@@ -24,6 +24,16 @@ test('WCPD namespace ignores letter case and leaves other mentions and draft tex
   assert.equal(chatRequest('/api/agents/chat/stream/123', 'GET'), false)
 })
 
+test('model key replacement accepts one visible token and keeps it out of the request shape name', () => {
+  assert.equal(modelKeyRequest('  short '), null)
+  assert.equal(modelKeyRequest('sk-has space'), null)
+  assert.equal(modelKeyRequest('sk-line\nbreak'), null)
+  const request = modelKeyRequest('  sk-test-key-value ')
+  assert.equal(request.ops[0].entry.name, 'DeepSeek')
+  assert.equal(request.ops[0].entry.apiKey, 'sk-test-key-value')
+  assert.equal(JSON.stringify(request).includes('user_provided'), false)
+})
+
 test('references preserve exact room and node identities for duplicate names', () => {
   const nodes = outlineNodes('# 根节点  [root]\n- 分支  [n1]\n  - 叶子  [n2]')
   assert.equal(nodes[2].uid, 'n2')
@@ -35,7 +45,7 @@ test('references preserve exact room and node identities for duplicate names', (
 
 test('browser search, native @ compatibility, scoped send and failed-send recovery', async t => {
   const { chromium } = require('../../simple-mind-map/node_modules/playwright')
-  const requests = [], searches = []
+  const requests = [], searches = [], keyWrites = []
   let failSend = false
   const script = fs.readFileSync(path.join(__dirname, 'map-mentions.js'))
   const server = http.createServer(async (req, res) => {
@@ -47,6 +57,16 @@ test('browser search, native @ compatibility, scoped send and failed-send recove
       res.end(JSON.stringify({ list: [{ roomKey: 'room-a', title: '项目计划' }, { roomKey: 'room-b', title: '项目计划' }] })); return
     }
     if (url.pathname === '/api/files/room-b/outline') { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ outline: '# 根节点  [root]\n- 目标节点  [node-b]' })); return }
+    if (url.pathname === '/ai-workspace/api/admin/config/role/__base__' && req.method === 'GET') {
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify({ overrides: { endpoints: { custom: [{ name: 'DeepSeek', apiKeyPreview: 'sk-…9999' }] } } })); return
+    }
+    if (url.pathname === '/ai-workspace/api/admin/config/role/__base__/changes' && req.method === 'POST') {
+      const chunks = []; for await (const chunk of req) chunks.push(chunk)
+      keyWrites.push(JSON.parse(Buffer.concat(chunks).toString()))
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify({ config: { overrides: { endpoints: { custom: [{ name: 'DeepSeek', apiKeyPreview: 'sk-…abcd', apiKey: 'should-not-show' }] } } } })); return
+    }
     if (url.pathname === '/ai-workspace/api/agents/chat/DeepSeek') {
       const chunks = []; for await (const chunk of req) chunks.push(chunk)
       requests.push(JSON.parse(Buffer.concat(chunks).toString()))
@@ -109,5 +129,43 @@ test('browser search, native @ compatibility, scoped send and failed-send recove
   await page.getByRole('button', { name: '引用 WCPD', exact: true }).click()
   assert.equal(await area.inputValue(), '前面的要求 @WCPD ')
   assert.equal(await area.evaluate(e => e.selectionStart), (await area.inputValue()).length)
+  assert.deepEqual(errors, [])
+  await page.evaluate(() => {
+    const dialog = document.createElement('div')
+    dialog.setAttribute('role', 'dialog')
+    dialog.style.cssText = 'position:fixed;left:80px;top:40px;width:720px;height:480px'
+    const title = document.createElement('h2')
+    title.textContent = '设置'
+    const search = document.createElement('input')
+    search.placeholder = 'Search settings'
+    const about = document.createElement('button')
+    about.type = 'button'
+    about.textContent = '关于'
+    about.style.cssText = 'position:absolute;left:24px;top:280px;width:180px;height:36px'
+    const icon = document.createElement('span')
+    icon.style.webkitMask = 'url(/assets/langfuse-icon-monochrome.svg) center / contain no-repeat'
+    icon.style.mask = icon.style.webkitMask
+    dialog.append(title, search, about, icon)
+    document.body.append(dialog)
+  })
+  const modelKey = page.getByRole('button', { name: '模型密钥', exact: true })
+  await modelKey.waitFor()
+  await page.waitForFunction(() => {
+    const icon = document.querySelector('span[style*="langfuse"]')
+    const mask = icon && (icon.style.mask || icon.style.webkitMask)
+    return !!mask && mask.includes('/ai-workspace/assets/langfuse-icon-monochrome.svg')
+  })
+  await modelKey.click()
+  const keyStatus = page.locator('.wcpd-model-key-panel [role=status]')
+  await keyStatus.filter({ hasText: 'sk-…9999' }).waitFor()
+  await page.getByLabel('新的 API Key').fill('sk-replaced-secret')
+  const saved = page.waitForResponse(response => response.url().includes('/config/role/__base__/changes'))
+  await page.getByRole('button', { name: '保存', exact: true }).click()
+  await saved
+  assert.equal(keyWrites[0].ops[0].entry.apiKey, 'sk-replaced-secret')
+  const status = await keyStatus.innerText()
+  assert.match(status, /sk-…abcd/)
+  assert.equal(status.includes('sk-replaced-secret'), false)
+  assert.equal(status.includes('should-not-show'), false)
   assert.deepEqual(errors, [])
 })

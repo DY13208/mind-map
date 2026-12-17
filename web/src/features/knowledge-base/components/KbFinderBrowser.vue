@@ -118,7 +118,7 @@
       </template>
     </nav>
 
-    <div class="finderBody" :aria-busy="loading ? 'true' : 'false'">
+    <div class="finderBody" :aria-busy="loading ? 'true' : 'false'" @contextmenu.prevent="onBackgroundContext">
       <div v-if="!shown.length" class="finderEmpty">{{ emptyLabel }}</div>
 
       <div v-else-if="view === 'icons'" class="finderIcons" role="listbox" aria-label="文件" @click.self="select(null)">
@@ -232,7 +232,7 @@
       </div>
 
       <div v-else class="finderGallery">
-        <div class="finderStage" @contextmenu.prevent="active && showContext($event, active)">
+        <div class="finderStage" @contextmenu.prevent="onStageContext">
           <FinderFolder v-if="active && active.kind === 'folder'" large />
           <FinderFile v-else-if="active" :name="active.name" large />
         </div>
@@ -281,14 +281,14 @@
       <span v-if="checked.length"> · 已勾选 {{ checked.length }} 个文件</span>
       <el-button v-if="selected" type="text" size="mini" aria-label="更多文件操作" @click="showContext($event, selected)">更多操作</el-button>
     </div>
-    <KbContextMenu v-if="menu" :key="menu.key" :x="menu.x" :y="menu.y" :items="menuItems" @close="closeContext" @command="contextCommand" />
+    <KbContextMenu v-if="menu" :key="menu.key" :x="menu.x" :y="menu.y" :items="menuItems" :label="menu.background ? '文件夹操作' : '文件操作'" @close="closeContext" @command="contextCommand" />
   </div>
 </template>
 
 <script>
 import KbStatusTag from './KbStatusTag.vue'
 import KbContextMenu from './KbContextMenu.vue'
-import { finderActions } from '../utils/finderActions'
+import { finderActions, finderBackgroundActions } from '../utils/finderActions'
 import { FILE_STATUS } from '../constants/status'
 import { formatSize, formatTime } from '../utils/format'
 
@@ -427,7 +427,10 @@ export default {
     }
   },
   computed: {
-    menuItems() { return finderActions(this.menu && this.menu.entry, { canPaste: this.canPaste }) },
+    menuItems() {
+      if (this.menu && this.menu.background) return finderBackgroundActions({ canPaste: this.canPaste })
+      return finderActions(this.menu && this.menu.entry, { canPaste: this.canPaste })
+    },
     entries() {
       return this.folders.map(folder => this.decorate('folder', folder))
         .concat(this.files.map(file => this.decorate('file', file)))
@@ -563,11 +566,75 @@ export default {
     },
     showContext(event, entry) {
       this.select(entry)
+      this.openContext(event, entry)
+    },
+    openContext(event, entry) {
       const rect = event.currentTarget.getBoundingClientRect()
       this.menu = { entry, key: ++this.menuSequence, x: event.clientX || rect.left, y: event.clientY || rect.bottom }
     },
+    onStageContext(event) {
+      if (!this.active) return
+      event.stopPropagation()
+      this.showContext(event, this.active)
+    },
+    onBackgroundContext(event) {
+      const target = event.target
+      if (target && target.closest) {
+        if (target.closest('.finderPreview') && this.columnPreview) {
+          this.openContext(event, this.columnPreview)
+          return
+        }
+        if (target.closest('.finderInfo') && this.active) {
+          this.openContext(event, this.active)
+          return
+        }
+      }
+      const column = target && target.closest && target.closest('.finderColumn')
+      const index = column ? Number(column.dataset.columnIndex) || 0 : 0
+      let folderId = this.folderId || ''
+      let folderName = this.title
+      if (index > 0) {
+        const panel = this.columnPanels[index - 1]
+        if (panel && panel.folder) {
+          folderId = panel.folder.id || ''
+          folderName = panel.folder.name || folderName
+        }
+      }
+      this.menu = {
+        entry: null,
+        background: true,
+        folderId,
+        folderName,
+        key: ++this.menuSequence,
+        x: event.clientX,
+        y: event.clientY
+      }
+    },
     closeContext() { this.menu = null; this.$nextTick(() => this.$el.focus({ preventScroll: true })) },
-    contextCommand(command) { const entry = this.menu && this.menu.entry; this.closeContext(); this.run(command, entry) },
+    contextCommand(command) {
+      const menu = this.menu
+      this.closeContext()
+      if (menu && menu.background) {
+        if (command === 'refresh' && menu.folderId && menu.folderId !== (this.folderId || '')) {
+          this.reloadColumnFolder(menu.folderId)
+          return
+        }
+        this.$emit('command', { command, kind: 'background', folderId: menu.folderId || '', folderName: menu.folderName || '' })
+        return
+      }
+      this.run(command, menu && menu.entry)
+    },
+    reloadColumnFolder(folderId) {
+      const id = String(folderId || '')
+      if (!id || id === String(this.folderId || '')) return
+      const panel = this.columnPanels.find(item => item.folder && String(item.folder.id) === id)
+      if (!panel) return
+      panel.controller && panel.controller.abort()
+      panel.entries = []
+      panel.cursor = ''
+      panel.error = ''
+      this.loadColumn(panel)
+    },
     decorate(kind, raw) {
       const entry = {
         kind, raw, id: raw.id, key: kind + ':' + raw.id,

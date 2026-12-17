@@ -39,6 +39,11 @@
     })
     return text.trimEnd() + '\n\n引用 WCPD：\n' + links.join('\n') + '\n\n请先通过 WCPD 工具读取引用的最新内容，按链接中的 room 和 node 精确定位。本次修改范围仅限以上引用；节点引用按标注决定是否包含子节点。修改前展示方案并确认；若需修改其他 WCPD 或范围，先向我说明并取得确认。'
   }
+  function modelKeyRequest(apiKey) {
+    const value = String(apiKey || '').trim()
+    if (!/^[\x21-\x7e]{8,500}$/.test(value)) return null
+    return { ops: [{ op: 'upsertEntry', fieldPath: 'endpoints.custom', entry: { name: 'DeepSeek', apiKey: value } }] }
+  }
   function chatRequest(url, method) {
     let path
     try { path = new URL(String(url), 'http://local').pathname } catch { return false }
@@ -269,6 +274,151 @@
       data.wcpd_map_references = refs
       return { body: JSON.stringify(data), accepted() { state.refs = state.refs.filter(r => !refs.some(sent => refKey(sent) === refKey(r))); drawChips(state) } }
     }
+    let modelNav, modelPanel, modelNote, modelInput, modelSave, modelLoaded = false
+    function rewriteMask(value) {
+      if (!value || value.includes('/ai-workspace/assets/langfuse-icon-monochrome.svg')) return value
+      if (!value.includes('/assets/langfuse-icon-monochrome.svg')) return value
+      return value.replaceAll('/assets/langfuse-icon-monochrome.svg', '/ai-workspace/assets/langfuse-icon-monochrome.svg')
+    }
+    function fixLangfuseIcons() {
+      for (const node of doc.querySelectorAll('[style*="langfuse-icon-monochrome"]')) {
+        for (const prop of ['webkitMask', 'mask']) {
+          const next = rewriteMask(node.style[prop])
+          if (next !== node.style[prop]) node.style[prop] = next
+        }
+      }
+    }
+    function settingsDialog() {
+      const input = doc.querySelector('input[placeholder="Search settings"], input[placeholder="搜索设置"]')
+      const dialog = input && input.closest('[role="dialog"]')
+      if (!dialog) return null
+      const title = dialog.querySelector('h1, h2')
+      return title && /^(设置|Settings)$/.test(title.textContent.trim()) ? dialog : null
+    }
+    function keyPreview(payload, secret) {
+      const found = []
+      const walk = value => {
+        if (!value || typeof value !== 'object') return
+        if (typeof value.apiKeyPreview === 'string') found.push(value.apiKeyPreview)
+        for (const item of Object.values(value)) walk(item)
+      }
+      walk(payload)
+      return found.find(item => item.length > 0 && item.length <= 24 && (!secret || !item.includes(secret))) || ''
+    }
+    function ensureModelKey() {
+      if (modelNav) return
+      const chrome = el('style')
+      chrome.textContent = '.wcpd-model-key-nav,.wcpd-model-key-panel{position:fixed;z-index:5000;box-sizing:border-box;font:14px/1.4 system-ui}.wcpd-model-key-nav{display:flex;align-items:center;gap:8px;height:36px;padding:0 12px;border:0;border-radius:8px;background:rgb(var(--surface-secondary,243 244 246));color:rgb(var(--text-primary,17 24 39));cursor:pointer;text-align:left}.wcpd-model-key-nav[hidden],.wcpd-model-key-panel[hidden]{display:none!important}.wcpd-model-key-nav svg{width:16px;height:16px;flex:none}.wcpd-model-key-panel{border:1px solid rgb(var(--border-medium,229 231 235));border-radius:12px;background:rgb(var(--surface-primary,255 255 255));color:rgb(var(--text-primary,17 24 39));padding:20px;box-shadow:0 8px 30px #0002;overflow:auto}.wcpd-model-key-panel h3{margin:0 0 8px;font-size:16px}.wcpd-model-key-panel p{margin:0 0 14px;color:rgb(var(--text-secondary,75 85 99))}.wcpd-model-key-panel label{display:block;font-size:13px;margin-bottom:6px}.wcpd-model-key-panel input{width:100%;box-sizing:border-box;border:1px solid rgb(var(--border-medium,229 231 235));border-radius:8px;background:transparent;color:inherit;padding:8px 10px}.wcpd-model-key-panel .wcpd-model-key-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}.wcpd-model-key-panel button{border:0;border-radius:8px;padding:8px 14px;cursor:pointer}.wcpd-model-key-save{background:#0f766e;color:#fff}.wcpd-model-key-save:disabled{opacity:.6;cursor:default}.wcpd-model-key-close{background:transparent;color:inherit}'
+      doc.head.append(chrome)
+      modelNav = el('button', '', 'wcpd-model-key-nav')
+      modelNav.type = 'button'
+      modelNav.hidden = true
+      modelNav.setAttribute('aria-label', '模型密钥')
+      const icon = doc.createElementNS('http://www.w3.org/2000/svg', 'svg')
+      icon.setAttribute('viewBox', '0 0 24 24')
+      icon.setAttribute('fill', 'none')
+      icon.setAttribute('stroke', 'currentColor')
+      icon.setAttribute('stroke-width', '1.8')
+      icon.setAttribute('aria-hidden', 'true')
+      const shape = doc.createElementNS('http://www.w3.org/2000/svg', 'path')
+      shape.setAttribute('d', 'M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.78 7.78 5.5 5.5 0 0 1 7.78-7.78zm0 0L15.5 7.5m0 0 3 3L22 7l-3-3m-3.5 3.5L19 4')
+      icon.append(shape)
+      modelNav.append(icon, doc.createTextNode('模型密钥'))
+      modelNav.addEventListener('click', () => { modelPanel.hidden = false; placeModelKey(); loadModelKey() })
+      modelPanel = el('section', '', 'wcpd-model-key-panel')
+      modelPanel.hidden = true
+      modelPanel.setAttribute('aria-label', '模型密钥')
+      const heading = el('h3', '模型密钥')
+      const help = el('p', '这里修改 DeepSeek 的调用密钥，保存后对所有人生效。Langfuse 页的 Public key 和 Secret key 用来记录追踪。账户页的 API key 用来新建访问令牌，创建之后只能删除。')
+      const label = el('label', '新的 API Key')
+      label.htmlFor = 'wcpd-model-key-input'
+      modelInput = el('input')
+      modelInput.id = label.htmlFor
+      modelInput.type = 'password'
+      modelInput.autocomplete = 'new-password'
+      modelInput.placeholder = 'sk-...'
+      modelInput.setAttribute('aria-label', '新的 API Key')
+      modelNote = el('p', '打开后会显示当前密钥的掩码。原文不会出现在这里。')
+      modelNote.setAttribute('role', 'status')
+      const actions = el('div', '', 'wcpd-model-key-actions')
+      const close = el('button', '关闭', 'wcpd-model-key-close')
+      close.type = 'button'
+      close.addEventListener('click', () => { modelPanel.hidden = true; modelInput.value = '' })
+      modelSave = el('button', '保存', 'wcpd-model-key-save')
+      modelSave.type = 'button'
+      modelSave.addEventListener('click', saveModelKey)
+      actions.append(close, modelSave)
+      modelPanel.append(heading, help, label, modelInput, modelNote, actions)
+      doc.body.append(modelNav, modelPanel)
+    }
+    function placeModelKey() {
+      ensureModelKey()
+      const dialog = settingsDialog()
+      if (!dialog) { modelNav.hidden = true; modelPanel.hidden = true; modelInput.value = ''; modelLoaded = false; return }
+      const about = [...dialog.querySelectorAll('button')].find(button => /^(关于|About)$/.test(button.textContent.trim()))
+      const rect = (about || dialog).getBoundingClientRect()
+      const box = dialog.getBoundingClientRect()
+      modelNav.hidden = false
+      modelNav.style.left = Math.max(8, rect.left) + 'px'
+      modelNav.style.top = Math.min(rect.bottom + 8, box.bottom - 44) + 'px'
+      modelNav.style.width = Math.max(120, rect.width) + 'px'
+      if (modelPanel.hidden) return
+      const left = box.left + Math.min(220, box.width * 0.34)
+      modelPanel.style.left = left + 'px'
+      modelPanel.style.top = (box.top + 64) + 'px'
+      modelPanel.style.width = Math.max(240, box.right - left - 24) + 'px'
+      modelPanel.style.maxHeight = Math.max(180, box.bottom - box.top - 88) + 'px'
+    }
+    async function loadModelKey() {
+      if (modelLoaded) return
+      modelLoaded = true
+      try {
+        const response = await win.fetch('/ai-workspace/api/admin/config/role/__base__', { credentials: 'same-origin' })
+        if (response.status === 403 || response.status === 401) {
+          modelInput.disabled = true
+          modelSave.disabled = true
+          modelNote.textContent = '只有超级管理员可以修改模型密钥。'
+          return
+        }
+        const payload = response.ok ? await response.json() : {}
+        const preview = keyPreview(payload, '')
+        modelNote.textContent = preview ? '当前密钥 ' + preview + '。填写新密钥可以替换它。' : '当前使用服务器配置的密钥，原文不会显示。填写新密钥可以替换它。'
+      } catch {
+        modelLoaded = false
+        modelNote.textContent = '暂时读不到当前密钥状态。保存时会再试一次。'
+      }
+    }
+    async function saveModelKey() {
+      const request = modelKeyRequest(modelInput.value)
+      if (!request) { modelNote.textContent = '请输入 8 到 500 位、不含空格的密钥。'; return }
+      const secret = request.ops[0].entry.apiKey
+      modelSave.disabled = true
+      modelNote.textContent = '正在保存'
+      try {
+        const response = await win.fetch('/ai-workspace/api/admin/config/role/__base__/changes', {
+          method: 'POST', credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(request)
+        })
+        const payload = await response.json().catch(() => ({}))
+        if (response.status === 403 || response.status === 401) {
+          modelInput.disabled = true
+          modelNote.textContent = '只有超级管理员可以修改模型密钥。'
+          return
+        }
+        if (!response.ok) {
+          modelNote.textContent = '没有保存成功，请稍后再试。'
+          return
+        }
+        modelInput.value = ''
+        const preview = keyPreview(payload, secret)
+        modelNote.textContent = preview ? '已更新，当前密钥 ' + preview + '。下一轮对话会使用它。' : '已更新。下一轮对话会使用新密钥。'
+      } catch {
+        modelNote.textContent = '没有保存成功，请稍后再试。'
+      } finally {
+        modelSave.disabled = modelInput.disabled
+      }
+    }
     function start() {
       const style = el('style')
       style.textContent = `.wcpd-map-reference-bar{position:fixed;z-index:40;display:flex;align-items:center;gap:6px;width:max-content;max-width:min(240px,calc(100vw - 16px));padding:0;background:transparent;color:var(--text-secondary,#666);font:13px/1.5 system-ui}.wcpd-map-reference-bar[hidden]{display:none!important}.wcpd-map-trigger,.wcpd-map-native-entry{border:0;background:transparent;color:inherit;cursor:pointer;padding:0;border-radius:8px}.wcpd-map-trigger{display:inline-flex;align-items:center;justify-content:center}.wcpd-map-trigger svg{width:18px;height:18px}.wcpd-map-trigger:hover,.wcpd-map-native-entry:hover{background:var(--surface-hover,#eef5f1);color:#087f5b}.wcpd-map-chips:empty{display:none}.wcpd-map-chips{display:flex;flex-wrap:wrap;gap:4px}.wcpd-map-chip{display:inline-flex;align-items:center;gap:5px;background:var(--surface-tertiary,#edf7f2);color:var(--text-primary,#164c3e);border-radius:7px;padding:3px 7px;max-width:340px}.wcpd-map-chip>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.wcpd-map-chip button{border:0;background:none;color:inherit;cursor:pointer}.wcpd-map-popover{position:fixed;z-index:1000;box-sizing:border-box;border:1px solid var(--border-light,#ddd);border-radius:14px;box-shadow:0 8px 30px #0002;background:var(--surface-primary,#fff);color:var(--text-primary,#202531);padding:10px;overflow:auto;font:14px/1.5 system-ui}.wcpd-map-popover[hidden],.wcpd-map-popover [hidden]{display:none!important}.wcpd-map-popover header{display:flex;justify-content:space-between;align-items:center;font-weight:600;padding:2px 4px 8px}.wcpd-map-popover header button,.wcpd-map-back{border:0;background:none;color:inherit;cursor:pointer}.wcpd-map-help{font-size:12px;color:var(--text-secondary,#777);padding:6px 4px}.wcpd-map-list{max-height:245px;overflow:auto}.wcpd-map-option{display:flex;align-items:center;border-radius:9px}.wcpd-map-option[aria-selected=true],.wcpd-map-option:hover{background:var(--surface-hover,#f1f6f3)}.wcpd-map-pick{flex:1;text-align:left;min-width:0;border:0;background:none;color:inherit;padding:9px;cursor:pointer}.wcpd-map-pick strong,.wcpd-map-pick small{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.wcpd-map-pick strong{font-weight:500}.wcpd-map-pick small{color:var(--text-secondary,#777);font-size:12px}.wcpd-map-drill,.wcpd-map-more{border:1px solid var(--border-light,#ddd);background:transparent;color:inherit;border-radius:7px;padding:4px 9px;margin-right:7px;cursor:pointer}.wcpd-map-popover input[type=search]{width:100%;background:transparent;color:inherit;border:1px solid var(--border-light,#ddd);border-radius:8px;padding:7px;margin:6px 0}.wcpd-map-popover label{font-size:12px;display:block;padding:4px}.wcpd-map-native-entry{display:block;text-align:left;width:100%;font-size:13px}`
@@ -319,11 +469,13 @@
       proto.open = function (method, url, ...rest) { this.__wcpdMapRequest = { method, url }; return originalOpen.call(this, method, url, ...rest) }
       proto.send = function (body) { const meta = this.__wcpdMapRequest || {}; const patch = decorate(meta.url, meta.method, body); if (patch.accepted) this.addEventListener('load', () => { if (this.status >= 200 && this.status < 300) patch.accepted() }, { once: true }); return originalSend.call(this, patch.body) }
       let scheduled = false
-      new win.MutationObserver(() => { if (scheduled) return; scheduled = true; win.requestAnimationFrame(() => { scheduled = false; setup() }) }).observe(doc.body, { childList: true, subtree: true })
+      new win.MutationObserver(() => { if (scheduled) return; scheduled = true; win.requestAnimationFrame(() => { scheduled = false; setup(); fixLangfuseIcons(); placeModelKey() }) }).observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['style'] })
       setup()
+      fixLangfuseIcons()
+      placeModelKey()
     }
     if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', start, { once: true })
     else start()
   }
-  return { mentionAt, nativeQuery, outlineNodes, referenceText, chatRequest, install }
+  return { mentionAt, nativeQuery, outlineNodes, referenceText, chatRequest, modelKeyRequest, install }
 })

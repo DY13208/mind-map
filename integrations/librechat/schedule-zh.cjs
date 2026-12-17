@@ -36,7 +36,21 @@ function localizeSchedules(directory = '/app/client/dist/assets') {
       writeAsset(htmlPath, html.replace(entry, file + '?wcpd_zh=' + revision))
     }
   }
+  prefixLangfuseIcon(directory)
   installMapMentions(directory)
+}
+function prefixLangfuseIcon(directory) {
+  // The settings tab masks this SVG with an origin-absolute URL. Inside
+  // /ai-workspace/ that path is the main app, so the icon never loads.
+  const from = 'url(/assets/langfuse-icon-monochrome.svg)'
+  const to = 'url(/ai-workspace/assets/langfuse-icon-monochrome.svg)'
+  for (const file of fs.readdirSync(directory)) {
+    if (!file.endsWith('.js')) continue
+    const target = path.join(directory, file)
+    const original = fs.readFileSync(target, 'utf8')
+    if (!original.includes(from)) continue
+    writeAsset(target, original.split(from).join(to))
+  }
 }
 function installMapMentions(directory) {
   const source = path.join(__dirname, 'map-mentions.js')
