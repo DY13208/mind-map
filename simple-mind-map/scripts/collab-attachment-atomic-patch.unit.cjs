@@ -139,7 +139,7 @@ async function main() {
     '\n  isHttpTextRendererReady()',
     /^hasUnsyncedLocalText/,
     'function hasUnsyncedLocalText',
-    { fieldGroupOf }
+    { fieldGroupOf, isGeneralizationScopeNode: () => false }
   )
   const collectNodesWithPendingText = compileMethod(
     source,
@@ -224,6 +224,7 @@ async function main() {
       this.httpTextScheduled = true
     },
     isHttpTextRendererReady: () => true,
+    isTombstonedUid: () => false,
     isPersistAcked: () => true,
     httpPatchNode: async (_uid, patch) => {
       submitted.push(plain(patch))
@@ -232,6 +233,33 @@ async function main() {
     _disposed: false
   }
   const submitted = []
+
+  // Background updates must never clear a title owned by a pending editor.
+  const title = { text: '<p>原名</p>', richText: true, note: '' }
+  const editingNode = makeNode({ uid, ...title, text: '<p>新名称</p>' })
+  const session = { uid, fields: ['text', 'richText', 'textMentions'], state: 'editing' }
+  const editing = {
+    ...instance,
+    currentData: { [uid]: { partial: true, data: { uid } } },
+    lastPushed: { [uid]: { full: title } },
+    editSessionManager: { list: () => [session] }
+  }
+  const changes = () => plain(nodePatchPayload.call(editing, editingNode, { onlyChanged: true }))
+  assert.equal(changes(), null, 'a partial snapshot must not delete the title')
+  editingNode.getData().attachmentId = 'new-file'
+  for (const state of ['editing', 'conflict']) {
+    session.state = state
+    for (const snapshot of [{ uid }, { uid, text: 'stale' }]) {
+      editing.currentData[uid].data = snapshot
+      assert.deepEqual(changes(), { attachmentId: 'new-file' })
+    }
+  }
+  delete editing.lastPushed[uid]
+  assert.ok(!('text' in changes()) && !('richText' in changes()))
+  editing.lastPushed[uid] = { full: title }
+  editing.editSessionManager.list = () => []
+  editingNode.getData().text = ''
+  assert.deepEqual(changes(), { text: '', attachmentId: 'new-file' })
 
   // DELETE cleared the server attachment, while lastPushed still contains the
   // pre-delete snapshot. A same-content deduplicated upload restores the same

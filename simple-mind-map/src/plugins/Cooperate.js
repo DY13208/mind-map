@@ -8663,7 +8663,13 @@ class Cooperate {
           (session.roomKey && session.roomKey !== this.httpRoomKey) ||
           !['editing', 'conflict'].includes(session.state)) return
         session.fields.forEach(field => {
-          const baseline = this.currentData?.[uid]?.data || prevFull || {}
+          // Diff against the same snapshot as patchDelta. Missing fields in a
+          // partial or older currentData would otherwise become null deletes.
+          // With no previous push, omit editor-owned fields from the first send.
+          const entry = this.currentData?.[uid]
+          const baseline = options.onlyChanged || !entry || entry.partial
+            ? prevFull || {}
+            : entry.data || prevFull || {}
           if (Object.prototype.hasOwnProperty.call(baseline, field)) full[field] = baseline[field]
           else delete full[field]
         })

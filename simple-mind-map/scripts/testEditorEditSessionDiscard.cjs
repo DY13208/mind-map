@@ -51,7 +51,7 @@ const richText = {
   ...extractMethod(
     'src/plugins/RichText.js',
     '  discardEditSession(id) {',
-    '  beginEditSession(node, isFromScale) {'
+    '  isVirtualGeneralizationNode(node, cooperate) {'
   )
 }
 

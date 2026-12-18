@@ -494,6 +494,16 @@ async function applyUpdate(store, op, version, options = {}) {
     moveInfo = await applyMove(store, op, version, live)
   }
   const patch = dataFields(payload.patch || payload.data || payload)
+  if (!payload.patch && !payload.data) {
+    // Older background syncs flatten missing editor fields into null deletes.
+    // Explicit editor clears send a string. Nested patches (including undo)
+    // retain their normal deletion semantics.
+    delete patch.traceId
+    if (patch.text === null) {
+      delete patch.text
+      if (patch.richText === null) delete patch.richText
+    }
+  }
   let merged = { data: live.data, changedFields: [], fieldVersions: {} }
   if (Object.keys(patch).length) {
     merged = mergeNodeDataLww(live.data, patch, version)
