@@ -418,7 +418,7 @@ export default class TextEdit {
     }
     const scale = this.mindMap.view.scale
     const fontSize = node.style.merge('fontSize')
-    const textLines = (this.cacheEditingText || node.getData('text'))
+    const textLines = String(this.cacheEditingText || (node.getData('text') ?? ''))
       .split(/\n/gim)
       .map(item => {
         return htmlEscape(item)

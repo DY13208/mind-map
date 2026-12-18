@@ -257,8 +257,10 @@ class RichText {
     let originWidth = g.attr('data-width')
     let originHeight = g.attr('data-height')
     // 缩放值
-    const scaleX = Math.ceil(rect.width) / originWidth
-    const scaleY = Math.ceil(rect.height) / originHeight
+    // An empty SVG text group can have a zero bounding box on either axis.
+    const viewScale = this.mindMap.view?.scale || 1
+    const scaleX = originWidth > 0 && rect.width > 0 ? Math.ceil(rect.width) / originWidth : viewScale
+    const scaleY = originHeight > 0 && rect.height > 0 ? Math.ceil(rect.height) / originHeight : viewScale
     // 内边距
     let paddingX = this.textNodePaddingX
     let paddingY = this.textNodePaddingY
@@ -309,7 +311,7 @@ class RichText {
     this.textEditNode.style.transform = `scale(${scaleX}, ${scaleY})`
     this.textEditNode.style.transformOrigin = 'left top'
     // 节点文本内容
-    let nodeText = node.getData('text')
+    let nodeText = node.getData('text') ?? ''
     if (typeof transformRichTextOnEnterEdit === 'function') {
       nodeText = transformRichTextOnEnterEdit(nodeText)
     }
@@ -1067,7 +1069,7 @@ class RichText {
 
   handleDataToRichText(data) {
     const oldIsRichText = data.richText
-    const text = String(data.text || '')
+    const text = String(data.text ?? '')
     const alreadyHtml = !!(oldIsRichText && checkIsRichText(text)) ||
       /<\/?[a-z][\s\S]*>/i.test(text)
     data.richText = true
@@ -1080,7 +1082,7 @@ class RichText {
     }
     data.resetRichText = true
     if (!oldIsRichText) {
-      data.text = htmlEscape(data.text)
+      data.text = htmlEscape(text)
     }
   }
 
