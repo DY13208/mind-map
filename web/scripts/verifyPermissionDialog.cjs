@@ -35,6 +35,73 @@ async function main() {
   )).template.content
   assert.deepEqual(compiler.compile(sharedTemplate).errors, [])
   Object.assign(vm.$options, compiler.compileToFunctions(sharedTemplate))
+  const nodes = node => [node, ...(node.children || []).flatMap(nodes)]
+  const byClass = name => nodes(vm._render()).filter(node =>
+    (node.data?.staticClass || '').split(' ').includes(name))
+  const kb = new C({ propsData: { adapter: { label: '知识库', roleOptions: [] } } })
+  Object.assign(kb.$options, compiler.compileToFunctions(sharedTemplate))
+  kb.members = [{ id: 'inherited', name: '继承权限', role: 'Viewer', inheritedOnly: true }]
+  for (const mobile of [true, false]) {
+    kb.isMobileViewport = mobile
+    const roleNodes = nodes(kb._render()).map(n => n.data?.staticClass)
+    assert.ok(roleNodes.includes('ownerRoleLabel'))
+    assert.ok(!roleNodes.includes('mobileMemberRole'))
+    assert.ok(!roleNodes.includes('memberRoleSelect'))
+    assert.ok(!roleNodes.includes('roleRemove'))
+  }
+  kb.$destroy()
+  for (const width of [320, 390, 768, 820, 900, 1024, 1440]) {
+    vm._compactQuery = { matches: width <= 900, removeListener() {} }
+    vm.syncViewport()
+    vm.mobilePermissionView = 'existing'
+    assert.equal(byClass('existingRow').length, 10)
+    assert.equal(byClass('ownerBadge').length, 0)
+    assert.equal(byClass('phonePager').length, width <= 900 ? 1 : 0)
+    assert.equal(byClass('permissionFooter').length, width <= 900 ? 0 : 1)
+    assert.equal(byClass('removeBtn').length, width <= 900 ? 0 : 9)
+    if (width <= 900) {
+      assert.equal(byClass('mobileTransfer').length, 1)
+      assert.equal(byClass('mobileMemberRole').length, 9)
+      byClass('mobileMemberRole')[0].data.on.click()
+      assert.equal(byClass('roleChoice').length, 3)
+      assert.equal(byClass('roleChoice').filter(n => n.data.attrs['aria-pressed']).length, 1)
+      vm.requestMobileRemoval()
+      assert.equal(vm.confirmMobileRemoval, true)
+      vm.closeRoleSheet()
+      assert.equal(vm.confirmMobileRemoval, false)
+      vm.mobilePermissionView = 'add'
+      assert.equal(byClass('permissionFooter').length, 1)
+    }
+    vm.$props.readOnly = true
+    assert.equal(byClass('mobileTransfer').length, 0)
+    assert.equal(byClass('removeBtn').length + byClass('mobileMemberRole').length + byClass('permissionFooter').length, 0)
+    vm.$props.readOnly = false
+  }
+  vm.$refs.existingList = { scrollTop: 240 }
+  vm.page = 2
+  await Vue.nextTick()
+  assert.equal(vm.$refs.existingList.scrollTop, 0)
+  vm.page = 1
+  vm.memberQuery = '成员13'
+  assert.deepEqual(vm.roleFilters.map(f => f.count), [1, 1, 0, 0, 0])
+  vm.roleFilter = 'manager'
+  assert.equal(vm.filteredMembers.length, 0)
+  byClass('resetMemberFilters')[0].data.on.click()
+  assert.equal(vm.filteredMembers.length, 15)
+  let closed = 0
+  vm.$confirm = async () => { throw new Error('continue editing') }
+  await vm.requestClose(() => { closed++ })
+  assert.equal(closed, 0, 'dismissal keeps pending grants')
+  assert.equal(vm.selectedUserIds.length, 12)
+  vm.$confirm = async () => {}
+  await vm.requestClose(() => { closed++ })
+  assert.equal(closed, 1)
+  vm.transferTargetId = String(vm.transferCandidates[0].id)
+  assert.ok(vm.transferTarget)
+  vm.searchTransferCandidates()
+  clearTimeout(vm.transferSearchTimer)
+  assert.equal(vm.transferTargetId, '')
+  await Vue.nextTick()
   vm.expandedDepartments = ['1', '2']
   function checkBoxes(id, checked, partial) {
     const findRow = node => node.key === 'd-' + id ? node :
@@ -138,6 +205,8 @@ async function main() {
   checkBoxes('1', false, true)
   assert.equal(vm.selectionCount, 1)
   assert.deepEqual(vm.selectedUserIds, [])
+  assert.equal(vm.hasPendingGrant, false)
+  assert.match(vm.grantHint, /暂无可授权/)
   await vm.grantSelected()
   assert.equal(writes.length, 2, 'no user grants for an empty department')
   await vm.toggleDepartmentMembers('3', false)
@@ -226,7 +295,16 @@ async function main() {
   await vm.updateRole(vm.members[0],'Inherit')
   assert.equal(patchCount,1,'UI rejects obsolete inheritance requests')
   assert.match(messages.pop(),/继承权限请到来源文件夹调整/)
-  await vm.remove(vm.members[0])
+  vm.$confirm = async () => { throw new Error('cancel') }
+  await vm.confirmRemoval(vm.members[0])
+  assert.equal(removed, false)
+  vm.mobileRoleMember = inherited
+  vm.requestMobileRemoval()
+  assert.equal(vm.confirmMobileRemoval, false)
+  vm.mobileRoleMember = vm.members[0]
+  vm.requestMobileRemoval()
+  assert.equal(removed, false)
+  await vm.requestMobileRemoval()
   assert.equal(vm.members.length,0)
   assert.match(messages.pop(),/已移除.*访问权限/)
   const template=compiler.parseComponent(fs.readFileSync(path.join(root,'src/pages/Edit/components/CooperateDialog.vue'),'utf8')).template.content

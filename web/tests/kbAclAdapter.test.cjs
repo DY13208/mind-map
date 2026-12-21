@@ -197,7 +197,7 @@ test('ShareFolderDialog：传入 KB adapter 时只走 adapter', async () => {
   assert.deepEqual(result, { changed: 1 })
   assert.deepEqual(api.calls.find(c => c[0] === 'putGrant'), ['putGrant', 'folder', FOLDER_ID, { subjectType: 'user', subjectId: 'dave', role: 'editor' }])
   assert.equal(calls.filter(c => c[0] !== 'team').length, 0, '不调用脑图 folder/share 服务')
-  assert.match(dialogSource, /v-if="isOwnerRole\(member\.role\) \|\| readOnly \|\| \(adapter && member\.inheritedOnly\)"/)
+  assert.match(dialogSource, /v-else-if="isOwnerRole\(member\.role\) \|\| readOnly \|\| \(adapter && member\.inheritedOnly\)"/)
   assert.match(dialogSource, /按部门\/团队整体授权（暂不可用）/)
 })
 

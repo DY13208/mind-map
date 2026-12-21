@@ -7,8 +7,9 @@
     width="1080px"
     :close-on-click-modal="false"
     :show-close="false"
+    :before-close="requestClose"
   >
-    <div v-loading="loading || busy" :class="['permissionDialogBody', 'mobilePermission-' + mobilePermissionView]">
+    <div v-loading="loading || busy" :class="['permissionDialogBody', { readonlyMembers: readOnly }, 'mobilePermission-' + mobilePermissionView]">
       <header class="permissionHeader">
         <div :class="['resourceIcon', { room: isRoom, team: isTeam }]">
           <i
@@ -26,7 +27,7 @@
         <div>
           <h2>{{ resourceTitle }}</h2>
           <p>
-            <strong>{{ resourceName }}</strong> · {{ resourceDescription }}
+            <strong>{{ resourceName }}</strong><template v-if="!compactDialog || mobilePermissionView === 'add'"> · {{ resourceDescription }}</template>
           </p>
         </div>
         <button
@@ -34,7 +35,8 @@
           class="closeBtn"
           type="button"
           aria-label="关闭"
-          @click="shown = false"
+          :disabled="busy"
+          @click="requestClose()"
         >
           ×
         </button>
@@ -43,10 +45,10 @@
         当前仍继承上级文件夹权限，另有 {{ inheritedFolderMemberCount }} 位成员通过上级获得访问权限。设置本文件夹成员后，将改为单独授权。
       </p>
       <nav class="mobilePermissionTabs" aria-label="权限工作视图">
-        <button :class="{ active: mobilePermissionView === 'existing' }" @click="mobilePermissionView = 'existing'">已有权限</button>
-        <button v-if="!readOnly" :class="{ active: mobilePermissionView === 'add' }" @click="mobilePermissionView = 'add'">添加授权 · {{ selectionCount }}</button>
+        <button type="button" :aria-pressed="mobilePermissionView === 'existing'" :class="{ active: mobilePermissionView === 'existing' }" @click="mobilePermissionView = 'existing'">已有权限 · {{ members.length }}</button>
+        <button v-if="!readOnly" type="button" :aria-pressed="mobilePermissionView === 'add'" :class="{ active: mobilePermissionView === 'add' }" @click="mobilePermissionView = 'add'">添加授权<span v-if="selectionCount"> · {{ selectionCount }}</span></button>
       </nav>
-      <div class="permissionWorkspace">
+      <div ref="workspace" class="permissionWorkspace">
         <section v-if="!readOnly" class="organizationPane" aria-label="组织成员选择">
           <div class="paneHeader">
             <div>
@@ -75,7 +77,7 @@
               v-for="row in visibleRows"
               :key="row.key"
               :class="['treeRow', row.type, { selected: isRowSelected(row), authorized: !!rowPermission(row) }]"
-              :style="{ paddingLeft: `${isMobileViewport ? Math.min(10 + row.level * 14, 66) : 10 + row.level * 18}px` }"
+              :style="{ paddingLeft: `${isMobileViewport ? Math.min(4 + row.level * 12, 40) : Math.min(10 + row.level * 16, 82)}px` }"
               role="treeitem"
             >
               <button
@@ -110,7 +112,7 @@
                 avatarText(row.contact)
               }}</span>
               <span class="treeLabel"
-                ><strong>{{ row.name }}</strong
+                ><strong :title="row.name">{{ row.name }}</strong
                 ><small v-if="row.type === 'department'">{{
                   departmentCountLabel(row.id)
                 }}</small
@@ -149,10 +151,13 @@
           </div>
           <div class="treeLegend"><span><i class="el-icon-check" /> 徽标表示已有权限</span><span>勾选表示本次授权对象</span></div>
         </section>
-        <aside class="permissionDetailPane" aria-label="授权设置与预览">
+        <aside ref="details" class="permissionDetailPane" aria-label="授权设置与预览">
           <section v-if="!readOnly" class="detailSection selectedSection">
             <div class="detailTitle">
               <h3>已选对象 <span class="selectionCount">{{ selectionCount }}</span></h3>
+              <button v-if="!isMobileViewport" type="button" class="jumpPermissions" @click="scrollDetails(true)">
+                已有权限 · {{ members.length }} <i class="el-icon-arrow-down" />
+              </button>
               <button
                 v-if="selectionCount"
                 type="button"
@@ -234,42 +239,45 @@
               </p>
             </div>
           </section>
-          <section ref="existingSection" class="detailSection existingSection">
-            <div class="detailTitle">
-              <h3>已有权限</h3>
-              <div class="existingMeta">
-                <span class="memberCount">{{ filteredMembers.length }} 人</span>
-                <el-select
-                  v-model="pageSize"
-                  class="memberPageSize"
+          <section ref="existingSection" class="detailSection existingSection" aria-label="已有权限">
+            <div class="existingControls">
+              <div class="detailTitle">
+                <h3 v-if="!compactDialog">已有权限</h3>
+                <button v-if="!isMobileViewport && !readOnly" type="button" class="jumpPermissions" @click="scrollDetails(false)">返回授权设置 <i class="el-icon-arrow-up" /></button>
+                <div class="existingMeta">
+                  <span v-if="!compactDialog" class="memberCount">{{ filteredMembers.length }} 人</span>
+                  <el-select
+                    v-model="pageSize"
+                    class="memberPageSize"
+                    size="mini"
+                    aria-label="每页显示人数"
+                  >
+                    <el-option :value="10" label="10 条/页" />
+                    <el-option :value="20" label="20 条/页" />
+                    <el-option :value="50" label="50 条/页" />
+                  </el-select>
+                </div>
+              </div>
+              <div class="permissionFilters" role="tablist" aria-label="按权限筛选">
+                <button v-for="filter in roleFilters" :key="filter.value" type="button"
+                  role="tab" :aria-selected="roleFilter === filter.value"
+                  :class="['permissionFilter', { active: roleFilter === filter.value }]"
+                  @click="roleFilter = filter.value"
+                >{{ filter.label }} <span>{{ filter.count }}</span></button>
+              </div>
+              <div class="existingSearch">
+                <el-input
+                  v-model.trim="memberQuery"
                   size="mini"
-                  aria-label="每页显示人数"
-                >
-                  <el-option :value="10" label="10 条/页" />
-                  <el-option :value="20" label="20 条/页" />
-                  <el-option :value="50" label="50 条/页" />
-                </el-select>
+                  prefix-icon="el-icon-search"
+                  clearable
+                  placeholder="搜索已有权限成员"
+                />
               </div>
             </div>
-            <div class="permissionFilters" role="tablist" aria-label="按权限筛选">
-              <button v-for="filter in roleFilters" :key="filter.value" type="button"
-                role="tab" :aria-selected="roleFilter === filter.value"
-                :class="['permissionFilter', { active: roleFilter === filter.value }]"
-                @click="roleFilter = filter.value"
-              >{{ filter.label }} <span>{{ filter.count }}</span></button>
-            </div>
-            <div class="existingSearch">
-              <el-input
-                v-model.trim="memberQuery"
-                size="mini"
-                prefix-icon="el-icon-search"
-                clearable
-                placeholder="搜索已有权限成员"
-              />
-            </div>
-            <div class="existingList">
+            <div ref="existingList" class="existingList">
               <div v-if="filteredMembers.length" class="existingHead">
-                <span>对象</span><span>{{ isRoom ? '单独设置' : '权限' }}</span><span>操作</span>
+                <span>对象</span><span>{{ isRoom ? '单独设置' : '权限' }}</span><span v-if="!readOnly">操作</span>
               </div>
               <div
                 v-for="member in pagedMembers"
@@ -278,13 +286,19 @@
               >
                 <span class="memberAvatar small">{{ avatarText(member) }}</span
                 ><span class="existingIdentity"
-                  ><strong>{{ member.name || member.id }}</strong
-                  ><small>{{ member.department || '成员' }}<template v-if="memberSourceLabel(member)"> · {{ memberSourceLabel(member) }}</template></small></span
-                ><span
-                  v-if="isOwnerRole(member.role) || readOnly || (adapter && member.inheritedOnly)"
+                  ><strong :title="member.name || member.id">{{ member.name || member.id }}</strong
+                  ><small v-if="compactDialog && isOwnerRole(member.role) && canTransferOwnership && !readOnly">所有者</small>
+                  <small v-else-if="memberCaption(member)">{{ memberCaption(member) }}</small></span
+                ><button
+                  v-if="compactDialog && isOwnerRole(member.role) && canTransferOwnership && !readOnly"
+                  class="mobileTransfer" type="button" :aria-label="`转移${member.name || member.id}的所有权`"
+                  @click="openTransferDialog(member)"
+                >转移所有权</button>
+                <span
+                  v-else-if="isOwnerRole(member.role) || readOnly || (adapter && member.inheritedOnly)"
                   class="ownerRoleLabel"
                   >{{ roleLabel(member.role) }}</span
-                ><button v-else-if="isMobileViewport" type="button" class="mobileMemberRole" :aria-label="`修改${member.name || member.id}的权限`" @click="mobileRoleMember = member">{{ roleLabel(editableMemberRole(member)) || '可查看' }} <i class="el-icon-arrow-down" /></button><el-select
+                ><button v-else-if="isMobileViewport" type="button" class="mobileMemberRole" :aria-label="`修改${member.name || member.id}的权限`" @click="mobileRoleMember = member">{{ roleLabel(editableMemberRole(member) || member.role) || '可查看' }} <i class="el-icon-arrow-down" /></button><el-select
                   v-else
                   size="mini"
                   :class="['memberRoleSelect', String(member.role).toLowerCase()]"
@@ -296,7 +310,7 @@
                     :key="option.value"
                     :label="option.label"
                     :value="option.value" :disabled="option.disabled"/></el-select
-                ><template v-if="isOwnerRole(member.role)">
+                ><template v-if="!compactDialog && isOwnerRole(member.role)">
                   <button
                     v-if="!readOnly && canTransferOwnership"
                     class="transferBtn"
@@ -305,30 +319,36 @@
                   >
                     转移所有权
                   </button>
-                  <span v-else class="ownerBadge">所有者</span>
                 </template>
                 <button
-                  v-else-if="!readOnly"
+                  v-else-if="!compactDialog && !readOnly"
                   class="removeBtn"
                   :disabled="isInheritedOnly(member)"
                   :title="isInheritedOnly(member) ? '该成员的权限来自继承，请到来源处调整' : member.folderRole ? '移除单独授权；文件夹继承权限仍保留' : '移除该成员对此文件的访问权限'"
                   :aria-label="`移除${member.name || member.id}的单独授权`"
                   type="button"
-                  @click="remove(member)"
+                  @click="confirmRemoval(member)"
                 >
-                  移除单独授权
+                  移除
                 </button>
               </div>
-              <p v-if="!filteredMembers.length && !loading" class="existingEmpty">
+              <p v-if="!filteredMembers.length && !loading" class="existingEmpty" role="status">
                 {{
-                  memberQuery || roleFilter
+                  loadFailed ? '加载失败，请关闭后重试' : memberQuery || roleFilter
                     ? '未找到匹配的已有权限成员'
                     : '暂未添加成员'
                 }}
+                <button v-if="!loadFailed && (memberQuery || roleFilter)" type="button" class="resetMemberFilters"
+                  @click="memberQuery = ''; roleFilter = ''">查看全部成员</button>
               </p>
             </div>
+            <nav v-if="compactDialog && filteredMembers.length > pageSize" class="phonePager" aria-label="成员翻页">
+              <button type="button" :disabled="page <= 1" @click="page--">上一页</button>
+              <span>{{ page }} / {{ Math.ceil(filteredMembers.length / pageSize) }} · {{ filteredMembers.length }} 人</span>
+              <button type="button" :disabled="page * pageSize >= filteredMembers.length" @click="page++">下一页</button>
+            </nav>
             <el-pagination
-              v-if="filteredMembers.length > pageSize"
+              v-else-if="filteredMembers.length > pageSize"
               class="memberPager"
               small
               layout="prev, pager, next"
@@ -340,9 +360,22 @@
         </aside>
       </div>
     </div>
-    <el-drawer :visible="!!mobileRoleMember" direction="btt" size="auto" :with-header="false" append-to-body custom-class="mobileActionSheet" @close="mobileRoleMember = null">
-      <header><strong>{{ mobileRoleMember && mobileRoleMember.name }} · 权限</strong><button aria-label="关闭权限选项" @click="mobileRoleMember = null"><i class="el-icon-close" /></button></header>
-      <div class="mobileActionGrid"><button v-for="option in memberRoleSelectOptions" :key="option.value" :disabled="option.disabled || busy" @click="updateRole(mobileRoleMember, option.value); mobileRoleMember = null">{{ option.label }}</button></div>
+    <el-drawer :visible="!!mobileRoleMember" direction="btt" size="auto" :with-header="false" append-to-body custom-class="mobileActionSheet permissionRoleSheet" @close="closeRoleSheet">
+      <template v-if="mobileRoleMember">
+        <header><strong>{{ mobileRoleMember.name || mobileRoleMember.id }}</strong><button aria-label="关闭权限选项" @click="closeRoleSheet"><i class="el-icon-close" /></button></header>
+        <p v-if="confirmMobileRemoval">确认移除该成员的单独授权？{{ mobileRoleMember.folderRole ? '文件夹继承权限仍保留。' : '' }}</p>
+        <template v-else>
+          <p>选择权限后立即生效</p>
+          <button v-for="option in memberRoleSelectOptions" :key="option.value" type="button"
+            class="roleChoice" :aria-pressed="option.value === editableMemberRole(mobileRoleMember)"
+            :disabled="option.disabled || busy" @click="updateRole(mobileRoleMember, option.value); closeRoleSheet()">
+            {{ option.label }} <i v-if="option.value === editableMemberRole(mobileRoleMember)" class="el-icon-check" />
+          </button>
+        </template>
+        <button v-if="compactDialog && !isInheritedOnly(mobileRoleMember)" type="button" class="roleRemove" :disabled="busy"
+          @click="requestMobileRemoval">{{ confirmMobileRemoval ? '确认移除' : '移除单独授权' }}</button>
+        <button v-if="confirmMobileRemoval" type="button" class="roleChoice" @click="confirmMobileRemoval = false">取消</button>
+      </template>
     </el-drawer>
     <el-dialog
       :visible.sync="transferVisible"
@@ -353,7 +386,7 @@
       :close-on-click-modal="false"
     >
       <p class="transferHint">
-        将「{{ resourceName }}」的所有者权限转移给{{ isTeam ? '其他团队成员' : '其他企业成员' }}。转移后你将保留管理/编辑权限，但不再是所有者。
+        请选择「{{ resourceName }}」的新所有者。确认后，原所有者将失去所有者身份。
       </p>
       <el-input
         v-model="transferQuery"
@@ -377,11 +410,13 @@
           :value="String(candidate.id)"
         >
           <span>{{ candidate.name || candidate.id }}</span>
-          <small style="float: right; color: #909399">{{
-            candidate.transferContact ? '企业成员' : roleLabel(candidate.role)
-          }}</small>
+          <small v-if="candidate.name" class="candidateAccount">{{ candidate.wecomUserId || candidate.id }}</small>
         </el-option>
       </el-select>
+      <p v-if="transferTarget" class="transferSummary" role="status">
+        将转移给 <strong>{{ transferTarget.name || transferTarget.id }}</strong>
+        <span v-if="transferTarget.name">（{{ transferTarget.wecomUserId || transferTarget.id }}）</span>
+      </p>
       <el-button
         v-if="transferNextCursor"
         type="text"
@@ -393,21 +428,21 @@
         <el-button @click="transferVisible = false">取消</el-button>
         <el-button
           type="primary"
-          :disabled="!transferTargetId"
+          :disabled="!transferTarget || !canTransferOwnership || readOnly"
           :loading="busy"
           @click="confirmTransferOwnership"
           >确认转移</el-button
         >
       </span>
     </el-dialog>
-    <span v-if="!readOnly" slot="footer" class="permissionFooter"
+    <span v-if="!readOnly && (!compactDialog || mobilePermissionView === 'add')" slot="footer" class="permissionFooter"
       ><span class="footerHint"
-        ><i class="el-icon-success" /> {{ loadFailed ? '加载失败，请关闭后重试' : isFolderManager ? '可管理人员可新增可查看、可编辑；可管理仍仅限所有者' : '勾选授权保存后生效；列表修改即时生效' }}</span
+        ><i class="el-icon-info" /> {{ grantHint }}</span
       ><span
-        ><el-button v-if="!embedded" @click="shown = false">取消</el-button
+        ><el-button v-if="!embedded" :disabled="busy" @click="requestClose()">关闭</el-button
         ><el-button
           type="primary"
-          :disabled="!selectionCount || loadFailed || selectingMembers"
+          :disabled="!hasPendingGrant || loadFailed || selectingMembers || loading"
           :loading="busy"
           @click="grantSelected"
           >{{ busy ? '正在保存授权…' : '保存授权' }}</el-button
@@ -419,13 +454,11 @@
 
 <script>
 import folderService from '@/services/folderService'
-import mobileViewport from '@/utils/mobileViewport'
 import shareService from '@/services/shareService'
 import teamService from '@/services/teamService'
 import { getCurrentUser } from '@/utils/auth'
 export default {
   name: 'ShareFolderDialog',
-  mixins: [mobileViewport],
   props: {
     visible: Boolean,
     embedded: Boolean,
@@ -447,7 +480,10 @@ export default {
   },
   data: () => ({
     mobilePermissionView: 'existing',
+    isMobileViewport: false,
+    closePending: false,
     mobileRoleMember: null,
+    confirmMobileRemoval: false,
     members: [],
     folderInheritsParent: false,
     inheritedFolderMemberCount: 0,
@@ -489,6 +525,9 @@ export default {
     transferSearchVersion: 0
   }),
   computed: {
+    compactDialog() {
+      return this.isMobileViewport && !this.embedded
+    },
     shown: {
       get() {
         return this.visible
@@ -567,9 +606,9 @@ export default {
       const filters = this.isTeam
         ? [{ value: 'member', label: '成员' }, { value: 'admin', label: '管理员' }]
         : [{ value: 'viewer', label: '可查看' }, { value: 'editor', label: '可编辑' }, { value: 'manager', label: '可管理' }]
-      return [{ value: '', label: '全部', count: this.members.length },
+      return [{ value: '', label: '全部', count: this.matchingMembers.length },
         ...filters.concat({ value: 'owner', label: '所有者' }).map(filter => ({
-          ...filter, count: this.members.filter(member => String(member.role).toLowerCase() === filter.value).length
+          ...filter, count: this.matchingMembers.filter(member => String(member.role).toLowerCase() === filter.value).length
         }))]
     },
     departmentUserIds() {
@@ -598,6 +637,19 @@ export default {
       }
       return states
     },
+    hasPendingGrant() {
+      return this.selectionCount > 0 && (!this.selectionFullyLoaded ||
+        this.selectedMemberChanges.some(item => this.needsRoleChange(item.member)))
+    },
+    grantHint() {
+      if (this.loadFailed) return '加载失败，请关闭后重试'
+      if (this.selectingMembers) return '正在加载所选部门的成员…'
+      if (this.selectionCount && !this.hasPendingGrant) {
+        return this.selectedMemberChanges.length ? '所选成员已有该权限，无需保存' : '所选部门暂无可授权的成员'
+      }
+      if (this.isFolderManager) return '仅所有者可授予管理权限'
+      return this.compactDialog ? '勾选后点击“保存授权”生效' : '新增授权需保存，修改已有权限立即生效'
+    },
     pendingChangeSummary() {
       const changes = this.selectedMemberChanges
       const changed = changes.filter(item => this.needsRoleChange(item.member))
@@ -609,11 +661,10 @@ export default {
       const user = getCurrentUser() || {}
       return String(user.id || user.userId || '').trim()
     },
-    filteredMembers() {
+    matchingMembers() {
       const term = this.memberQuery.trim().toLowerCase()
-      const members = this.members.filter(member => !this.roleFilter || String(member.role).toLowerCase() === this.roleFilter)
-      if (!term) return members
-      return members.filter(member =>
+      if (!term) return this.members
+      return this.members.filter(member =>
         [
           member.name,
           member.id,
@@ -628,6 +679,11 @@ export default {
           .toLowerCase()
           .includes(term)
       )
+    },
+    filteredMembers() {
+      return this.roleFilter
+        ? this.matchingMembers.filter(member => String(member.role).toLowerCase() === this.roleFilter)
+        : this.matchingMembers
     },
     pagedMembers() {
       const start = (this.page - 1) * this.pageSize
@@ -651,11 +707,14 @@ export default {
       })
       return Array.from(candidates.values())
     },
+    transferTarget() {
+      return this.transferTargetId && this.transferCandidates.find(item => String(item.id) === this.transferTargetId)
+    },
     canTransferOwnership() {
       if (!this.currentUserId) return false
       const user = getCurrentUser() || {}
-      // env 配置的超级管理员可接管离职员工遗留资源
-      if (user.superAdmin) return true
+      // The map, folder and team APIs require an active admin view for non-owners.
+      if (user.superAdmin && (this.adapter || user.adminViewMode === true)) return true
       return this.members.some(
         member =>
           this.isOwnerRole(member.role) && this.isCurrentUserMember(member)
@@ -823,7 +882,7 @@ export default {
   },
   watch: {
     visible(value) {
-      this.mobileRoleMember = null
+      this.closeRoleSheet()
       this.mobilePermissionView = 'existing'
       if (value) this.resetAndLoad()
       else { this.loadVersion += 1; clearTimeout(this.searchTimer) }
@@ -834,15 +893,21 @@ export default {
     resourceType() {
       if (this.visible) this.resetAndLoad()
     },
-    roleFilter() { this.page = 1 },
+    mobilePermissionView() {
+      if (this.compactDialog && this.$refs.workspace) this.$refs.workspace.scrollTop = 0
+    },
+    page() { this.scrollMembersToTop() },
+    roleFilter() { this.page = 1; this.scrollMembersToTop() },
     query() {
       this.searchContacts()
     },
     memberQuery() {
       this.page = 1
+      this.scrollMembersToTop()
     },
     pageSize() {
       this.page = 1
+      this.scrollMembersToTop()
     },
     filteredMembers() {
       const max = Math.max(
@@ -860,16 +925,71 @@ export default {
     }
   },
   beforeDestroy() {
+    if (this._compactQuery) this._compactQuery.removeListener(this.syncViewport)
     clearTimeout(this.searchTimer)
     clearTimeout(this.transferSearchTimer)
     this.transferSearchVersion += 1
     this.loadVersion += 1
   },
   mounted() {
+    this._compactQuery = window.matchMedia('(max-width: 900px)')
+    this.syncViewport()
+    this._compactQuery.addListener(this.syncViewport)
     if (this.visible) this.resetAndLoad()
   },
   methods: {
+    async requestClose(done) {
+      if (this.busy || this.closePending) return
+      const version = this.loadVersion
+      if (!this.readOnly && (this.hasPendingGrant || this.selectingMembers)) {
+        this.closePending = true
+        try {
+          await this.$confirm('关闭后将丢失本次勾选，已生效的权限不会撤销。', '还有未保存的授权', {
+            confirmButtonText: '放弃并关闭', cancelButtonText: '继续编辑', type: 'warning'
+          })
+        } catch (_) {
+          return
+        } finally {
+          this.closePending = false
+        }
+      }
+      if (version !== this.loadVersion) return
+      if (typeof done === 'function') done()
+      else this.shown = false
+    },
+    syncViewport() {
+      this.isMobileViewport = this._compactQuery.matches
+      this.closeRoleSheet()
+    },
+    scrollMembersToTop() {
+      if (this.$refs.existingList) this.$refs.existingList.scrollTop = 0
+    },
+    scrollDetails(existing) {
+      const pane = this.$refs.details
+      if (!pane) return
+      pane.scrollTop = existing ? pane.scrollHeight - this.$refs.existingSection.offsetHeight : 0
+    },
+    memberCaption(member) {
+      const department = member.department === '所有者' ? '' : member.department
+      const source = this.isOwnerRole(member.role) ? '' : this.memberSourceLabel(member)
+      return [department, source].filter(Boolean).join(' · ') || member.position || ''
+    },
+    closeRoleSheet() {
+      this.mobileRoleMember = null
+      this.confirmMobileRemoval = false
+    },
+    requestMobileRemoval() {
+      const member = this.mobileRoleMember
+      if (!member || this.readOnly || this.busy || this.isOwnerRole(member.role) || this.isInheritedOnly(member)) return
+      if (!this.confirmMobileRemoval) {
+        this.confirmMobileRemoval = true
+        return
+      }
+      this.closeRoleSheet()
+      return this.remove(member)
+    },
     async resetAndLoad() {
+      this.closeRoleSheet()
       const version = ++this.loadVersion
       this.loadFailed = false
       this.members = []
@@ -1212,7 +1332,11 @@ export default {
       this.mobilePermissionView = 'existing'
       this.memberQuery = row.type === 'member' ? row.name : ''
       this.roleFilter = ''
-      this.$nextTick(() => this.$refs.existingSection.scrollIntoView({ block: 'nearest', behavior: 'smooth' }))
+      this.$nextTick(() => {
+        this.scrollMembersToTop()
+        if (!this.isMobileViewport) this.scrollDetails(true)
+        else if (this.embedded) this.$refs.existingSection.scrollIntoView({ block: 'nearest' })
+      })
     },
     roleSelectValue(raw) {
       const value = String(raw || '').trim().toLowerCase()
@@ -1283,6 +1407,7 @@ export default {
       )
     },
     openTransferDialog(member) {
+      if (this.readOnly || this.busy || !this.canTransferOwnership) return
       this.transferQuery = ''
       this.transferContacts = []
       this.transferNextCursor = null
@@ -1300,6 +1425,7 @@ export default {
       if (!this.isTeam) this.loadTransferContacts()
     },
     searchTransferCandidates() {
+      this.transferTargetId = ''
       clearTimeout(this.transferSearchTimer)
       this.transferSearchVersion += 1
       this.transferContacts = []
@@ -1330,7 +1456,7 @@ export default {
       }
     },
     async confirmTransferOwnership() {
-      if (this.readOnly || !this.transferTargetId) return
+      if (this.readOnly || this.busy || !this.canTransferOwnership || !this.transferTarget) return
       const version = this.loadVersion
       const resourceId = this.resourceId
       this.busy = true
@@ -1368,7 +1494,7 @@ export default {
     },
     async grantSelected() {
       if (this.readOnly || this.busy || this.loading || this.loadFailed || this.selectingMembers || !this.selectionCount) return
-      if (this.selectionFullyLoaded && !this.selectedMemberChanges.some(item => this.needsRoleChange(item.member))) {
+      if (!this.hasPendingGrant) {
         this.$message.info('所选成员权限未变化，无需保存')
         return
       }
@@ -1621,6 +1747,17 @@ export default {
           ? shareService.updateMemberRole(this.resourceId, member.id, role)
           : folderService.updateMember(this.resourceId, member.id, role)
       }, role)
+    },
+    async confirmRemoval(member) {
+      if (this.readOnly || this.busy || this.isOwnerRole(member.role) || this.isInheritedOnly(member)) return
+      const version = this.loadVersion
+      const note = member.folderRole ? '文件夹继承权限仍保留。' : ''
+      try {
+        await this.$confirm(`确认移除「${member.name || member.id}」的单独授权？${note}`, '移除授权', {
+          confirmButtonText: '确认移除', cancelButtonText: '取消', type: 'warning'
+        })
+      } catch (_) { return }
+      if (version === this.loadVersion) return this.remove(member)
     },
     remove(member) {
       return this.run(() => {
@@ -2092,11 +2229,6 @@ export default {
 .removeBtn {
   color: #9a514b;
 }
-.ownerBadge {
-  color: #7b8982;
-  font-size: 11px;
-  white-space: nowrap;
-}
 .ownerRoleLabel {
   width: 86px;
   color: #334b41;
@@ -2113,6 +2245,29 @@ export default {
   text-align: center;
   color: #7b8982;
   font-size: 12px;
+}
+.resetMemberFilters, .existingRow .mobileTransfer {
+  min-height: 44px;
+  padding: 0 6px;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  font-size: 13px;
+  color: var(--ui-primary, #087854);
+  cursor: pointer;
+}
+.existingRow .mobileTransfer { white-space: nowrap; }
+.resetMemberFilters { display: block; margin: 4px auto; }
+.resetMemberFilters:hover, .existingRow .mobileTransfer:active { background: var(--ui-primary-soft, #e8f4ef); }
+.candidateAccount { margin-left: 8px; color: var(--ui-text-secondary, #66756e); }
+.transferSummary {
+  padding: 10px 12px;
+  margin: 12px 0 0;
+  background: var(--ui-primary-soft, #e8f4ef);
+  color: var(--ui-primary, #087854);
+  border-radius: 8px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
 }
 .memberPager {
   margin-top: 8px;
@@ -2208,19 +2363,49 @@ export default {
 }
 .existingHead {
   display: grid;
-  grid-template-columns: 1fr 86px 40px;
+  grid-template-columns: minmax(0, 1fr) 90px 70px;
   gap: 8px;
-  padding: 6px 8px 6px 42px;
+  padding: 8px 10px 8px 46px;
   background: #f1f5f3;
   color: #66756e;
   font-size: 11px;
 }
 .existingRow {
-  padding: 0 8px;
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) 90px 70px;
+  padding: 0 10px;
+}
+.readonlyMembers .existingHead { grid-template-columns: minmax(0, 1fr) 90px; }
+.readonlyMembers .existingRow { grid-template-columns: 28px minmax(0, 1fr) 90px; }
+.existingHead span:not(:first-child), .ownerRoleLabel { text-align: center; }
+.existingRow .removeBtn, .existingRow .transferBtn { min-height: 36px; font-size: 12px; }
+.existingRow .removeBtn:hover:not(:disabled) { background: #fff0ee; border-radius: 8px; }
+.existingRow .removeBtn:disabled { color: #909c96; }
+.existingRow .mobileMemberRole { min-height: 44px; border: 0; background: #edf7f3; color: #087854; border-radius: 10px; }
+.treeLabel strong, .treeLabel small { max-width: 100%; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.treeLabel { flex-basis: 86px; }
+.treeRow.department { flex-wrap: wrap; }
+.resourceIcon, .closeBtn, .permissionFooter > span:last-child { flex-shrink: 0; }
+.permissionFooter > span:last-child { white-space: nowrap; }
+@media (pointer: coarse) {
+  .existingRow .removeBtn, .existingRow .transferBtn, .permissionFilter,
+  .closeBtn, .selectedItem button, .expandBtn, .applicationSettings /deep/ .el-checkbox { min-height: 44px; }
+  .closeBtn, .selectedItem button, .expandBtn { min-width: 44px; }
+  .applicationSettings /deep/ .el-checkbox { display: inline-flex; align-items: center; }
+  .existingRow /deep/ .el-input__inner, .treeToolbar /deep/ .el-input__inner, .existingSearch /deep/ .el-input__inner { height: 44px; font-size: 16px; }
+  .treeRow.member .expandSpacer { display: none; }
+}
+@media (min-width: 901px) {
+  .existingControls .permissionFilters { flex-wrap: nowrap; }
+  .permissionFilters .permissionFilter { flex: 1; padding: 6px 2px; min-height: 36px; }
+  .permissionFilters .permissionFilter span { display: block; margin: 2px 0 0; }
+  .detailTitle .jumpPermissions { min-height: 36px; }
+  .detailTitle h3 { flex-shrink: 0; }
+  .existingHead, .existingRow { box-sizing: border-box; }
+  .departmentMemberToggle { flex-shrink: 0; }
 }
 .removeBtn {
-  width: 32px;
-  padding: 0;
+  padding: 0 6px;
   color: #c0443c;
 }
 .permissionFooter {
@@ -2353,6 +2538,7 @@ export default {
 .previewSection h3 { display: none; }
 .existingSection { flex: 1 0 auto; min-height: 0; display: flex; flex-direction: column; }
 .existingSection > * { flex-shrink: 0; }
+.existingControls { display: contents; }
 // Keep at least five complete member rows visible, even when grant settings
 // fill the pane. Short windows scroll the pane instead of crushing the list.
 .existingList { flex: 1 0 300px; min-height: 300px; overflow: auto; border: 1px solid #e7ece9; }
@@ -2429,7 +2615,7 @@ body.isDark, .productShell--dark {
     .permissionHeader p, .permissionHeader p strong, .paneHeader span,
     .treeLabel small, .treeEmpty, .selectionEmpty, .selectedItem small,
     .selectedItem button, .previewBox span, .existingIdentity small,
-    .memberCount, .ownerBadge, .existingEmpty, .treeLegend,
+    .memberCount, .existingEmpty, .treeLegend,
     .footerHint, .transferHint, .detailTitle > span, .grantStats span,
     .expandBtn, .closeBtn, .el-checkbox__label { color: #acbac8; }
     .treeEmpty i, .selectionEmpty i { color: #acbac8; }
@@ -2480,6 +2666,8 @@ body.isDark, .productShell--dark {
     }
     .permissionBadge.owner { background: #493f2d; color: #efd098; }
     .removeBtn { color: #ffaaa4; }
+    .existingRow .removeBtn:hover:not(:disabled) { background: #512f32; }
+    .existingRow .mobileMemberRole { background: #28463d; color: #9be8cd; }
     .removeBtn:disabled { color: #97a4b1; }
     .el-checkbox__inner { background: #29313b; border-color: #8292a2; }
     .permissionFooter .el-button--primary.is-disabled {

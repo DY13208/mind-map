@@ -18,6 +18,18 @@ function fixture(isTeam = false) {
 }
 async function main() {
   const c = fixture()
+  const permitted = () => component.computed.canTransferOwnership.call(c)
+  assert.strictEqual(permitted(), true, 'owner can transfer')
+  c.currentUserId = 'member'
+  assert.strictEqual(permitted(), false, 'editor cannot transfer')
+  c.members[1].role = 'Manager'
+  assert.strictEqual(permitted(), false, 'manager cannot transfer')
+  context.getCurrentUser = () => ({ superAdmin: true, adminViewMode: false })
+  assert.strictEqual(permitted(), false, 'ordinary view cannot transfer another owner’s folder')
+  context.getCurrentUser = () => ({ superAdmin: true, adminViewMode: true })
+  assert.strictEqual(permitted(), true, 'active administrator view can transfer')
+  context.getCurrentUser = () => ({})
+  c.currentUserId = 'owner'
   const calls = []
   context.teamService.listContacts = async filters => {
     calls.push(filters)
