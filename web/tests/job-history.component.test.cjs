@@ -1820,7 +1820,7 @@ async function main() {
   // 列表小字标通道，分得清「这条是谁跑的」
   check(
     '列表小字带通道',
-    /助理/.test(vm.jobMetaText({ channel: 'openclaw', startedAt: Date.now() })) &&
+    /AI 工具/.test(vm.jobMetaText({ channel: 'openclaw', startedAt: Date.now() })) &&
       /桥接/.test(vm.jobMetaText({ channel: 'bridge', startedAt: Date.now() })),
     vm.jobMetaText({ channel: 'openclaw', startedAt: Date.now() })
   )

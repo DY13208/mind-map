@@ -135,8 +135,11 @@
       <router-link to="/profile" aria-label="我的" title="我的"><i class="el-icon-user" aria-hidden="true" /></router-link>
     </nav>
     <main class="productMain">
-      <router-view v-if="canOpen($route.path)" />
-      <section v-else class="menuDenied" role="alert">
+      <keep-alive include="AiToolsPage">
+        <router-view v-if="canOpen($route.path) && $route.name === 'AiTools'" />
+      </keep-alive>
+      <router-view v-if="canOpen($route.path) && $route.name !== 'AiTools'" />
+      <section v-else-if="!canOpen($route.path)" class="menuDenied" role="alert">
         <h2>暂无此页面的访问权限</h2>
         <p>如需使用，请联系管理员开通对应菜单。</p>
         <button type="button" class="cb-btn" @click="openProfile">前往个人主页</button>
@@ -254,7 +257,9 @@ export default {
       navigationOpen: false,
       mobileCreateOpen: false,
       navigationTrigger: null,
-      loggingOut: false
+      loggingOut: false,
+      aiToolsSidebarSaved: false,
+      aiToolsPrevCollapsed: false
     }
   },
   computed: {
@@ -299,6 +304,23 @@ export default {
     },
     '$route.fullPath'() {
       if (this.navigationOpen) this.closeNavigation()
+    },
+    '$route.path': {
+      immediate: true,
+      handler(path) {
+        if (path === '/ai-tools') {
+          if (!this.aiToolsSidebarSaved) {
+            this.aiToolsPrevCollapsed = this.sidebarCollapsed
+            this.aiToolsSidebarSaved = true
+          }
+          this.sidebarCollapsed = true
+          return
+        }
+        if (this.aiToolsSidebarSaved) {
+          this.sidebarCollapsed = this.aiToolsPrevCollapsed
+          this.aiToolsSidebarSaved = false
+        }
+      }
     },
     shellMode(mode) {
       if (mode !== 'focus' && this.navigationOpen) this.closeNavigation()

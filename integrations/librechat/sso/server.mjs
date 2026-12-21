@@ -11,6 +11,8 @@ import { canManageAgentRequest, syncAgentRolePolicy } from './agentPolicy.mjs'
 import { installSchedules } from './schedules.mjs'
 import { installWorkspace, createNativeClient } from './workspace.mjs'
 import { startBuiltinModeling } from './builtinModeling.mjs'
+import { startBuiltinApproval } from './builtinApproval.mjs'
+import { installModelKeyAudit } from './modelKeyAudit.mjs'
 
 const env = process.env
 const issuer = env.OPENID_ISSUER
@@ -71,6 +73,7 @@ app.disable('x-powered-by')
 app.use((_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next() })
 app.get('/health', (_req, res) => res.send('OK'))
 await installSchedules(app, { db, prefix, mainUrl, origin, env })
+await installModelKeyAudit(app, { db, mainUrl, origin })
 // LibreChat presents the signed-in user's opaque access token; it maps back to the same native user.
 await installWorkspace(app, {
   db,
@@ -200,4 +203,5 @@ app.use((err, _req, res, _next) => { console.error('SSO failed:', err.name); res
 app.listen(3090, '0.0.0.0', () => {
   console.log('Main-session OpenID bridge listening on 3090')
   if (env.LIBRECHAT_BUILTIN_MODELING === 'true') startBuiltinModeling({ db, native: createNativeClient({ jwtSecret: env.JWT_SECRET }), issuer })
+  startBuiltinApproval({ db, native: createNativeClient({ jwtSecret: env.JWT_SECRET }), issuer })
 })

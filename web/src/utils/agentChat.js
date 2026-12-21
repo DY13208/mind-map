@@ -1,27 +1,23 @@
-import {
-  checkOpenclawHealth,
-  getOpenclawConfig,
-  listOpenclawModels,
-  streamOpenclawChat
-} from './openclawChat'
-import { streamOpenclawGatewayWs } from './openclawGatewayWs'
+import { checkLibreChatHealth, streamLibreChat } from './librechatChat'
 
-/** @deprecated 仅兼容旧配置；执行统一走 OpenClaw */
+/** @deprecated 仅兼容旧配置；执行统一走 AI 工具 */
 export const AI_BACKEND_WORKBUDDY = 'workbuddy'
-/** @deprecated 仅兼容旧配置；执行统一走 OpenClaw */
+/** @deprecated 仅兼容旧配置；执行统一走 AI 工具 */
 export const AI_BACKEND_XIAOCE = 'xiaoce'
+/** @deprecated 旧通道名，执行已改走 AI 工具 */
 export const AI_BACKEND_OPENCLAW = 'openclaw'
+export const AI_BACKEND_LIBRECHAT = 'librechat'
 
 /**
- * 统一归一化为助理（OpenClaw）。
- * WorkBuddy / 小策执行路径已下线，不再占用本机代理内存。
+ * 统一归一化为 AI 工具。
+ * OpenClaw / WorkBuddy / 小策执行路径不再作为脑图运行通道。
  */
 export function normalizeAiBackend(_raw) {
-  return AI_BACKEND_OPENCLAW
+  return AI_BACKEND_LIBRECHAT
 }
 
 export function getAiBackend() {
-  return AI_BACKEND_OPENCLAW
+  return AI_BACKEND_LIBRECHAT
 }
 
 export function isXiaoceBackend() {
@@ -29,129 +25,35 @@ export function isXiaoceBackend() {
 }
 
 export function isOpenclawBackend() {
-  return true
+  return false
 }
 
 export function aiBackendLabel(_backend) {
-  return '助理'
+  return 'AI 工具'
 }
 
 /**
  * Unified readiness check. Always returns `{ ok, backend, ... }`.
  */
 export async function checkAiBackend(_backend) {
-  const h = await checkOpenclawHealth()
+  const h = await checkLibreChatHealth()
   return {
     ok: !!(h && h.ok),
-    backend: AI_BACKEND_OPENCLAW,
+    backend: AI_BACKEND_LIBRECHAT,
     status: h && h.status,
-    data: h && h.data,
     error: h && h.message
   }
 }
 
 export async function fetchAiModels(_backend) {
-  const list = await listOpenclawModels()
-  return (list || []).map(m => ({
-    id: m.id || m.name,
-    name: m.name || m.id,
-    custom: true
-  }))
-}
-
-/**
- * OpenClaw：优先 Gateway Bridge WS（带 tool），失败回退 HTTP SSE。
- * onDelta 传累计全文，对齐队列消费方式。
- */
-async function streamOpenclawUnified({
-  messages,
-  conversationId,
-  model,
-  signal,
-  onDelta,
-  onEvent,
-  allowTools = true
-} = {}) {
-  const cfg = getOpenclawConfig()
-  const useModel = String(model || cfg.model || 'openclaw/default').trim()
-  const userText = (messages || [])
-    .filter(m => m && (m.role === 'user' || m.role === 'system'))
-    .map(m => String(m.content || '').trim())
-    .filter(Boolean)
-    .join('\n\n')
-
-  let content = ''
-  const events = []
-
-  const pushDelta = piece => {
-    const p = String(piece || '')
-    if (!p) return
-    if (!content) content = p
-    else if (p.startsWith(content)) content = p
-    else if (content.startsWith(p)) {
-      /* ignore */
-    } else content += p
-    if (onDelta) onDelta(content)
-  }
-
-  // Advisory reviews use the HTTP text stream, never the tool-enabled gateway.
-  if (!allowTools) {
-    const result = await streamOpenclawChat({
-      messages,
-      conversationId,
-      model: useModel,
-      signal,
-      toolsDisabled: true,
-      onDelta: pushDelta
-    })
-    return {
-      content: content || result.content || '',
-      events: [],
-      toolCalls: [],
-      eventToolCalls: []
-    }
-  }
-
-  try {
-    await streamOpenclawGatewayWs({
-      message: userText,
-      conversationId,
-      signal,
-      onDelta: piece => pushDelta(piece),
-      onTool: info => {
-        const name = (info && info.name) || 'tool'
-        const phase = (info && info.phase) || ''
-        const label = phase ? `${name} ${phase}` : name
-        events.push({
-          type: 'openclaw.tool',
-          name,
-          phase,
-          detail: (info && info.detail) || ''
-        })
-        if (onEvent) onEvent(label, info)
-      }
-    })
-    return { content, events, toolCalls: [], eventToolCalls: [] }
-  } catch (wsErr) {
-    if (wsErr && wsErr.name === 'AbortError') throw wsErr
-    const result = await streamOpenclawChat({
-      messages,
-      conversationId,
-      model: useModel,
-      signal,
-      onDelta: piece => pushDelta(piece)
-    })
-    return {
-      content: content || (result && result.content) || '',
-      events,
-      toolCalls: [],
-      eventToolCalls: []
-    }
-  }
+  return [
+    { id: 'deepseek-flash', name: 'deepseek-flash', custom: true },
+    { id: 'deepseek-v4-pro', name: 'deepseek-v4-pro', custom: true }
+  ]
 }
 
 export function streamChat(options = {}) {
-  return streamOpenclawUnified(options)
+  return streamLibreChat(options)
 }
 
 // Prefer checkAiBackend for new code. Alias keeps SOP / toolbar working.

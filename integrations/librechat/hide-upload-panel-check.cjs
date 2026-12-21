@@ -45,7 +45,12 @@ const panel = el('section', '', [
 const composer = el('form', '', [el('button', '+'), el('textarea', '')])
 const kb = el('div', '知识库选择文件与选择文件夹入口，不应被误伤')
 const body = el('body', '', [composer, panel, kb])
-const doc = { querySelectorAll: selector => body.querySelectorAll(selector) }
+body.parentElement = null
+for (const child of body.children) child.parentElement = body
+const doc = {
+  querySelector: selector => selector === 'form' ? composer : null,
+  querySelectorAll: selector => body.querySelectorAll(selector)
+}
 
 hideRedundantUploadPanel(doc)
 assert.equal(panel.style.display, 'none')

@@ -18,13 +18,14 @@ function config(env = process.env) {
     enabled: env.WCPD_AI_REVIEW_ENABLED !== '0',
     base: String(
       env.WCPD_AI_REVIEW_BASE_URL ||
+        env.LIBRECHAT_MODEL_BASE_URL ||
         env.WIKI_PLANNER_BASE_URL ||
         DEFAULT_BASE
     ).replace(/\/+$/, ''),
     // 优先专用变量；没有则复用已在使用的规划器密钥（DEEPSEEK_API_KEY 可能已失效）。
     apiKey:
       env.WCPD_AI_REVIEW_API_KEY || env.WIKI_PLANNER_API_KEY || env.DEEPSEEK_API_KEY || '',
-    model: env.WCPD_AI_REVIEW_MODEL || 'deepseek-chat',
+    model: env.WCPD_AI_REVIEW_MODEL || env.LIBRECHAT_MODEL || 'deepseek-v4-pro',
     // 默认对全部流程生效；流程下挂「人工审批」可单独关掉。
     defaultOn: env.WCPD_AI_REVIEW_DEFAULT !== '0',
     minConfidence: Number.isFinite(minConfidence) ? minConfidence : 0.75,

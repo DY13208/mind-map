@@ -178,6 +178,7 @@ import LoginGridBackground from '@/components/LoginGridBackground.vue'
 import AccessNotifications from '@/components/AccessNotifications.vue'
 import LeaveRequestDialog from '@/components/LeaveRequestDialog.vue'
 import LeavePolicyDialog from '@/components/LeavePolicyDialog.vue'
+import { startOnlinePresence, stopOnlinePresence, beatOnlinePresence, recordPageView } from '@/utils/onlinePresence'
 
 const PAGE_TITLE = 'WCPD'
 const AUTH_BOOTSTRAP_MS = 45000
@@ -288,6 +289,16 @@ export default {
     }
   },
   watch: {
+    $route() {
+      if (this.authState.authenticated) {
+        beatOnlinePresence()
+        recordPageView()
+      }
+    },
+    'authState.authenticated'(value) {
+      if (value) startOnlinePresence()
+      else stopOnlinePresence()
+    },
     publicRoute(value, previous) { if (previous && !value) this.initializeAuth() },
     authLoading(loading) {
       this.syncPageTitle(loading)
@@ -335,6 +346,7 @@ export default {
   beforeDestroy() {
     this.clearQrRefreshTimer()
     this.destroyQrPanel()
+    stopOnlinePresence()
   },
   methods: {
     syncPageTitle(loading) {
@@ -374,6 +386,7 @@ export default {
         if (this.authState.authenticated) {
           clearWorkBuddyAutoLoginAttempt()
           clearWecomClientAutoLoginAttempt()
+          startOnlinePresence()
         }
         this.authRetryAttempt = 0
       } catch (err) {

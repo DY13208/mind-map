@@ -198,6 +198,10 @@ function writeRuntimeConfig(host) {
     // 留空时页面按 http://<页面host>:5000 兜底。
     workbuddyJobHub: String(process.env.WORKBUDDY_JOB_BRIDGE_HUB || '').trim()
   }
+  const cogneeAppUrl = require('./openclaw-gateway').resolveCogneeAppUrl(
+    process.env.COGNEE_APP_URL
+  )
+  if (cogneeAppUrl) config.cogneeAppUrl = cogneeAppUrl
   const content =
     'window.__MIND_MAP_RUNTIME__ = ' + JSON.stringify(config, null, 2) + '\n'
   fs.mkdirSync(path.dirname(CONFIG_FILE), { recursive: true })

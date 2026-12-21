@@ -31,6 +31,14 @@
 <script>
 import { withShell } from '@/utils/shellMode'
 import { MENU_GROUPS, isMenuItemVisible } from '@/constants/menuDefs'
+import { getCogneeDashboardUrl } from '@/utils/cogneeApi'
+
+function resolveMenuHref(item) {
+  if (!item) return ''
+  if (item.href) return item.href
+  if (item.hrefKey === 'cogneeDashboard') return getCogneeDashboardUrl()
+  return ''
+}
 
 export default {
   name: 'ProductNavigation',
@@ -50,7 +58,10 @@ export default {
         spaceBefore: index > 0,
         items: group.items
           .filter(item => isMenuItemVisible(item, context))
-          .map(item => Object.assign({}, item, { title: item.title || item.label }))
+          .map(item => Object.assign({}, item, {
+            title: item.title || item.label,
+            href: resolveMenuHref(item)
+          }))
       })).filter(group => group.items.length > 0)
     }
   },

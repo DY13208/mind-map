@@ -1,4 +1,4 @@
-const MAX_NODES = 20
+const MAX_NODES = 100
 
 export function parseOutline(text) {
   const nodes = []
@@ -342,7 +342,7 @@ async function chooseMap(win, map) {
   state.outline = []
   paint(win)
   try {
-    const response = await win.fetch('/api/files/' + encodeURIComponent(map.roomKey) + '/outline?max_nodes=1500', { credentials: 'same-origin', cache: 'no-store' })
+    const response = await win.fetch('/api/files/' + encodeURIComponent(map.roomKey) + '/outline?max_nodes=10000', { credentials: 'same-origin', cache: 'no-store' })
     const data = await response.json().catch(() => ({}))
     if (!response.ok) throw new Error(data.error || '无法加载这张脑图的节点')
     state.outline = parseOutline(data.outline)
@@ -359,7 +359,7 @@ function toggleNode(win, node) {
   const state = stateFor(win)
   const key = item => item.uid === node.uid && item.roomKey === state.roomKey
   if (state.nodes.some(key)) state.nodes = state.nodes.filter(item => !key(item))
-  else if (state.nodes.length >= MAX_NODES) state.error = '最多选择 20 个节点'
+  else if (state.nodes.length >= MAX_NODES) state.error = '最多选择 ' + MAX_NODES + ' 个节点'
   else {
     state.error = ''
     state.nodes = state.nodes.concat([{

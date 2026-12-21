@@ -34,7 +34,7 @@ export const MENU_GROUPS = [
         path: '/cognee',
         label: 'Cognee',
         icon: 'el-icon-search',
-        href: 'https://xx.stillgroup.net:3030/dashboard',
+        hrefKey: 'cogneeDashboard',
         title: 'Cognee 知识图谱（新标签页打开）'
       }
     ]

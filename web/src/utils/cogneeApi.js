@@ -18,6 +18,38 @@ export function getCogneeConfig() {
   }
 }
 
+export function normalizeCogneeAppUrl(raw) {
+  const text = String(raw || '').trim().replace(/\/$/, '')
+  if (!text) return ''
+  try {
+    const url = new URL(text)
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return ''
+    if (url.username || url.password || url.search || url.hash) return ''
+    const pathname = url.pathname.replace(/\/$/, '')
+    if (pathname && pathname !== '/dashboard') return ''
+    return url.origin
+  } catch (_) {
+    return ''
+  }
+}
+
+function defaultCogneeAppUrlFromPage() {
+  if (typeof window === 'undefined' || !window.location) return ''
+  const { protocol, hostname } = window.location
+  if (!hostname) return ''
+  return `${protocol}//${hostname}:3030`
+}
+
+export function getCogneeDashboardUrl() {
+  const runtime =
+    (typeof window !== 'undefined' && window.__MIND_MAP_RUNTIME__) || {}
+  const cfg = getRuntimeConfig()
+  const base =
+    normalizeCogneeAppUrl(runtime.cogneeAppUrl || cfg.cogneeAppUrl) ||
+    defaultCogneeAppUrlFromPage()
+  return base ? `${base}/dashboard` : ''
+}
+
 async function cogneeFetch(path, { method = 'GET', body, signal } = {}) {
   const { baseUrl } = getCogneeConfig()
   const url = `${baseUrl}${path.startsWith('/') ? path : `/${path}`}`

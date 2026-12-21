@@ -9,6 +9,24 @@ const path = require('path')
 const http = require('http')
 const { spawn, spawnSync, execFileSync } = require('child_process')
 
+/**
+ * 解析 Cognee 前端入口。只接受 http(s) 源，允许末尾带 /dashboard。
+ */
+function resolveCogneeAppUrl(raw) {
+  const text = String(raw || '').trim().replace(/\/$/, '')
+  if (!text) return ''
+  try {
+    const url = new URL(text)
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return ''
+    if (url.username || url.password || url.search || url.hash) return ''
+    const pathname = url.pathname.replace(/\/$/, '')
+    if (pathname && pathname !== '/dashboard') return ''
+    return url.origin
+  } catch (_) {
+    return ''
+  }
+}
+
 const ROOT_ENV_FILE = path.resolve(__dirname, '..', '.env')
 
 function loadRootEnv() {
@@ -594,13 +612,20 @@ function writeOpenclawRuntimeConfig({
     graphServiceUrl: '/wiki-compiler/',
     FILE_KB_ENABLED: /^(1|true|yes|on)$/i.test(String(process.env.FILE_KB_ENABLED || '').trim())
   }
+  const cogneeAppUrl = resolveCogneeAppUrl(process.env.COGNEE_APP_URL)
+  if (cogneeAppUrl) config.cogneeAppUrl = cogneeAppUrl
   if (resolvedWikiBase) config.wikiBase = resolvedWikiBase
   fs.writeFileSync(
     file,
     'window.__MIND_MAP_RUNTIME__ = ' + JSON.stringify(config, null, 2) + '\n',
     'utf8'
   )
-  return { file, hasToken: !!config.openclawToken, wikiBase: resolvedWikiBase }
+  return {
+    file,
+    hasToken: !!config.openclawToken,
+    wikiBase: resolvedWikiBase,
+    cogneeAppUrl
+  }
 }
 
 function formatOpenclawResult(result) {
@@ -665,7 +690,8 @@ module.exports = {
   formatOpenclawResult,
   findTrayExe,
   writeOpenclawRuntimeConfig,
-  readGatewayToken
+  readGatewayToken,
+  resolveCogneeAppUrl
 }
 
 if (require.main === module) {

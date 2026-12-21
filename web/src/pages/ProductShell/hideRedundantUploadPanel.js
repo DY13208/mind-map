@@ -2,7 +2,10 @@
 // that repeats file/folder pickers and material prompts above the input.
 export function hideRedundantUploadPanel(doc) {
   if (!doc || !doc.querySelectorAll) return
-  for (const el of doc.querySelectorAll('div, section, aside, form')) {
+  const form = doc.querySelector && doc.querySelector('form')
+  const root = form && form.parentElement ? form.parentElement : doc
+  const nodes = root.querySelectorAll ? root.querySelectorAll('div, section, aside') : []
+  for (const el of nodes) {
     if (el.dataset && el.dataset.wcpdHiddenUploadPanel === '1') continue
     const text = el.textContent || ''
     if (text.length > 900) continue

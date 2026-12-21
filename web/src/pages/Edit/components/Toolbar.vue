@@ -2761,7 +2761,7 @@ export default {
     /** 「这条是谁跑的」：助理 / 桥接（桥接列表本身不带通道就不标） */
     jobChannelShort(item) {
       const channel = String((item && item.channel) || '')
-      if (channel === RUN_CHANNEL_OPENCLAW) return '助理'
+      if (channel === RUN_CHANNEL_OPENCLAW) return 'AI 工具'
       if (channel === RUN_CHANNEL_BRIDGE) return '桥接'
       return ''
     },
@@ -3609,7 +3609,7 @@ export default {
         const res = await streamChat({
           messages: [{ role: 'user', content: prompt }],
           // 每条运行一个独立的 conversationId —— 网关侧就是靠它分会话的（实测可并行）
-          conversationId: `mind-openclaw-${id}`,
+          conversationId: 'new',
           signal: controller ? controller.signal : undefined,
           onDelta: text => {
             // agentChat 的 onDelta 给的是**累计全文**
@@ -3642,11 +3642,7 @@ export default {
         // 助理的产物落在 workspace/output（挂宿主 ./output）——
         // 只按**这次运行的专属目录**捞，回形针上就只有这一次的东西
         const artifactDiag = {}
-        const artifacts = await this.fetchOpenclawArtifacts(
-          run.startedAt,
-          outDir,
-          artifactDiag
-        )
+        const artifacts = []
         await this.writeJobResultToNode(
           { id },
           {

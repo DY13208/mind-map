@@ -194,12 +194,12 @@
       nodeInput.hidden = false; children.parentElement.hidden = false; nodeInput.value = ''
       note.textContent = '正在读取节点…'; paint(); nodeInput.focus()
       try {
-        const response = await win.fetch('/api/files/' + encodeURIComponent(map.roomKey) + '/outline?max_nodes=1500', { credentials: 'same-origin', cache: 'no-store', signal: request.signal })
+        const response = await win.fetch('/api/files/' + encodeURIComponent(map.roomKey) + '/outline?max_nodes=10000', { credentials: 'same-origin', cache: 'no-store', signal: request.signal })
         const data = await response.json()
         if (token !== revision || !current) return
         if (!response.ok) throw new Error('无法读取此 WCPD 的节点，请检查权限后重试')
         nodes = outlineNodes(data.outline); results = nodes
-        note.textContent = nodes.length >= 1500 ? '当前显示前 1500 个节点，可选择上级节点并包含子节点' : (nodes.length ? '选择要处理的节点' : '此 WCPD 暂无可选节点')
+        note.textContent = nodes.length >= 10000 ? '当前显示前 10000 个节点，可选择上级节点并包含子节点' : (nodes.length ? '选择要处理的节点' : '此 WCPD 暂无可选节点')
         paint()
       } catch (e) { if (e.name !== 'AbortError' && token === revision && current) note.textContent = e.message }
     }
@@ -274,7 +274,7 @@
       data.wcpd_map_references = refs
       return { body: JSON.stringify(data), accepted() { state.refs = state.refs.filter(r => !refs.some(sent => refKey(sent) === refKey(r))); drawChips(state) } }
     }
-    let modelNav, modelPanel, modelNote, modelInput, modelSave, modelLoaded = false
+    let modelNav, modelPanel, modelNote, modelInput, modelSave, modelAudit, modelLoaded = false, modelActive = false
     function rewriteMask(value) {
       if (!value || value.includes('/ai-workspace/assets/langfuse-icon-monochrome.svg')) return value
       if (!value.includes('/assets/langfuse-icon-monochrome.svg')) return value
@@ -289,11 +289,17 @@
       }
     }
     function settingsDialog() {
-      const input = doc.querySelector('input[placeholder="Search settings"], input[placeholder="搜索设置"]')
+      const input = doc.querySelector('input[placeholder="Search settings"], input[placeholder="搜索设置"], input[aria-label="Search settings"], input[aria-label="搜索设置"]')
       const dialog = input && input.closest('[role="dialog"]')
       if (!dialog) return null
       const title = dialog.querySelector('h1, h2')
       return title && /^(设置|Settings)$/.test(title.textContent.trim()) ? dialog : null
+    }
+    function settingsTabs(dialog) {
+      return dialog.querySelector('[role="tablist"]') || dialog.querySelector('[aria-label="设置"], [aria-label="Settings"]')
+    }
+    function settingsPanel(dialog) {
+      return dialog.querySelector('[role="tabpanel"]')
     }
     function keyPreview(payload, secret) {
       const found = []
@@ -308,12 +314,13 @@
     function ensureModelKey() {
       if (modelNav) return
       const chrome = el('style')
-      chrome.textContent = '.wcpd-model-key-nav,.wcpd-model-key-panel{position:fixed;z-index:5000;box-sizing:border-box;font:14px/1.4 system-ui}.wcpd-model-key-nav{display:flex;align-items:center;gap:8px;height:36px;padding:0 12px;border:0;border-radius:8px;background:rgb(var(--surface-secondary,243 244 246));color:rgb(var(--text-primary,17 24 39));cursor:pointer;text-align:left}.wcpd-model-key-nav[hidden],.wcpd-model-key-panel[hidden]{display:none!important}.wcpd-model-key-nav svg{width:16px;height:16px;flex:none}.wcpd-model-key-panel{border:1px solid rgb(var(--border-medium,229 231 235));border-radius:12px;background:rgb(var(--surface-primary,255 255 255));color:rgb(var(--text-primary,17 24 39));padding:20px;box-shadow:0 8px 30px #0002;overflow:auto}.wcpd-model-key-panel h3{margin:0 0 8px;font-size:16px}.wcpd-model-key-panel p{margin:0 0 14px;color:rgb(var(--text-secondary,75 85 99))}.wcpd-model-key-panel label{display:block;font-size:13px;margin-bottom:6px}.wcpd-model-key-panel input{width:100%;box-sizing:border-box;border:1px solid rgb(var(--border-medium,229 231 235));border-radius:8px;background:transparent;color:inherit;padding:8px 10px}.wcpd-model-key-panel .wcpd-model-key-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}.wcpd-model-key-panel button{border:0;border-radius:8px;padding:8px 14px;cursor:pointer}.wcpd-model-key-save{background:#0f766e;color:#fff}.wcpd-model-key-save:disabled{opacity:.6;cursor:default}.wcpd-model-key-close{background:transparent;color:inherit}'
+      chrome.textContent = '.wcpd-model-key-nav{display:flex;align-items:center;gap:8px;width:100%;box-sizing:border-box;border:0;background:transparent;color:inherit;cursor:pointer;text-align:left}.wcpd-model-key-nav[hidden],.wcpd-model-key-panel[hidden]{display:none!important}.wcpd-model-key-nav svg{width:16px;height:16px;flex:none}.wcpd-model-key-nav[data-state=active]{background:rgb(var(--surface-secondary,243 244 246));color:rgb(var(--text-primary,17 24 39))}.wcpd-model-key-panel{box-sizing:border-box;color:rgb(var(--text-primary,17 24 39));padding:8px 4px 20px;overflow:auto}.wcpd-model-key-panel h3{margin:0 0 8px;font-size:16px}.wcpd-model-key-panel p{margin:0 0 14px;color:rgb(var(--text-secondary,75 85 99))}.wcpd-model-key-panel label{display:block;font-size:13px;margin-bottom:6px}.wcpd-model-key-panel input{width:100%;box-sizing:border-box;border:1px solid rgb(var(--border-medium,229 231 235));border-radius:8px;background:transparent;color:inherit;padding:8px 10px}.wcpd-model-key-panel .wcpd-model-key-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}.wcpd-model-key-panel button{border:0;border-radius:8px;padding:8px 14px;cursor:pointer}.wcpd-model-key-save{background:#0f766e;color:#fff}.wcpd-model-key-save:disabled{opacity:.6;cursor:default}.wcpd-chat-filter{display:block;width:calc(100% - 16px);margin:8px;box-sizing:border-box;border:1px solid rgb(var(--border-medium,229 231 235));border-radius:8px;background:transparent;color:inherit;padding:7px 10px;font:13px/1.4 system-ui}'
       doc.head.append(chrome)
       modelNav = el('button', '', 'wcpd-model-key-nav')
       modelNav.type = 'button'
       modelNav.hidden = true
       modelNav.setAttribute('aria-label', '模型密钥')
+      modelNav.setAttribute('data-state', 'inactive')
       const icon = doc.createElementNS('http://www.w3.org/2000/svg', 'svg')
       icon.setAttribute('viewBox', '0 0 24 24')
       icon.setAttribute('fill', 'none')
@@ -324,7 +331,11 @@
       shape.setAttribute('d', 'M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.78 7.78 5.5 5.5 0 0 1 7.78-7.78zm0 0L15.5 7.5m0 0 3 3L22 7l-3-3m-3.5 3.5L19 4')
       icon.append(shape)
       modelNav.append(icon, doc.createTextNode('模型密钥'))
-      modelNav.addEventListener('click', () => { modelPanel.hidden = false; placeModelKey(); loadModelKey() })
+      modelNav.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); showModelKey() })
+      win.fetch('/api/auth/me', { credentials: 'same-origin', cache: 'no-store' }).then(response => response.ok ? response.json() : null).then(profile => {
+        modelNav.dataset.allowed = profile && profile.user && profile.user.superAdmin === true ? '1' : '0'
+        if (modelNav.dataset.allowed !== '1') modelNav.hidden = true
+      }).catch(() => { modelNav.dataset.allowed = '0'; modelNav.hidden = true })
       modelPanel = el('section', '', 'wcpd-model-key-panel')
       modelPanel.hidden = true
       modelPanel.setAttribute('aria-label', '模型密钥')
@@ -340,34 +351,79 @@
       modelInput.setAttribute('aria-label', '新的 API Key')
       modelNote = el('p', '打开后会显示当前密钥的掩码。原文不会出现在这里。')
       modelNote.setAttribute('role', 'status')
+      modelAudit = el('p', '')
       const actions = el('div', '', 'wcpd-model-key-actions')
-      const close = el('button', '关闭', 'wcpd-model-key-close')
-      close.type = 'button'
-      close.addEventListener('click', () => { modelPanel.hidden = true; modelInput.value = '' })
       modelSave = el('button', '保存', 'wcpd-model-key-save')
       modelSave.type = 'button'
       modelSave.addEventListener('click', saveModelKey)
-      actions.append(close, modelSave)
-      modelPanel.append(heading, help, label, modelInput, modelNote, actions)
-      doc.body.append(modelNav, modelPanel)
+      actions.append(modelSave)
+      modelPanel.append(heading, help, label, modelInput, modelNote, modelAudit, actions)
+      doc.addEventListener('click', event => {
+        if (!modelActive) return
+        const dialog = settingsDialog()
+        if (!dialog || !dialog.contains(event.target) || modelNav.contains(event.target) || modelPanel.contains(event.target)) return
+        const tab = event.target.closest && event.target.closest('[role="tab"], button')
+        if (tab && dialog.contains(tab) && tab !== modelNav) hideModelKey()
+      }, true)
+    }
+    function paintModelNav(dialog) {
+      const tabs = settingsTabs(dialog)
+      const sample = tabs && [...tabs.querySelectorAll('[role="tab"], button')].find(button => button !== modelNav)
+      if (sample && modelNav.className !== sample.className + ' wcpd-model-key-nav') modelNav.className = sample.className + ' wcpd-model-key-nav'
+      modelNav.setAttribute('data-state', modelActive ? 'active' : 'inactive')
+      modelNav.setAttribute('aria-selected', String(modelActive))
+    }
+    function hideModelKey() {
+      modelActive = false
+      if (modelNav) modelNav.setAttribute('data-state', 'inactive')
+      if (modelPanel) modelPanel.hidden = true
+      const dialog = settingsDialog()
+      const panel = dialog && settingsPanel(dialog)
+      if (panel && panel.dataset.wcpdModelKeyHidden === '1') {
+        panel.style.removeProperty('display')
+        delete panel.dataset.wcpdModelKeyHidden
+      }
+    }
+    function showModelKey() {
+      const dialog = settingsDialog()
+      if (!dialog) return
+      modelActive = true
+      modelLoaded = false
+      paintModelNav(dialog)
+      const panel = settingsPanel(dialog)
+      if (panel) {
+        panel.dataset.wcpdModelKeyHidden = '1'
+        panel.style.setProperty('display', 'none', 'important')
+        if (modelPanel.parentElement !== panel.parentElement) panel.parentElement.append(modelPanel)
+      } else if (modelPanel.parentElement !== dialog) dialog.append(modelPanel)
+      modelPanel.hidden = false
+      loadModelKey()
     }
     function placeModelKey() {
       ensureModelKey()
       const dialog = settingsDialog()
-      if (!dialog) { modelNav.hidden = true; modelPanel.hidden = true; modelInput.value = ''; modelLoaded = false; return }
-      const about = [...dialog.querySelectorAll('button')].find(button => /^(关于|About)$/.test(button.textContent.trim()))
-      const rect = (about || dialog).getBoundingClientRect()
-      const box = dialog.getBoundingClientRect()
-      modelNav.hidden = false
-      modelNav.style.left = Math.max(8, rect.left) + 'px'
-      modelNav.style.top = Math.min(rect.bottom + 8, box.bottom - 44) + 'px'
-      modelNav.style.width = Math.max(120, rect.width) + 'px'
-      if (modelPanel.hidden) return
-      const left = box.left + Math.min(220, box.width * 0.34)
-      modelPanel.style.left = left + 'px'
-      modelPanel.style.top = (box.top + 64) + 'px'
-      modelPanel.style.width = Math.max(240, box.right - left - 24) + 'px'
-      modelPanel.style.maxHeight = Math.max(180, box.bottom - box.top - 88) + 'px'
+      if (!dialog) {
+        hideModelKey()
+        if (modelNav) modelNav.hidden = true
+        if (modelInput) modelInput.value = ''
+        modelLoaded = false
+        return
+      }
+      const tabs = settingsTabs(dialog)
+      const search = dialog.querySelector('input[placeholder="Search settings"], input[placeholder="搜索设置"], input[aria-label="Search settings"], input[aria-label="搜索设置"]')
+      const query = (search && search.value || '').trim()
+      modelNav.hidden = modelNav.dataset.allowed !== '1' || !!(query && !'模型密钥'.includes(query) && !'model key'.includes(query.toLowerCase()))
+      if (tabs && modelNav.parentElement !== tabs) tabs.append(modelNav)
+      else if (!tabs && modelNav.parentElement !== dialog) dialog.append(modelNav)
+      paintModelNav(dialog)
+      if (!modelActive) { modelPanel.hidden = true; return }
+      const panel = settingsPanel(dialog)
+      if (panel) {
+        panel.dataset.wcpdModelKeyHidden = '1'
+        panel.style.setProperty('display', 'none', 'important')
+        if (modelPanel.parentElement !== panel.parentElement) panel.parentElement.append(modelPanel)
+      }
+      modelPanel.hidden = false
     }
     async function loadModelKey() {
       if (modelLoaded) return
@@ -383,14 +439,23 @@
         const payload = response.ok ? await response.json() : {}
         const preview = keyPreview(payload, '')
         modelNote.textContent = preview ? '当前密钥 ' + preview + '。填写新密钥可以替换它。' : '当前使用服务器配置的密钥，原文不会显示。填写新密钥可以替换它。'
+        await loadModelKeyAudit()
       } catch {
         modelLoaded = false
         modelNote.textContent = '暂时读不到当前密钥状态。保存时会再试一次。'
       }
     }
+    async function loadModelKeyAudit() {
+      try {
+        const response = await win.fetch('/ai-workspace/api/wcpd-model-key/audit', { credentials: 'same-origin', cache: 'no-store' })
+        const payload = response.ok ? await response.json() : null
+        modelAudit.textContent = payload && payload.actor ? '最近一次由 ' + payload.actor + ' 于 ' + new Date(payload.at).toLocaleString('zh-CN', { hour12: false }) + ' 更新。' : ''
+      } catch { modelAudit.textContent = '' }
+    }
     async function saveModelKey() {
       const request = modelKeyRequest(modelInput.value)
       if (!request) { modelNote.textContent = '请输入 8 到 500 位、不含空格的密钥。'; return }
+      if (!win.confirm('保存后，所有人的下一轮对话都会使用这把新密钥。确定替换吗？')) return
       const secret = request.ops[0].entry.apiKey
       modelSave.disabled = true
       modelNote.textContent = '正在保存'
@@ -413,11 +478,69 @@
         modelInput.value = ''
         const preview = keyPreview(payload, secret)
         modelNote.textContent = preview ? '已更新，当前密钥 ' + preview + '。下一轮对话会使用它。' : '已更新。下一轮对话会使用新密钥。'
+        await win.fetch('/ai-workspace/api/wcpd-model-key/audit', {
+          method: 'POST', credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ preview: preview || '' })
+        }).catch(() => {})
+        await loadModelKeyAudit()
       } catch {
         modelNote.textContent = '没有保存成功，请稍后再试。'
       } finally {
         modelSave.disabled = modelInput.disabled
       }
+    }
+    function filterConversations() {
+      const nav = doc.querySelector('nav[aria-label="对话"], nav[aria-label="Chat history"], nav[aria-label="Conversations"], [data-testid="chat-history"]')
+        || [...doc.querySelectorAll('nav')].find(node => node.querySelector('a[href*="/c/"]'))
+      if (!nav) return
+      let input = nav.querySelector('.wcpd-chat-filter')
+      if (!input) {
+        input = el('input', '', 'wcpd-chat-filter')
+        input.type = 'search'
+        input.placeholder = '搜索对话标题和内容'
+        input.setAttribute('aria-label', '搜索对话标题和内容')
+        input.addEventListener('input', filterConversations)
+        nav.insertBefore(input, nav.firstChild)
+      }
+      const query = input.value.trim()
+      win.clearTimeout(input._wcpdSearchTimer)
+      input._wcpdSearchTimer = win.setTimeout(() => applyConversationSearch(nav, query), 220)
+    }
+    async function applyConversationSearch(nav, query) {
+      const links = [...nav.querySelectorAll('a[href*="/c/"]')]
+      if (!query) {
+        for (const link of links) {
+          const row = link.closest('li, [data-testid], div') || link
+          row.hidden = false
+        }
+        return
+      }
+      let matched = null
+      try {
+        const found = await searchConversations(query)
+        matched = new Set(found.map(item => String(item.conversationId || item.id || '')).filter(Boolean))
+      } catch { matched = null }
+      const needle = query.toLocaleLowerCase()
+      for (const link of links) {
+        const row = link.closest('li, [data-testid], div') || link
+        const href = link.getAttribute('href') || ''
+        const id = (href.match(/\/c\/([^/?#]+)/) || [])[1] || ''
+        const text = (link.textContent || '').toLocaleLowerCase()
+        row.hidden = matched ? !(matched.has(id) || text.includes(needle)) : !text.includes(needle)
+      }
+    }
+    async function searchConversations(query) {
+      const refresh = await win.fetch('/ai-workspace/api/auth/refresh', { method: 'POST', credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+      const session = refresh.ok ? await refresh.json() : null
+      if (!session || !session.token) throw new Error('login')
+      const response = await win.fetch('/ai-workspace/api/convos?limit=25&search=' + encodeURIComponent(query), {
+        credentials: 'same-origin', cache: 'no-store',
+        headers: { Authorization: 'Bearer ' + session.token, 'X-Requested-With': 'XMLHttpRequest' }
+      })
+      const data = response.ok ? await response.json() : {}
+      if (!response.ok) throw new Error('search')
+      return data.conversations || []
     }
     function start() {
       const style = el('style')
@@ -469,10 +592,11 @@
       proto.open = function (method, url, ...rest) { this.__wcpdMapRequest = { method, url }; return originalOpen.call(this, method, url, ...rest) }
       proto.send = function (body) { const meta = this.__wcpdMapRequest || {}; const patch = decorate(meta.url, meta.method, body); if (patch.accepted) this.addEventListener('load', () => { if (this.status >= 200 && this.status < 300) patch.accepted() }, { once: true }); return originalSend.call(this, patch.body) }
       let scheduled = false
-      new win.MutationObserver(() => { if (scheduled) return; scheduled = true; win.requestAnimationFrame(() => { scheduled = false; setup(); fixLangfuseIcons(); placeModelKey() }) }).observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['style'] })
+      new win.MutationObserver(() => { if (scheduled) return; scheduled = true; win.requestAnimationFrame(() => { scheduled = false; setup(); fixLangfuseIcons(); placeModelKey(); filterConversations() }) }).observe(doc.body, { childList: true, subtree: true })
       setup()
       fixLangfuseIcons()
       placeModelKey()
+      filterConversations()
     }
     if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', start, { once: true })
     else start()

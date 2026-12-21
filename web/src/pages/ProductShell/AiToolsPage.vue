@@ -2,9 +2,9 @@
   <section class="aiToolsPage" aria-label="AI 工具">
     <div v-if="status !== 'ready'" class="aiToolsState" role="status" aria-live="polite">
       <i :class="status === 'loading' ? 'el-icon-loading' : 'el-icon-connection'" aria-hidden="true"></i>
-      <h2>{{ status === 'loading' ? '正在连接 AI 工作台' : 'AI 工作台暂时无法连接' }}</h2>
+      <h2>{{ status === 'loading' ? '正在连接 AI 工作台' : failureTitle }}</h2>
       <p v-if="status === 'error'">{{ failureReason || '请稍后重试，或联系管理员检查服务。' }}</p>
-      <el-button v-if="status === 'error'" size="small" @click="connect">重新连接</el-button>
+      <el-button v-if="status === 'error'" size="small" @click="reconnect">重新连接</el-button>
     </div>
     <iframe
       v-else
@@ -33,27 +33,57 @@ export default {
       status: 'loading',
       controller: null,
       failureReason: '',
+      failureTitle: 'AI 工作台暂时无法连接',
       frameUrl: '/ai-workspace/c/new',
       chromeObserver: null,
+      chromeFrame: 0,
       builtinAgentId: '',
       builtinAttempted: false,
+      builtinRetryAt: 0,
       openidRedirected: false
     }
   },
   mounted() { this.connect() },
-  watch: { '$route.query.conversation'() { this.connect() } },
+  activated() { this.syncConversation() },
+  watch: { '$route.query.conversation'() { this.syncConversation() } },
   beforeDestroy() {
     this.stopChromeObserver()
     if (this.controller) this.controller.abort()
     this.controller = null
   },
   methods: {
+    conversationUrl() {
+      const conversation = String(this.$route.query?.conversation || '')
+      return /^[A-Za-z0-9_-]{1,128}$/.test(conversation) ? '/ai-workspace/c/' + encodeURIComponent(conversation) : '/ai-workspace/c/new'
+    },
+    reconnect() {
+      this.openidRedirected = false
+      this.builtinAttempted = false
+      this.connect()
+    },
+    syncConversation() {
+      if (this.status !== 'ready') { this.connect(); return }
+      const next = this.conversationUrl()
+      const frame = this.$refs.workspace
+      let current = ''
+      try { current = frame && frame.contentWindow ? frame.contentWindow.location.pathname + frame.contentWindow.location.search : '' } catch (_) { current = '' }
+      if (this.frameUrl === next && (!current || current.endsWith(next.replace('/ai-workspace', '')) || current.includes(next))) return
+      this.frameUrl = next
+      if (frame && frame.contentWindow) frame.contentWindow.location.replace(next)
+    },
+    fail(title, reason) {
+      this.failureTitle = title
+      this.failureReason = reason
+      this.status = 'error'
+    },
     async connect() {
+      if (this.status === 'ready' && this.$refs && this.$refs.workspace) { this.syncConversation(); return }
       if (this.controller) this.controller.abort()
       const controller = new AbortController()
       this.controller = controller
       this.status = 'loading'
       this.failureReason = ''
+      this.failureTitle = 'AI 工作台暂时无法连接'
       const timer = setTimeout(() => controller.abort(), 10000)
       try {
         const response = await fetch('/ai-workspace/health', {
@@ -61,20 +91,22 @@ export default {
         })
         // Reject the product shell's HTML fallback as well as upstream failures.
         const body = await response.text()
-        if (!response.ok || body.trim() !== 'OK') throw new Error('unavailable')
+        if (body.trim().startsWith('<')) throw Object.assign(new Error('html'), { kind: 'proxy' })
+        if (!response.ok || body.trim() !== 'OK') throw Object.assign(new Error('unavailable'), { kind: 'down' })
         if (this.controller !== controller) return
         if (typeof window !== 'undefined') {
           const configResponse = await fetch('/ai-workspace/api/config', {
             credentials: 'same-origin', cache: 'no-store', signal: controller.signal
           })
-          if (!configResponse.ok) throw new Error('unavailable')
+          if (configResponse.status === 401) throw Object.assign(new Error('auth'), { kind: 'auth' })
+          if (!configResponse.ok) throw Object.assign(new Error('unavailable'), { kind: 'down' })
           const config = await configResponse.json()
           const canonical = new URL(config.serverDomain || window.location.origin)
           if (!['http:', 'https:'].includes(canonical.protocol) || canonical.username || canonical.password) throw new Error('invalid origin')
           // Never move a local browser into another deployment. Each deployment
           // configures its own OIDC callback origin; iframe URLs stay relative.
           if (canonical.origin !== window.location.origin && this.controller === controller) {
-            this.failureReason = 'AI 工具的登录地址与当前页面不一致，请联系管理员检查环境配置。'
+            this.fail('登录地址不一致', 'AI 工具的登录地址与当前页面不一致，请联系管理员检查环境配置。')
             throw new Error('AI workspace origin mismatch')
           }
         }
@@ -83,14 +115,16 @@ export default {
         // Probing /api/user from here is always unauthenticated and used to start
         // a fresh OpenID login on every visit. Load the workspace directly; a
         // genuinely missing session is sent to OpenID once from the login page.
-        const conversation = String(this.$route.query?.conversation || '')
-        const frameUrl = /^[A-Za-z0-9_-]{1,128}$/.test(conversation) ? '/ai-workspace/c/' + encodeURIComponent(conversation) : '/ai-workspace/c/new'
         if (this.controller === controller) {
-          this.frameUrl = frameUrl
+          this.frameUrl = this.conversationUrl()
           this.status = 'ready'
         }
-      } catch (_) {
-        if (this.controller === controller) this.status = 'error'
+      } catch (error) {
+        if (this.controller !== controller || this.status === 'error') return
+        if (error && error.name === 'AbortError') this.fail('连接超时', 'AI 工作台在 10 秒内没有响应，请重试。')
+        else if (error && error.kind === 'auth') this.fail('登录已过期', '请重新登录主系统后再打开 AI 工具。')
+        else if (error && error.kind === 'proxy') this.fail('网关未接通 AI 服务', '当前地址返回了主站页面，请联系管理员检查反向代理。')
+        else this.fail('AI 工作台暂时无法连接', 'AI 服务未就绪，请稍后重试，或联系管理员检查服务。')
       } finally {
         clearTimeout(timer)
         if (this.controller === controller) this.controller = null
@@ -104,7 +138,11 @@ export default {
       const path = doc.location.pathname || ''
       if (/\/login\/?$/.test(path)) {
         const oauthError = new URL(doc.location.href).searchParams.get('error')
-        if (!oauthError && !this.openidRedirected) {
+        if (oauthError) {
+          this.fail('登录没有完成', 'AI 工具登录失败，请重新连接。')
+          return
+        }
+        if (!this.openidRedirected) {
           this.openidRedirected = true
           frame.contentWindow.location.replace('/ai-workspace/oauth/openid')
         }
@@ -131,14 +169,17 @@ export default {
         // The native account trigger is a stable integration anchor in LibreChat.
         // Keep the independent-window action in the AI rail, directly above it.
         const accounts = doc.querySelectorAll('[data-testid="nav-user"]')
-        if (accounts.length && !this.builtinAttempted) {
+        if (accounts.length && !this.builtinAttempted && Date.now() >= this.builtinRetryAt) {
           this.builtinAttempted = true
           ensureBuiltinApprovalAgent().then(id => {
             if (this._isDestroyed) return
             this.builtinAgentId = id
             hideStockLines()
           }).catch(error => {
-            if (!this._isDestroyed) this.$message.warning(error.message)
+            if (this._isDestroyed) return
+            this.builtinAttempted = false
+            this.builtinRetryAt = Date.now() + 8000
+            this.$message.warning(error.message)
           })
         }
         // These controls used to be inserted into LibreChat's own nav. React then
@@ -180,10 +221,12 @@ export default {
             builtin.appendChild(icon)
             rail.appendChild(builtin)
           }
-          if (!rail.querySelector('.mind-map-ai-window:not(.mind-map-approval-agent)')) {
+          const existingWindow = rail.querySelector('.mind-map-ai-window:not(.mind-map-approval-agent)')
+          if (existingWindow) existingWindow.href = (doc.location.pathname || '/ai-workspace/c/new') + (doc.location.search || '')
+          if (!existingWindow) {
             const link = doc.createElement('a')
             link.className = 'mind-map-ai-window'
-            link.href = '/ai-workspace/c/new'
+            link.href = (doc.location.pathname || '/ai-workspace/c/new') + (doc.location.search || '')
             link.target = '_blank'
             link.rel = 'noopener noreferrer'
             link.title = '独立窗口打开 AI 工具'
@@ -204,12 +247,8 @@ export default {
             rail.appendChild(link)
           }
         }
-        const nodes = doc.querySelectorAll('a, span, div, p')
-        for (let i = 0; i < nodes.length; i++) {
-          const el = nodes[i]
-          if (el.querySelector('textarea, input, button')) continue
+        for (const el of doc.querySelectorAll('footer, [class*="footer"]')) {
           const text = (el.innerText || '').trim()
-          if (text.length < 8 || text.length > 180) continue
           if (text.indexOf('Every AI for Everyone') !== -1 || text.indexOf('for prompts') !== -1) {
             el.style.setProperty('display', 'none', 'important')
           }
@@ -220,8 +259,11 @@ export default {
       hideStockLines()
       this.stopChromeObserver()
       if (typeof MutationObserver !== 'function') return
-      this.chromeObserver = new MutationObserver(hideStockLines)
-      this.chromeObserver.observe(doc.body, { childList: true, subtree: true, characterData: true })
+      this.chromeObserver = new MutationObserver(() => {
+        if (this.chromeFrame) return
+        this.chromeFrame = doc.defaultView.requestAnimationFrame(() => { this.chromeFrame = 0; hideStockLines() })
+      })
+      this.chromeObserver.observe(doc.body, { childList: true, subtree: true })
     },
     stopChromeObserver() {
       if (this.chromeObserver) this.chromeObserver.disconnect()
@@ -233,12 +275,18 @@ export default {
 
 <style lang="less" scoped>
 .aiToolsPage {
-  height: 100vh;
+  height: 100%;
+  min-height: 0;
   height: 100dvh;
   display: flex;
   flex-direction: column;
   background: var(--ui-surface, #fff);
   color: var(--ui-text, #202531);
+}
+@media (max-width: 767px) {
+  .aiToolsPage {
+    height: calc(100dvh - 56px - 68px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  }
 }
 .aiToolsFrame { flex: 1; min-height: 0; width: 100%; border: 0; }
 .aiToolsState {

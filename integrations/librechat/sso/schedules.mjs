@@ -12,7 +12,7 @@ const hash = value => createHash('sha256').update(value).digest('hex')
 const fail = (message, status = 400) => Object.assign(new Error(message), { status })
 const publicSchedule = schedule => schedule ? Object.fromEntries(['id', 'name', 'cadence', 'timezone', 'enabled', 'nextRunAt', 'lastRun', 'disabledReason', 'runCount'].map(key => [key, schedule[key]])) : null
 export function validateNodes(nodes) {
-  if (!Array.isArray(nodes) || !nodes.length || nodes.length > 20) throw fail('请选择 1–20 个节点')
+  if (!Array.isArray(nodes) || !nodes.length || nodes.length > 100) throw fail('请选择 1–100 个节点')
   return nodes.map(n => {
     if (!n || typeof n.roomKey !== 'string' || !n.roomKey || n.roomKey.length > 256 || typeof n.uid !== 'string' || !n.uid || n.uid.length > 256) throw fail('节点标识无效')
     return { roomKey: n.roomKey, uid: n.uid, name: String(n.name || '').slice(0, 200), includeChildren: n.includeChildren === true }

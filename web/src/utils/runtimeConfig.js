@@ -71,6 +71,7 @@ export function getRuntimeConfig() {
         runtime.openclawControlUrl || 'http://127.0.0.1:4623/chat',
       cogneeBase: runtime.cogneeBase || '/cognee-api',
       cogneeDataset: runtime.cogneeDataset || 'liangce',
+      cogneeAppUrl: runtime.cogneeAppUrl || '',
       wikiBase: runtime.wikiBase || ''
     }
   }
@@ -103,6 +104,7 @@ export function getRuntimeConfig() {
       runtime.openclawControlUrl || 'http://127.0.0.1:4623/chat',
     cogneeBase: runtime.cogneeBase || '/cognee-api',
     cogneeDataset: runtime.cogneeDataset || 'liangce',
+    cogneeAppUrl: runtime.cogneeAppUrl || '',
     wikiBase: runtime.wikiBase || ''
   }
 }

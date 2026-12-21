@@ -650,6 +650,10 @@ async function up() {
   console.log(`  页面     https://${host}:${PORT}`)
   console.log(`  MCP      ${mcpUrl}`)
   console.log(`  Wiki     ${wikiAppUrl}`)
+  const cogneeAppUrl = require('./openclaw-gateway').resolveCogneeAppUrl(
+    process.env.COGNEE_APP_URL
+  )
+  console.log(`  Cognee   ${cogneeAppUrl || '未配置 COGNEE_APP_URL，页面按当前域名 :3030 打开'}`)
   const openclawHostPort = Number(process.env.OPENCLAW_PORT || OPENCLAW_PORT || 4623)
   process.env.OPENCLAW_PORT = String(openclawHostPort)
   console.log(`  OpenClaw 宿主机端口 ${openclawHostPort}（容器内 18789）`)
@@ -757,7 +761,7 @@ async function up() {
     console.log('  已启动。浏览器打开上面的页面地址。')
     if (process.platform === 'win32') {
       console.log('')
-      console.log('  跳过 WorkBuddy / 小策执行代理（SOP 已统一走助理 OpenClaw）...')
+      console.log('  跳过 WorkBuddy / 小策执行代理（脑图运行和 SOP 已改走 AI 工具）...')
       try {
         const stopped = stopWorkbuddyApi({ root: ROOT })
         if (stopped) {
@@ -772,31 +776,7 @@ async function up() {
       }
 
       console.log('')
-      console.log('  正在启动本机 Cognee（OpenClaw 记忆插件）...')
-      try {
-        const {
-          ensureCognee,
-          formatCogneeResult,
-          cogneeEnabled
-        } = require('./cognee-docker')
-        if (!cogneeEnabled()) {
-          console.log('  Cognee 已跳过（COGNEE_ENABLED 未开启）')
-        } else {
-          const cg = await ensureCognee({
-            onLog: msg => console.log(`  ${msg}`)
-          })
-          formatCogneeResult(cg)
-            .split('\n')
-            .forEach(line => console.log(`  ${line}`))
-          if (cg && !cg.ok && !cg.skipped) {
-            console.log(
-              '  （Cognee 未就绪时 OpenClaw 仍会启动，但记忆插件可能不可用）'
-            )
-          }
-        }
-      } catch (err) {
-        console.log(`  Cognee 启动异常：${(err && err.message) || err}`)
-      }
+      console.log('  已跳过 Cognee。')
 
       console.log('')
       console.log('  正在启动本机 OpenClaw Gateway（助理页需要）...')
@@ -871,7 +851,7 @@ async function up() {
       )
     }
     console.log('')
-    console.log('  SOP / AI 执行统一走助理（OpenClaw），不再拉起 WorkBuddy / 小策代理。')
+    console.log('  脑图运行、SOP 和相关对话走 AI 工具，不再拉起 WorkBuddy / 小策代理。')
     console.log('  停止：node scripts/docker-up.js down')
   })
 }

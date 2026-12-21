@@ -1,6 +1,15 @@
 export const WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
-export const ACTIONS = { 'map.open': '打开脑图', 'map.replace': '导入或替换脑图', 'map.update': '修改脑图信息', 'map.meta.update': '修改脑图信息', 'node.insert': '新增节点', 'node.update': '修改节点', 'node.move': '移动节点', 'node.reorder': '调整节点顺序', 'node.delete': '删除节点', 'node.restore': '恢复节点', 'node.batch': '批量编辑', 'operation.undo': '撤销', 'operation.redo': '重做' }
+export const ACTIONS = { 'page.view': '打开页面', 'map.open': '打开脑图', 'map.replace': '导入或替换脑图', 'map.update': '修改脑图信息', 'map.meta.update': '修改脑图信息', 'node.insert': '新增节点', 'node.update': '修改节点', 'node.move': '移动节点', 'node.reorder': '调整节点顺序', 'node.delete': '删除节点', 'node.restore': '恢复节点', 'node.batch': '批量编辑', 'operation.undo': '撤销', 'operation.redo': '重做' }
 export const numberValue = v => Number.isFinite(Number(v)) ? Math.max(0, Number(v)) : 0
+export const PAGE_LABELS = { '/': '工作台', '/files': '文件', '/files/recent': '最近', '/files/favorites': '收藏', '/files/shared': '共享', '/files/trash': '回收站', '/my-maps': '我的脑图', '/spaces': '团队', '/profile': '个人资料', '/kb': '文件知识库', '/sop': 'SOP 台账', '/ai-tools': 'AI 工具', '/mcp-access': 'MCP 接入', '/graph': '图谱', '/cognee': 'Cognee', '/assistant': '助手', '/admin/usage': '使用统计', '/admin/menus': '菜单权限', '/admin/workbuddy': 'WB 信息' }
+export function pageLabel(path, roomKey) {
+  if (roomKey) return '脑图编辑'
+  const value = String(path || '/')
+  if (value.startsWith('/spaces/')) return '团队空间'
+  if (value.startsWith('/files/')) return PAGE_LABELS[value] || '文件'
+  if (value.startsWith('/kb')) return '文件知识库'
+  return PAGE_LABELS[value] || value
+}
 export const actionLabel = v => ACTIONS[v] || v
 export const sourceLabel = v => ({ human: '人工', mcp: 'MCP', unknown: '来源不明' }[v] || '来源不明')
 export function addDays(day, amount) { return new Date(Date.parse(day + 'T00:00:00Z') + amount * 86400000).toISOString().slice(0, 10) }

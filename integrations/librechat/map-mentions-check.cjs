@@ -57,6 +57,16 @@ test('browser search, native @ compatibility, scoped send and failed-send recove
       res.end(JSON.stringify({ list: [{ roomKey: 'room-a', title: '项目计划' }, { roomKey: 'room-b', title: '项目计划' }] })); return
     }
     if (url.pathname === '/api/files/room-b/outline') { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ outline: '# 根节点  [root]\n- 目标节点  [node-b]' })); return }
+    if (url.pathname === '/api/auth/me') {
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify({ authenticated: true, user: { superAdmin: true } }))
+      return
+    }
+    if (url.pathname === '/ai-workspace/api/wcpd-model-key/audit') {
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify(req.method === 'POST' ? { actor: '管理员', at: '2026-12-21T04:00:00.000Z', preview: 'sk-…abcd' } : {}))
+      return
+    }
     if (url.pathname === '/ai-workspace/api/admin/config/role/__base__' && req.method === 'GET') {
       res.setHeader('Content-Type', 'application/json')
       res.end(JSON.stringify({ overrides: { endpoints: { custom: [{ name: 'DeepSeek', apiKeyPreview: 'sk-…9999' }] } } })); return
@@ -138,18 +148,27 @@ test('browser search, native @ compatibility, scoped send and failed-send recove
     title.textContent = '设置'
     const search = document.createElement('input')
     search.placeholder = 'Search settings'
-    const about = document.createElement('button')
-    about.type = 'button'
-    about.textContent = '关于'
-    about.style.cssText = 'position:absolute;left:24px;top:280px;width:180px;height:36px'
+    const tabs = document.createElement('div')
+    tabs.setAttribute('role', 'tablist')
+    tabs.setAttribute('aria-label', '设置')
+    const account = document.createElement('button')
+    account.type = 'button'
+    account.setAttribute('role', 'tab')
+    account.textContent = '账户'
+    const panel = document.createElement('div')
+    panel.setAttribute('role', 'tabpanel')
+    panel.textContent = '个人资料头像'
+    tabs.append(account)
     const icon = document.createElement('span')
     icon.style.webkitMask = 'url(/assets/langfuse-icon-monochrome.svg) center / contain no-repeat'
     icon.style.mask = icon.style.webkitMask
-    dialog.append(title, search, about, icon)
+    dialog.append(title, search, tabs, panel, icon)
     document.body.append(dialog)
   })
   const modelKey = page.getByRole('button', { name: '模型密钥', exact: true })
   await modelKey.waitFor()
+  assert.equal(await modelKey.getAttribute('data-state'), 'inactive')
+  assert.equal(await page.locator('[role=dialog] [role=tablist] .wcpd-model-key-nav').count(), 1)
   await page.waitForFunction(() => {
     const icon = document.querySelector('span[style*="langfuse"]')
     const mask = icon && (icon.style.mask || icon.style.webkitMask)
@@ -158,7 +177,9 @@ test('browser search, native @ compatibility, scoped send and failed-send recove
   await modelKey.click()
   const keyStatus = page.locator('.wcpd-model-key-panel [role=status]')
   await keyStatus.filter({ hasText: 'sk-…9999' }).waitFor()
+  assert.equal(await page.locator('[role=tabpanel]').evaluate(node => getComputedStyle(node).display), 'none')
   await page.getByLabel('新的 API Key').fill('sk-replaced-secret')
+  page.once('dialog', dialog => dialog.accept())
   const saved = page.waitForResponse(response => response.url().includes('/config/role/__base__/changes'))
   await page.getByRole('button', { name: '保存', exact: true }).click()
   await saved
