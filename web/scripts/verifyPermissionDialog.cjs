@@ -30,6 +30,93 @@ async function main() {
   await vm.toggleRow(row,false);assert.deepEqual(vm.selectedDepartmentIds,[]);assert.equal(vm.selectedUserIds.length,23);assert.equal(vm.isDepartmentPartial('1'),true)
   vm.clearSelection();await vm.toggleRow({type:'department',id:'1'},true)
   vm.includeChildren=false;await Vue.nextTick();await new Promise(resolve=>setImmediate(resolve));assert.equal(vm.selectedUserIds.length,12)
+  const sharedTemplate = compiler.parseComponent(fs.readFileSync(
+    path.join(root, 'src/pages/ProductShell/components/ShareFolderDialog.vue'), 'utf8'
+  )).template.content
+  assert.deepEqual(compiler.compile(sharedTemplate).errors, [])
+  Object.assign(vm.$options, compiler.compileToFunctions(sharedTemplate))
+  vm.expandedDepartments = ['1', '2']
+  function checkBoxes(id, checked, partial) {
+    const findRow = node => node.key === 'd-' + id ? node :
+      (node.children || []).map(findRow).find(Boolean)
+    const treeRow = findRow(vm._render())
+    const boxes = treeRow.children.filter(node => node.tag === 'el-checkbox')
+    assert.equal(boxes.length, 2)
+    for (const box of boxes) {
+      assert.equal(box.data.attrs.value, checked)
+      assert.equal(box.data.attrs.indeterminate, partial)
+    }
+  }
+  const parent = { type: 'department', id: '1' }
+  const child = { type: 'department', id: '2' }
+  vm.clearSelection()
+  vm.includeChildren = true
+  await Vue.nextTick()
+  await vm.toggleRow(parent, true)
+  checkBoxes('1', true, false)
+  checkBoxes('2', true, false)
+  assert.deepEqual(vm.selectedDepartmentIds, ['1'], 'derived checks are not additional grants')
+  await vm.toggleRow(child, false)
+  checkBoxes('2', false, false)
+  checkBoxes('1', false, true)
+  assert.equal(vm.areDepartmentMembersSelected('2'), false)
+  assert.equal(vm.isDepartmentPartial('1'), true)
+  assert.equal(vm.selectedUserIds.length, 12)
+  await vm.grantSelected()
+  assert.equal(writes.length, 2)
+  assert.deepEqual(writes.at(-1).departmentIds, [])
+  assert(!writes.at(-1).userIds.some(id => contacts.slice(12).some(c => c.userId === id)))
+
+  await vm.toggleRow(parent, true)
+  await vm.toggleDepartmentMembers('2', false)
+  assert.deepEqual(vm.selectedDepartmentIds, [])
+  assert.equal(vm.selectedUserIds.length, 12)
+  await vm.toggleDepartmentMembers('2', true)
+  assert.equal(vm.isRowSelected(parent), true)
+  assert.equal(vm.isRowSelected(child), true)
+  assert.deepEqual(vm.selectedDepartmentIds, [])
+  await vm.toggleRow(row, false)
+  assert.equal(vm.isDepartmentPartial('1'), true)
+  assert.equal(vm.areDepartmentMembersSelected('1'), false)
+  await vm.toggleRow(row, true)
+  assert.equal(vm.isRowSelected(parent), true)
+  await vm.toggleRow(parent, false)
+  assert.equal(vm.selectionCount, 0)
+  assert.deepEqual(vm.explicitUserIds, [])
+
+  // Clearing while a selection is in flight must not repopulate the tree.
+  vm.loadedDepartmentIds = ['1']
+  vm.contacts = contacts.slice(0, 12)
+  const pendingSelection = vm.toggleRow(parent, true)
+  vm.clearSelection()
+  await pendingSelection
+  assert.equal(vm.selectionCount, 0)
+  assert.equal(vm.selectingMembers, false)
+
+  // A search hit or a loaded sibling does not prove the whole subtree is selected.
+  vm.loadedDepartmentIds = ['1']
+  vm.contacts = contacts.slice(0, 12)
+  vm.selectedUserIds = vm.contacts.map(c => c.userId)
+  assert.equal(vm.areDepartmentMembersSelected('1'), false)
+  assert.equal(vm.isDepartmentPartial('1'), true)
+  await vm.toggleDepartmentMembers('1', true)
+  assert.equal(vm.selectedUserIds.length, 24)
+  vm.clearSelection()
+
+  // Empty parent, child with all the eligible people, one disabled owner.
+  vm.contacts = [...contacts.slice(12), { id: 'owner', departmentIds: ['2'] }]
+  vm.departmentTotals = { '1': 0, '2': 13 }
+  await vm.toggleRow(parent, true)
+  checkBoxes('1', true, false)
+  checkBoxes('2', true, false)
+  assert.equal(vm.selectedUserIds.length, 12)
+  assert(!vm.selectedUserIds.includes('owner'))
+  await vm.toggleDepartmentMembers('2', false)
+  assert.equal(vm.selectionCount, 0)
+  vm.contacts = contacts
+  vm.departmentTotals = { '1': 12, '2': 12 }
+  vm.includeChildren = false
+  await Vue.nextTick()
   vm.autoSelectMembers=false;vm.clearSelection();await vm.toggleRow({type:'department',id:'1'},true);assert.equal(vm.selectedUserIds.length,0);assert.deepEqual(vm.selectedDepartmentIds,['1'])
   vm.page=2;vm.roleFilter='viewer';await Vue.nextTick();assert.equal(vm.page,1);assert.equal(vm.filteredMembers.length,12)
   vm.memberQuery='成员13';await Vue.nextTick();assert.equal(vm.filteredMembers.length,1);vm.roleFilter='manager';await Vue.nextTick();assert.equal(vm.filteredMembers.length,0)
@@ -73,8 +160,6 @@ async function main() {
   assert.deepEqual(compiler.compile(template).errors,[])
   assert.match(template,/<ShareFolderDialog/)
   assert(!template.includes('changeMemberRole'))
-  const sharedTemplate=compiler.parseComponent(fs.readFileSync(path.join(root,'src/pages/ProductShell/components/ShareFolderDialog.vue'),'utf8')).template.content
-  assert.deepEqual(compiler.compile(sharedTemplate).errors,[])
   // Late reads from a closed/switched dialog must not replace current ACL data.
   let resolveRead;setProductHttp(()=>new Promise(resolve=>{resolveRead=resolve}));const pending=vm.loadMembers();vm.loadVersion++;const current=vm.members;resolveRead({list:[{user_id:'stale',role:'owner'}]});await pending;assert.equal(vm.members,current)
   vm.$destroy();setProductHttp(null)

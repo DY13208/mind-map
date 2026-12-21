@@ -97,10 +97,10 @@
               ><span v-else class="expandSpacer" />
               <el-checkbox
                 :value="isRowSelected(row)"
-                :disabled="row.type === 'member' && isOwnerMember(row.contact)"
+                :disabled="selectingMembers || (row.type === 'member' && isOwnerMember(row.contact))"
                 :aria-label="`选择${row.name}`"
                 :indeterminate="
-                  row.type === 'department' && isDepartmentPartial(row.id)
+                  row.type === 'department' && autoSelectMembers && isDepartmentPartial(row.id)
                 "
                 @change="toggleRow(row, $event)"
               />
@@ -129,7 +129,8 @@
                 v-if="row.type === 'department'"
                 class="departmentMemberToggle"
                 :value="areDepartmentMembersSelected(row.id)"
-                :disabled="loadingDepartmentIds.includes(String(row.id))"
+                :indeterminate="isDepartmentPartial(row.id)"
+                :disabled="selectingMembers || loadingDepartmentIds.includes(String(row.id))"
                 @change="toggleDepartmentMembers(row.id, $event)"
                 >勾选全部成员</el-checkbox
               ><span
@@ -179,6 +180,7 @@
                 ><button
                   type="button"
                   aria-label="移除"
+                  :disabled="selectingMembers"
                   @click="removeSelection(item)"
                 >
                   ×
@@ -205,9 +207,9 @@
           <section v-if="!readOnly" class="detailSection previewSection">
             <h3>授权范围</h3>
             <div class="applicationSettings">
-              <el-checkbox v-model="autoSelectMembers"
+              <el-checkbox v-model="autoSelectMembers" :disabled="selectingMembers"
                 >勾选部门时自动选中全部成员</el-checkbox
-              ><el-checkbox v-model="includeChildren"
+              ><el-checkbox v-model="includeChildren" :disabled="selectingMembers"
                 >部门授权包含下属部门</el-checkbox
               ><el-tooltip
                 v-if="adapter"
@@ -405,7 +407,7 @@
         ><el-button v-if="!embedded" @click="shown = false">取消</el-button
         ><el-button
           type="primary"
-          :disabled="!selectionCount || loadFailed"
+          :disabled="!selectionCount || loadFailed || selectingMembers"
           :loading="busy"
           @click="grantSelected"
           >{{ busy ? '正在保存授权…' : '保存授权' }}</el-button
@@ -472,6 +474,8 @@ export default {
     selectedDepartmentIds: [],
     selectedUserIds: [],
     explicitUserIds: [],
+    selectingMembers: false,
+    selectionVersion: 0,
     autoSelectMembers: true,
     includeChildren: true,
     transferVisible: false,
@@ -567,17 +571,28 @@ export default {
           ...filter, count: this.members.filter(member => String(member.role).toLowerCase() === filter.value).length
         }))]
     },
+    departmentUserIds() {
+      return new Set(this.selectedDepartmentIds.flatMap(id => this.memberIdsForDepartment(id)))
+    },
     selectedMemberChanges() {
-      const ids = new Set(this.selectedUserIds)
-      this.selectedDepartmentIds.forEach(id => this.memberIdsForDepartment(id).forEach(userId => ids.add(userId)))
+      const ids = new Set([...this.selectedUserIds, ...this.departmentUserIds])
       return Array.from(ids).map(id => ({ id, member: this.memberByIdentity.get(id) }))
         .filter(item => !item.member || !this.isOwnerRole(item.member.role))
     },
     selectionFullyLoaded() {
-      return this.selectedDepartmentIds.every(id => this.descendantDepartmentIds(id).every(departmentId =>
-        this.loadedDepartmentIds.includes(departmentId) &&
-        (this.contactsByDepartment[departmentId] || []).length >= (this.departmentTotals[departmentId] || 0)
-      ))
+      return this.selectedDepartmentIds.every(id => this.departmentFullyLoaded(id))
+    },
+    departmentMemberStates() {
+      const selected = new Set(this.selectedUserIds)
+      const states = {}
+      for (const { id } of this.departmentOptions) {
+        const ids = this.memberIdsForDepartment(id)
+        const count = ids.filter(userId => selected.has(userId)).length
+        // A search can cache just one member of an otherwise unloaded branch.
+        const all = count > 0 && count === ids.length && this.departmentFullyLoaded(id)
+        states[id] = { all, partial: count > 0 && !all }
+      }
+      return states
     },
     pendingChangeSummary() {
       const changes = this.selectedMemberChanges
@@ -828,13 +843,10 @@ export default {
       if (this.page > max) this.page = max
     },
     autoSelectMembers(value) {
-      if (!value) return
-      this.selectedDepartmentIds.forEach(id => {
-        this.toggleDepartmentMembers(id, true)
-      })
+      if (value && this.selectedDepartmentIds.length) this.syncDepartmentScope(this.includeChildren)
     },
     includeChildren(value, previous) {
-      this.syncDepartmentScope(previous)
+      if (this.selectedDepartmentIds.length) this.syncDepartmentScope(previous)
     }
   },
   beforeDestroy() {
@@ -999,22 +1011,41 @@ export default {
       return ids
     },
     async syncDepartmentScope(previous) {
-      const version = this.loadVersion
       const departments = this.selectedDepartmentIds.slice()
-      const oldDepartments = new Set(departments.reduce((ids, id) =>
-        ids.concat(this.descendantDepartmentIds(id, previous)), []))
-      const previousAutoUsers = this.contacts.filter(contact =>
-        (contact.departmentIds || [contact.departmentId]).map(String).some(id => oldDepartments.has(id))
-      ).map(contact => String(contact.userId || contact.id))
-      const shouldSelect = this.autoSelectMembers || (previousAutoUsers.length > 0 &&
-        previousAutoUsers.every(id => this.selectedUserIds.includes(id)))
-      if (!shouldSelect) return
-      const loaded = await Promise.all(departments.map(id => this.ensureDepartmentTreeLoaded(id)))
-      if (version !== this.loadVersion || loaded.some(result => !result)) return
-      const nextAutoUsers = departments.reduce((ids, id) => ids.concat(this.memberIdsForDepartment(id)), [])
+      const previousUsers = new Set(departments.flatMap(id => this.memberIdsForDepartment(id, previous)))
+      if (!this.autoSelectMembers && (!previousUsers.size ||
+        !Array.from(previousUsers).every(id => this.selectedUserIds.includes(id)))) return
+      const loaded = await this.loadSelection(departments)
+      if (loaded === false) {
+        // Roll back a failed scope change before it can expand a saved grant.
+        if (previous !== this.includeChildren) this.includeChildren = previous
+        else this.autoSelectMembers = false
+      }
+      if (!loaded) return
+      if (this.autoSelectMembers) {
+        this.selectedDepartmentIds = departments.filter(id => this.memberIdsForDepartment(id).length)
+      }
+      const nextUsers = Array.from(this.departmentUserIds)
       this.selectedUserIds = Array.from(new Set(this.selectedUserIds.filter(id =>
-        !previousAutoUsers.includes(id) || this.explicitUserIds.includes(id)
-      ).concat(nextAutoUsers)))
+        !previousUsers.has(id) || this.explicitUserIds.includes(id)
+      ).concat(nextUsers)))
+    },
+    async loadSelection(departments) {
+      const version = ++this.selectionVersion
+      const dialog = this.loadVersion
+      this.selectingMembers = true
+      try {
+        const loaded = await Promise.all(departments.map(id => this.ensureDepartmentTreeLoaded(id)))
+        if (version !== this.selectionVersion || dialog !== this.loadVersion) return null
+        if (!loaded.every(Boolean)) return false
+        if (!departments.every(id => this.departmentFullyLoaded(id))) {
+          this.$message.warning('成员列表不完整，无法全选')
+          return false
+        }
+        return true
+      } finally {
+        if (version === this.selectionVersion) this.selectingMembers = false
+      }
     },
     async ensureDepartmentTreeLoaded(id) {
       const ids = this.descendantDepartmentIds(id)
@@ -1023,19 +1054,20 @@ export default {
       )
       return results.every(result => result !== false)
     },
-    memberIdsForDepartment(id) {
-      const ids = this.descendantDepartmentIds(id)
-      return this.contacts
-        .filter(contact => !this.isOwnerMember(contact))
-        .filter(contact =>
-          (contact.departmentIds || [contact.departmentId])
-            .map(String)
-            .some(item => ids.includes(item))
-        )
-        .map(contact => String(contact.userId || contact.id))
+    departmentFullyLoaded(id) {
+      return this.descendantDepartmentIds(id).every(departmentId =>
+        this.loadedDepartmentIds.includes(departmentId) &&
+        (this.contactsByDepartment[departmentId] || []).length >= (this.departmentTotals[departmentId] || 0)
+      )
     },
-    departmentMemberCount(id) {
-      return new Set(this.memberIdsForDepartment(id)).size
+    memberIdsForDepartment(id, includeChildren = this.includeChildren) {
+      const members = new Set()
+      for (const departmentId of this.descendantDepartmentIds(id, includeChildren)) {
+        for (const contact of this.contactsByDepartment[departmentId] || []) {
+          if (!this.isOwnerMember(contact)) members.add(String(contact.userId || contact.id))
+        }
+      }
+      return Array.from(members)
     },
     departmentCountLabel(id) {
       const key = String(id)
@@ -1047,72 +1079,57 @@ export default {
       return '展开加载成员'
     },
     areDepartmentMembersSelected(id) {
-      const ids = this.memberIdsForDepartment(id)
-      return (
-        ids.length > 0 && ids.every(item => this.selectedUserIds.includes(item))
+      const state = this.departmentMemberStates[id]
+      return !!state && state.all
+    },
+    isDepartmentPartial(id) {
+      const state = this.departmentMemberStates[id]
+      return !!state && state.partial
+    },
+    excludeMembers(ids) {
+      // Keep unaffected people as individual grants. A remaining department
+      // grant covering an excluded person would add them again on save.
+      const excluded = new Set(ids)
+      this.selectedDepartmentIds = this.selectedDepartmentIds.filter(id =>
+        !this.memberIdsForDepartment(id).some(userId => excluded.has(userId))
       )
+      this.selectedUserIds = this.selectedUserIds.filter(id => !excluded.has(id))
+      this.explicitUserIds = this.explicitUserIds.filter(id => !excluded.has(id))
     },
     async toggleDepartmentMembers(id, checked) {
-      const version = this.loadVersion
-      const loaded = await this.ensureDepartmentTreeLoaded(id)
-      if (!loaded || version !== this.loadVersion) return
+      if (!await this.loadSelection([id])) return false
       const ids = this.memberIdsForDepartment(id)
       if (checked && !ids.length) {
         this.$message.warning('该部门暂无可选成员')
-        return
+        return false
       }
-      this.selectedUserIds = checked
-        ? Array.from(new Set(this.selectedUserIds.concat(ids)))
-        : this.selectedUserIds.filter(item => !ids.includes(item))
+      if (checked) this.selectedUserIds = Array.from(new Set(this.selectedUserIds.concat(ids)))
+      else this.excludeMembers(ids)
+      return true
     },
     async toggleRow(row, checked) {
+      const id = String(row.id)
       if (row.type === 'department') {
-        const departmentId = String(row.id)
+        if (this.autoSelectMembers && !await this.toggleDepartmentMembers(id, checked)) return
         this.selectedDepartmentIds = checked
-          ? Array.from(new Set(this.selectedDepartmentIds.concat(departmentId)))
-          : this.selectedDepartmentIds.filter(id => id !== departmentId)
-        if (this.autoSelectMembers) {
-          await this.toggleDepartmentMembers(departmentId, checked)
-        }
+          ? Array.from(new Set(this.selectedDepartmentIds.concat(id)))
+          : this.selectedDepartmentIds.filter(item => item !== id)
         return
       }
       if (this.isOwnerMember(row.contact)) return
-      const id = String(row.id)
-      this.explicitUserIds = checked
-        ? Array.from(new Set(this.explicitUserIds.concat(id)))
-        : this.explicitUserIds.filter(item => item !== id)
-      // A member exclusion turns a department selection into explicit members,
-      // otherwise the department payload would silently grant that member again.
-      if (!checked) this.selectedDepartmentIds = this.selectedDepartmentIds.filter(
-        departmentId => !this.memberIdsForDepartment(departmentId).includes(id)
-      )
-      this.selectedUserIds = checked
-        ? Array.from(new Set(this.selectedUserIds.concat(id)))
-        : this.selectedUserIds.filter(item => item !== id)
+      if (!checked) return this.excludeMembers([id])
+      this.explicitUserIds = Array.from(new Set(this.explicitUserIds.concat(id)))
+      this.selectedUserIds = Array.from(new Set(this.selectedUserIds.concat(id)))
     },
     isRowSelected(row) {
-      return row.type === 'department'
-        ? this.selectedDepartmentIds.includes(String(row.id))
-        : this.selectedUserIds.includes(String(row.id)) ||
-            this.inheritedByDepartment(row)
+      if (row.type === 'member') return this.selectedUserIds.includes(String(row.id))
+      // A derived check must not create an extra department grant.
+      return this.autoSelectMembers
+        ? this.areDepartmentMembersSelected(row.id)
+        : this.selectedDepartmentIds.includes(String(row.id))
     },
     inheritedByDepartment(row) {
-      return (
-        this.autoSelectMembers &&
-        this.selectedDepartmentIds.some(id =>
-          this.memberIdsForDepartment(id).includes(String(row.id))
-        )
-      )
-    },
-    isDepartmentPartial(id) {
-      const ids = this.memberIdsForDepartment(id)
-      const count = ids.filter(item => this.selectedUserIds.includes(item))
-        .length
-      return (
-        !this.selectedDepartmentIds.includes(String(id)) &&
-        count > 0 &&
-        count < ids.length
-      )
+      return this.autoSelectMembers && this.departmentUserIds.has(String(row.id))
     },
     departmentSelectionCaption(id) {
       const count = this.departmentTotals[String(id)]
@@ -1121,6 +1138,8 @@ export default {
       }`
     },
     clearSelection() {
+      this.selectionVersion += 1
+      this.selectingMembers = false
       this.selectedDepartmentIds = []
       this.selectedUserIds = []
       this.explicitUserIds = []
@@ -1317,7 +1336,7 @@ export default {
       }
     },
     async grantSelected() {
-      if (this.readOnly || this.busy || this.loading || this.loadFailed || !this.selectionCount) return
+      if (this.readOnly || this.busy || this.loading || this.loadFailed || this.selectingMembers || !this.selectionCount) return
       if (this.selectionFullyLoaded && !this.selectedMemberChanges.some(item => this.needsRoleChange(item.member))) {
         this.$message.info('所选成员权限未变化，无需保存')
         return
@@ -2189,6 +2208,9 @@ export default {
 .permissionFooter .el-button--primary:hover {
   background: #066646;
   border-color: #066646;
+}
+.treeRow /deep/ .el-checkbox {
+  margin-right: 0;
 }
 .departmentMemberToggle {
   margin-left: auto;
