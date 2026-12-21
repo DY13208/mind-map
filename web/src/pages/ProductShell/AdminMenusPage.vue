@@ -38,33 +38,42 @@
             aria-label="搜索用户"
             @input="onQueryInput"
             @keyup.enter.native="search"
-            @clear="search"
           />
           <div class="menuAdminListBody">
             <span :class="['menuAdminIndexToast', { 'menuAdminIndexToast--visible': toastVisible }]" aria-hidden="true">{{ toastLetter }}</span>
-            <div ref="usersScroller" v-loading="loading" class="menuAdminUsers" role="listbox" aria-label="用户">
-              <template v-for="group in groupedUsers">
-                <div :key="'g-' + group.letter" :id="'mu-group-' + group.letter" class="menuAdminGroupHead">{{ group.letter }}</div>
-                <button
-                  v-for="item in group.items"
-                  :key="item.userId"
-                  type="button"
-                  role="option"
-                  :aria-selected="current && current.userId === item.userId ? 'true' : 'false'"
-                  :disabled="saving"
-                  :class="{ active: current && current.userId === item.userId }"
-                  @click="select(item)"
-                >
-                  <strong>{{ item.name || item.userId }}</strong>
-                  <small class="menuAdminUserMeta">
-                    <span class="menuAdminUserPinyin">{{ item.wecomUserId || item.userId }}</span>
-                    <span v-if="item.position" class="menuAdminUserPosition">{{ item.position }}</span>
-                    <em v-if="item.superAdmin">超级管理员</em>
-                    <em v-else-if="item.overridden">{{ overriddenLabel(item) }}</em>
-                  </small>
-                </button>
-              </template>
-              <p v-if="!items.length && !loading" class="empty">没有匹配的用户</p>
+            <div ref="usersScroller" :aria-busy="listLoading ? 'true' : 'false'" class="menuAdminUsers" role="listbox"
+              aria-label="用户" @scroll.passive="onListScroll">
+              <div :style="{ height: directory.height + 'px', paddingTop: windowTop + 'px', boxSizing: 'border-box' }">
+                <template v-for="row in visibleRows">
+                  <div v-if="row.letter" :key="'g-' + row.letter" class="menuAdminGroupHead">{{ row.letter }}</div>
+                  <button
+                    v-else-if="row.item"
+                    :key="'user-' + row.index"
+                    :aria-posinset="row.index + 1"
+                    :aria-setsize="directory.total"
+                    type="button"
+                    role="option"
+                    :aria-selected="current && current.userId === row.item.userId ? 'true' : 'false'"
+                    :disabled="saving"
+                    :class="{ active: current && current.userId === row.item.userId }"
+                    @click="select(row.item)"
+                  >
+                    <strong>{{ row.item.name || row.item.userId }}</strong>
+                    <small class="menuAdminUserMeta">
+                      <span class="menuAdminUserPinyin">{{ row.item.wecomUserId || row.item.userId }}</span>
+                      <span v-if="row.item.position" class="menuAdminUserPosition">{{ row.item.position }}</span>
+                      <em v-if="row.item.superAdmin">超级管理员</em>
+                      <em v-else-if="row.item.overridden">{{ overriddenLabel(row.item) }}</em>
+                    </small>
+                  </button>
+                  <div v-else :key="'pending-' + row.index" class="menuAdminPlaceholder" aria-hidden="true" />
+                </template>
+              </div>
+              <p v-if="!directory.total && !loading && !listError" class="empty">没有匹配的用户</p>
+            </div>
+            <button v-if="listError" type="button" class="menuAdminRetry" @click="retryList">加载失败，点击重试</button>
+            <div v-else-if="listLoading" class="menuAdminLoading" role="status" aria-live="polite">
+              <i class="el-icon-loading" aria-hidden="true"></i>正在加载…
             </div>
             <div
               v-if="letters.length"
@@ -236,35 +245,10 @@ const CONFIGURABLE_KEYS = CONFIGURABLE_GROUPS.reduce(
   []
 )
 
-// 中文姓名按拼音首字母分组，其他字符（英文/数字/符号）归到 #。
-const PINYIN_BOUNDS = [
-  ['A', '阿'], ['B', '八'], ['C', '嚓'], ['D', '哒'], ['E', '妸'], ['F', '发'],
-  ['G', '旮'], ['H', '哈'], ['J', '讥'], ['K', '咔'], ['L', '垃'], ['M', '妈'],
-  ['N', '拿'], ['O', '噢'], ['P', '趴'], ['Q', '七'], ['R', '呥'], ['S', '仨'],
-  ['T', '他'], ['W', '哇'], ['X', '夕'], ['Y', '丫'], ['Z', '匝']
-]
-const LETTER_ORDER = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ#'.split('')
-
-function nameInitial(name) {
-  const first = String(name || '').trim().charAt(0)
-  if (!first) return '#'
-  if (/[A-Za-z]/.test(first)) return first.toUpperCase()
-  let hit = '#'
-  for (const [letter, boundary] of PINYIN_BOUNDS) {
-    if (first.localeCompare(boundary, 'zh-Hans-CN') >= 0) hit = letter
-    else break
-  }
-  return hit
-}
-
-function sortByLetter(items) {
-  return items.slice().sort((a, b) => {
-    const la = nameInitial(a.name || a.userId)
-    const lb = nameInitial(b.name || b.userId)
-    if (la !== lb) return LETTER_ORDER.indexOf(la) - LETTER_ORDER.indexOf(lb)
-    return String(a.name || a.userId).localeCompare(String(b.name || b.userId), 'zh-Hans-CN')
-  })
-}
+// Keep these in sync with the fixed row heights below.
+const USER_HEIGHT = 64
+const HEADER_HEIGHT = 26
+const BUFFER = 5
 
 // 岗位模板：下拉里列出真实岗位名称，每个岗位对应一套推荐可见菜单。
 // 按菜单能力分档（管理类最少，研发/产品最多），同一档共享同一份菜单组合。
@@ -346,12 +330,15 @@ export default {
       error: '',
       notice: '',
       query: '',
-      pageSize: 100,
-      items: [],
+      pageSize: 40,
+      pages: {},
+      initials: [],
+      listError: false,
+      scrollTop: 0,
+      viewportHeight: 600,
       current: null,
       draft: {},
       indexHoverLetter: '',
-      indexActiveLetter: '',
       toastLetter: '',
       toastVisible: false,
       detailDrawerOpen: false,
@@ -371,7 +358,7 @@ export default {
       return user.superAdmin === true
     },
     dirty() {
-      if (!this.current) return false
+      if (!this.current || this.reading) return false
       const original = this.originalDraft()
       return this.configurableKeys.some(key => Boolean(this.draft[key] !== false) !== Boolean(original[key] !== false))
     },
@@ -391,25 +378,62 @@ export default {
     isFocusMode() {
       return resolveShellMode(this.$route) === 'focus'
     },
-    groupedUsers() {
-      const groups = []
-      const byLetter = {}
-      sortByLetter(this.items).forEach(item => {
-        const letter = nameInitial(item.name || item.userId)
-        if (!byLetter[letter]) {
-          byLetter[letter] = { letter, items: [] }
-          groups.push(byLetter[letter])
-        }
-        byLetter[letter].items.push(item)
+    directory() {
+      let height = 0
+      let total = 0
+      const sections = this.initials.map(({ letter, count }) => {
+        const section = { letter, count, top: height, start: total }
+        height += HEADER_HEIGHT + count * USER_HEIGHT
+        total += count
+        return section
       })
-      return groups
+      return { height, total, sections }
     },
     letters() {
-      return this.groupedUsers.map(group => group.letter)
+      return this.directory.sections.map(section => section.letter)
+    },
+    visibleRows() {
+      const min = this.scrollTop - BUFFER * USER_HEIGHT
+      const max = this.scrollTop + this.viewportHeight + BUFFER * USER_HEIGHT
+      const rows = []
+      for (const { letter, count, start, top } of this.directory.sections) {
+        if (top > max) break
+        const base = top + HEADER_HEIGHT
+        if (base >= min) rows.push({ letter, top })
+        const first = Math.max(0, Math.floor((min - base) / USER_HEIGHT))
+        for (let i = first; i < count && base + i * USER_HEIGHT <= max; i++) {
+          const index = start + i
+          const page = Math.floor(index / this.pageSize) + 1
+          const items = this.pages[page]
+          rows.push({ top: base + i * USER_HEIGHT, index, page, item: items && items[index % this.pageSize] })
+        }
+      }
+      return rows
+    },
+    listLoading() {
+      // Include the short scroll debounce, but skip pages already in the cache.
+      return !this.listError && (this.loading || this.visibleRows.some(row => row.page && !this.pages[row.page]))
+    },
+    windowTop() {
+      return this.visibleRows.length ? this.visibleRows[0].top : 0
+    },
+    indexActiveLetter() {
+      const group = this.directory.sections.filter(section => section.top <= this.scrollTop + 1).pop()
+      return group ? group.letter : ''
+    }
+  },
+  mounted() {
+    const el = this.$refs.usersScroller
+    if (!el) return
+    this.onListScroll()
+    if (typeof ResizeObserver !== 'undefined') {
+      this._resize = new ResizeObserver(() => this.onListScroll())
+      this._resize.observe(el)
     }
   },
   beforeDestroy() {
-    if (this._queryTimer) clearTimeout(this._queryTimer)
+    if (this._resize) this._resize.disconnect()
+    this.cancelList()
     if (this._toastTimer) clearTimeout(this._toastTimer)
   },
   created() {
@@ -438,30 +462,80 @@ export default {
       this.configurableKeys.forEach(key => { draft[key] = original[key] })
       this.draft = draft
     },
+    cancelList() {
+      ++this.listVersion
+      clearTimeout(this._pageTimer)
+      clearTimeout(this._queryTimer)
+      if (this._controller) this._controller.abort()
+      this._pendingPages = new Set()
+    },
     async load() {
-      const version = ++this.listVersion
-      this.error = ''
+      this.cancelList()
+      this._controller = new AbortController()
       this.loading = true
+      this.error = ''
+      this.listError = false
+      this.initials = []
+      this.pages = {}
+      this.scrollTop = 0
+      if (this.$refs.usersScroller) this.$refs.usersScroller.scrollTop = 0
+      await this.fetchPage(1)
+    },
+    async fetchPage(page) {
+      if (this.pages[page] || this._pendingPages.has(page)) return
+      const version = this.listVersion
+      const initial = !this.initials.length
+      this._pendingPages.add(page)
       try {
-        // 通讯录模式：一次拉全部（后端上限 100/页），按姓名首字母分组后滚动查看。
-        const params = new URLSearchParams({ q: this.query.trim(), page: '1', pageSize: String(this.pageSize) })
-        const data = await productRequest(`/api/admin/menu-matrix?${params.toString()}`)
+        const params = new URLSearchParams({ directory: '1', q: this.query.trim(), page: String(page), pageSize: String(this.pageSize) })
+        const data = await productRequest(`/api/admin/menu-matrix?${params}`, { signal: this._controller.signal })
         if (version !== this.listVersion) return
-        this.items = data.items || []
+        // A fast scroll can leave requests in flight outside the cache window.
+        if (!initial && !this.visibleRows.some(row => Math.abs(row.page - page) <= 1)) return
+        if (initial) this.initials = data.initials || []
+        this.$set(this.pages, page, data.items || [])
+        if (initial) this.$nextTick(this.onListScroll)
       } catch (err) {
         if (version !== this.listVersion) return
+        if (!initial && !this.visibleRows.some(row => row.page === page)) return
+        this.listError = true
         this.error = this.describeError(err && err.code, (err && err.message) || '用户列表加载失败')
-        this.items = []
       } finally {
-        if (version === this.listVersion) this.loading = false
+        if (version === this.listVersion) {
+          this._pendingPages.delete(page)
+          if (initial) this.loading = false
+        }
       }
+    },
+    onListScroll() {
+      const el = this.$refs.usersScroller
+      if (!el || this.loading) return
+      this.scrollTop = Math.max(0, Math.min(el.scrollTop, this.directory.height - el.clientHeight))
+      this.viewportHeight = el.clientHeight
+      clearTimeout(this._pageTimer)
+      this._pageTimer = setTimeout(() => this.loadVisiblePages(), 45)
+    },
+    loadVisiblePages() {
+      if (this.loading || this.listError) return
+      const needed = new Set(this.visibleRows.map(row => row.page).filter(Boolean))
+      needed.forEach(page => this.fetchPage(page))
+      for (const page of Object.keys(this.pages)) {
+        if (![...needed].some(n => Math.abs(n - Number(page)) <= 1)) this.$delete(this.pages, page)
+      }
+    },
+    retryList() {
+      this.listError = false
+      this.error = ''
+      if (this.initials.length) this.loadVisiblePages()
+      else this.load()
     },
     search() {
       this.load()
     },
     onQueryInput() {
-      // 手机通讯录式实时过滤：输入后短防抖再请求
-      if (this._queryTimer) clearTimeout(this._queryTimer)
+      this.cancelList()
+      this.listError = false
+      this.loading = true
       this._queryTimer = setTimeout(() => this.load(), 250)
     },
     overriddenLabel(item) {
@@ -477,19 +551,12 @@ export default {
       this._toastTimer = setTimeout(() => { this.toastVisible = false }, 900)
     },
     jumpToLetter(letter) {
-      this.indexActiveLetter = letter
+      const section = this.directory.sections.find(group => group.letter === letter)
+      const el = this.$refs.usersScroller
+      if (!section || !el) return
       this.showIndexToast(letter)
-      const scroller = this.$refs.usersScroller
-      if (!scroller) return
-      const head = scroller.querySelector('#mu-group-' + letter)
-      if (!head) return
-      // 组标题是 sticky：滚动后 rect.top 会吸在容器顶部，导致算出的目标=当前 scrollTop。
-      // 改用组内第一个用户按钮（非 sticky），位置始终稳定。
-      const anchor = head.nextElementSibling || head
-      const scrollerRect = scroller.getBoundingClientRect()
-      const anchorRect = anchor.getBoundingClientRect()
-      const top = anchorRect.top - scrollerRect.top + scroller.scrollTop
-      scroller.scrollTo({ top: Math.max(0, top), behavior: 'auto' })
+      el.scrollTop = section.top
+      this.onListScroll()
     },
     onIndexHover(letter) {
       this.indexHoverLetter = letter
@@ -604,10 +671,10 @@ export default {
       }
     },
     patchListItem(data) {
-      const index = this.items.findIndex(item => item.userId === data.userId)
-      if (index === -1) return
-      const menus = data.menus || []
-      this.$set(this.items, index, Object.assign({}, this.items[index], { menus, overridden: Boolean(data.overridden) }))
+      for (const items of Object.values(this.pages)) {
+        const index = items.findIndex(item => item.userId === data.userId)
+        if (index >= 0) this.$set(items, index, { ...items[index], menus: data.menus || [], overridden: Boolean(data.overridden) })
+      }
     },
     applyTemplate(tpl) {
       if (!this.current || this.reading || this.saving || this.isCurrentSuperAdmin) return
@@ -678,11 +745,24 @@ export default {
 .menuAdminListBody { position: relative; flex: 1; min-height: 0; display: flex; margin-top: 12px; }
 .menuAdminUsers { flex: 1; min-width: 0; height: 100%; min-height: 0; overflow: auto; padding-right: 36px; }
 .menuAdminGroupHead {
-  position: sticky; top: 0; z-index: 1;
+  height: 26px; box-sizing: border-box; line-height: 16px;
   padding: 6px 10px 4px; font-size: 12px; font-weight: 700; color: var(--ma-primary);
   background: var(--ui-surface);
 }
 .menuAdminUsers button { display: flex; flex-direction: column; align-items: flex-start; width: 100%; padding: 8px 10px; border: 0; border-radius: 8px; background: transparent; text-align: left; cursor: pointer; }
+.menuAdminUsers { overflow-anchor: none; -webkit-overflow-scrolling: touch; overscroll-behavior-y: contain; }
+.menuAdminUsers button, .menuAdminPlaceholder { height: 64px; box-sizing: border-box; justify-content: center; overflow: hidden; }
+.menuAdminUsers strong, .menuAdminUsers .menuAdminUserMeta { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-wrap: nowrap; }
+.menuAdminUserMeta span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.menuAdminPlaceholder { background: linear-gradient(var(--ui-surface-muted), var(--ui-surface-muted)) 10px center / 65% 28px no-repeat; }
+.menuAdminRetry { position: absolute; bottom: 8px; left: 8px; right: 40px; background: var(--ui-surface); color: var(--ma-primary); border: 1px solid var(--ma-line); border-radius: 8px; min-height: 44px; cursor: pointer; }
+.menuAdminLoading {
+  position: absolute; bottom: 6px; left: 0; right: 38px; z-index: 2;
+  display: flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: 34px; pointer-events: none; font-size: 13px; color: var(--ma-primary);
+  background: var(--ui-surface); border: 1px solid var(--ma-line); border-radius: 8px;
+}
+.menuAdminLoading i { font-size: 16px; }
 .menuAdminUsers button:hover { background: var(--ui-surface-muted); }
 .menuAdminUsers button.active { background: var(--ui-primary-soft); }
 .menuAdminUsers small { color: var(--ma-muted); font-size: 12px; }
@@ -774,6 +854,11 @@ export default {
   .cb-btn { min-height: 40px; }
 }
 
+@media (pointer: coarse) {
+  .menuAdminUsers { padding-right: 38px; }
+  .menuAdminIndex { right: 2px; width: 34px; }
+  .menuAdminIndex button { width: 100%; }
+}
 .menuAdminUserMeta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
 .menuAdminUserPinyin { color: var(--ma-muted); }
 .menuAdminUserPosition { color: var(--ma-muted); }

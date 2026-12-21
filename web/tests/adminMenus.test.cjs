@@ -14,8 +14,14 @@ function panel() {
   const pending = []
   const request = (url, options) => new Promise((resolve, reject) => pending.push({ url, options, resolve, reject }))
   const body = source.script.content.replace(/^import .*$/gm, '').replace('export default', 'return')
-  const component = new Function('productRequest', 'MENU_GROUPS', body)(request, MENU_GROUPS)
-  const vm = { ...component.data(), ...component.methods }
+  const component = new Function('productRequest', 'MENU_GROUPS', 'ActionTooltip', 'ThemeModeToggle', 'mobileViewport', body)(request, MENU_GROUPS, {}, {}, {})
+  const vm = {
+    ...component.data(), ...component.methods,
+    $refs: { usersScroller: { scrollTop: 0, clientHeight: 600 } },
+    $set(obj, key, val) { obj[key] = val },
+    $delete(obj, key) { delete obj[key] },
+    $nextTick(fn) { fn.call(this) }
+  }
   for (const [key, getter] of Object.entries(component.computed)) {
     Object.defineProperty(vm, key, { get: () => getter.call(vm) })
   }
@@ -24,6 +30,107 @@ function panel() {
 
 const a = { userId: 'a', menus: ['kb'] }
 const b = { userId: 'b', menus: ['ai'] }
+
+const firstPage = {
+  initials: [{ letter: 'A', count: 500 }, { letter: 'Z', count: 499 }, { letter: '#', count: 1 }],
+  items: Array.from({ length: 40 }, (_, i) => ({ userId: String(i) }))
+}
+for (const height of [380, 820, 1050]) {
+  test('lazy directory, scroll and direct index access at height ' + height, async () => {
+    const { vm, pending } = panel()
+    vm.$refs.usersScroller.clientHeight = height
+    const load = vm.load()
+    assert.equal(vm.listLoading, true)
+    assert.match(pending[0].url, /directory=1.*page=1&pageSize=40/)
+    pending[0].resolve(firstPage)
+    await load
+    assert.equal(vm.listLoading, false)
+    vm.loadVisiblePages()
+    assert.equal(pending.length, 1)
+    assert.equal(vm.directory.total, 1000)
+    assert.ok(vm.visibleRows.length < 30)
+    vm.$refs.usersScroller.scrollTop = 64 * 37
+    vm.onListScroll()
+    assert.equal(vm.listLoading, true)
+    vm.loadVisiblePages()
+    vm.loadVisiblePages()
+    assert.equal(pending.length, 2)
+    assert.match(pending[1].url, /page=2&/)
+    pending[1].resolve({ items: [b] })
+    await Promise.resolve()
+    assert.equal(vm.listLoading, false)
+    vm.jumpToLetter('#')
+    assert.equal(vm.listLoading, true)
+    vm.loadVisiblePages()
+    assert.equal(pending.length, 3)
+    assert.match(pending[2].url, /page=25&/)
+    pending[2].resolve({ items: Array.from({ length: 40 }, (_, i) => ({ userId: String(960 + i) })) })
+    await Promise.resolve()
+    assert.equal(vm.visibleRows.at(-1).item.userId, '999')
+    assert.equal(vm.listLoading, false)
+    assert.deepEqual(Object.keys(vm.pages), ['25'])
+    vm.cancelList()
+    clearTimeout(vm._toastTimer)
+  })
+}
+
+test('lazy directory keeps nearby pages and ignores delayed responses after jumping away', async () => {
+  const { vm, pending } = panel()
+  const load = vm.load()
+  pending[0].resolve(firstPage)
+  await load
+  function scroll(index) {
+    vm.$refs.usersScroller.scrollTop = 64 * index
+    vm.onListScroll()
+    vm.loadVisiblePages()
+  }
+  scroll(47)
+  pending[1].resolve({ items: firstPage.items })
+  await Promise.resolve()
+  scroll(5)
+  assert.equal(pending.length, 2)
+  assert.equal(vm.listLoading, false)
+  scroll(90)
+  scroll(170)
+  scroll(980)
+  pending[4].resolve({ items: firstPage.items })
+  pending[3].resolve({ items: firstPage.items })
+  pending[2].reject(new Error('stale'))
+  await Promise.resolve()
+  assert.equal(vm.listError, false)
+  assert.deepEqual(Object.keys(vm.pages), ['25'])
+  scroll(5)
+  assert.equal(vm.listLoading, true)
+  assert.match(pending[5].url, /page=1&/)
+  pending[5].resolve(firstPage)
+  await Promise.resolve()
+  assert.equal(vm.listLoading, false)
+  vm.cancelList()
+})
+
+test('a fresh search cancels stale pages, handles retries and keeps the draft', async () => {
+  const { vm, pending } = panel()
+  vm.current = a
+  vm.draft = { kb: false }
+  const stale = vm.load()
+  vm.query = 'Z'
+  const search = vm.load()
+  assert.equal(pending[0].options.signal.aborted, true)
+  pending[1].reject(new Error('offline'))
+  await search
+  assert.equal(vm.listError, true)
+  assert.equal(vm.listLoading, false)
+  vm.retryList()
+  assert.equal(vm.listLoading, true)
+  assert.match(pending[2].url, /q=Z/)
+  pending[2].resolve({ initials: [{ letter: 'Z', count: 1 }], items: [b] })
+  pending[0].resolve(firstPage)
+  await stale
+  assert.equal(vm.listLoading, false)
+  assert.equal(vm.visibleRows.at(-1).item, b)
+  assert.equal(vm.draft.kb, false)
+  vm.cancelList()
+})
 
 test('late responses cannot change the selected user, draft or write target', async () => {
   const { vm, pending } = panel()

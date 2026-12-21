@@ -472,6 +472,7 @@ export default {
     pageSize: 10,
     expandedDepartments: [],
     selectedDepartmentIds: [],
+    selectedEmptyDepartmentIds: [],
     selectedUserIds: [],
     explicitUserIds: [],
     selectingMembers: false,
@@ -584,12 +585,15 @@ export default {
     },
     departmentMemberStates() {
       const selected = new Set(this.selectedUserIds)
+      const emptySelected = new Set(this.selectedEmptyDepartmentIds)
       const states = {}
       for (const { id } of this.departmentOptions) {
         const ids = this.memberIdsForDepartment(id)
-        const count = ids.filter(userId => selected.has(userId)).length
+        const empty = this.emptyLeaves(id)
+        const count = ids.filter(userId => selected.has(userId)).length +
+          empty.filter(departmentId => emptySelected.has(departmentId)).length
         // A search can cache just one member of an otherwise unloaded branch.
-        const all = count > 0 && count === ids.length && this.departmentFullyLoaded(id)
+        const all = count > 0 && count === ids.length + empty.length && this.departmentFullyLoaded(id)
         states[id] = { all, partial: count > 0 && !all }
       }
       return states
@@ -775,8 +779,13 @@ export default {
       })
       return rows
     },
+    displayedDepartmentIds() {
+      // Empty branches selected through the member checkbox are UI selections only.
+      const covered = new Set(this.selectedDepartmentIds.flatMap(id => this.descendantDepartmentIds(id)))
+      return this.selectedDepartmentIds.concat(this.selectedEmptyDepartmentIds.filter(id => !covered.has(id)))
+    },
     selectedEntities() {
-      const departments = this.selectedDepartmentIds
+      const departments = this.displayedDepartmentIds
         .map(id => this.departmentMap[id])
         .filter(Boolean)
         .map(item => ({
@@ -801,12 +810,12 @@ export default {
       return departments.concat(people)
     },
     selectionCount() {
-      return this.selectedDepartmentIds.length + this.selectedUserIds.length
+      return this.displayedDepartmentIds.length + this.selectedUserIds.length
     },
     selectionSummary() {
       const parts = []
-      if (this.selectedDepartmentIds.length)
-        parts.push(`${this.selectedDepartmentIds.length} 个部门`)
+      if (this.displayedDepartmentIds.length)
+        parts.push(`${this.displayedDepartmentIds.length} 个部门`)
       if (this.selectedUserIds.length)
         parts.push(`${this.selectedUserIds.length} 位成员`)
       return parts.join('、')
@@ -846,6 +855,7 @@ export default {
       if (value && this.selectedDepartmentIds.length) this.syncDepartmentScope(this.includeChildren)
     },
     includeChildren(value, previous) {
+      this.selectedEmptyDepartmentIds = this.selectedEmptyDepartmentIds.filter(id => this.isEmptyLeaf(id))
       if (this.selectedDepartmentIds.length) this.syncDepartmentScope(previous)
     }
   },
@@ -1022,9 +1032,10 @@ export default {
         else this.autoSelectMembers = false
       }
       if (!loaded) return
-      if (this.autoSelectMembers) {
-        this.selectedDepartmentIds = departments.filter(id => this.memberIdsForDepartment(id).length)
-      }
+      const oldScope = new Set(departments.flatMap(id => this.descendantDepartmentIds(id, previous)))
+      const retained = this.selectedEmptyDepartmentIds.filter(id => !oldScope.has(id))
+      const nextEmpty = departments.flatMap(id => this.emptyLeaves(id))
+      this.selectedEmptyDepartmentIds = Array.from(new Set(retained.concat(nextEmpty)))
       const nextUsers = Array.from(this.departmentUserIds)
       this.selectedUserIds = Array.from(new Set(this.selectedUserIds.filter(id =>
         !previousUsers.has(id) || this.explicitUserIds.includes(id)
@@ -1069,6 +1080,16 @@ export default {
       }
       return Array.from(members)
     },
+    // Empty leaves have no user ID to represent their checkbox. A department
+    // with children derives its state from those children and its own people.
+    isEmptyLeaf(id) {
+      return (!this.includeChildren || !(this.childDepartmentMap[id] || []).length) &&
+        this.loadedDepartmentIds.includes(id) && this.departmentTotals[id] === 0 &&
+        !(this.contactsByDepartment[id] || []).length
+    },
+    emptyLeaves(id) {
+      return this.descendantDepartmentIds(id).filter(this.isEmptyLeaf)
+    },
     departmentCountLabel(id) {
       const key = String(id)
       if (this.loadingDepartmentIds.includes(key)) return '加载中…'
@@ -1086,25 +1107,31 @@ export default {
       const state = this.departmentMemberStates[id]
       return !!state && state.partial
     },
-    excludeMembers(ids) {
+    excludeMembers(ids, empty = []) {
       // Keep unaffected people as individual grants. A remaining department
       // grant covering an excluded person would add them again on save.
       const excluded = new Set(ids)
+      const excludedEmpty = new Set(empty)
       this.selectedDepartmentIds = this.selectedDepartmentIds.filter(id =>
-        !this.memberIdsForDepartment(id).some(userId => excluded.has(userId))
+        !this.memberIdsForDepartment(id).some(userId => excluded.has(userId)) &&
+        (!excludedEmpty.size || !this.emptyLeaves(id).some(key => excludedEmpty.has(key)))
       )
+      this.selectedEmptyDepartmentIds = this.selectedEmptyDepartmentIds.filter(id => !excludedEmpty.has(id))
       this.selectedUserIds = this.selectedUserIds.filter(id => !excluded.has(id))
       this.explicitUserIds = this.explicitUserIds.filter(id => !excluded.has(id))
     },
     async toggleDepartmentMembers(id, checked) {
       if (!await this.loadSelection([id])) return false
       const ids = this.memberIdsForDepartment(id)
-      if (checked && !ids.length) {
+      const empty = this.emptyLeaves(id)
+      if (checked && !ids.length && !empty.length) {
         this.$message.warning('该部门暂无可选成员')
         return false
       }
-      if (checked) this.selectedUserIds = Array.from(new Set(this.selectedUserIds.concat(ids)))
-      else this.excludeMembers(ids)
+      if (checked) {
+        this.selectedUserIds = Array.from(new Set(this.selectedUserIds.concat(ids)))
+        this.selectedEmptyDepartmentIds = Array.from(new Set(this.selectedEmptyDepartmentIds.concat(empty)))
+      } else this.excludeMembers(ids, empty)
       return true
     },
     async toggleRow(row, checked) {
@@ -1114,6 +1141,9 @@ export default {
         this.selectedDepartmentIds = checked
           ? Array.from(new Set(this.selectedDepartmentIds.concat(id)))
           : this.selectedDepartmentIds.filter(item => item !== id)
+        if (!checked && !this.autoSelectMembers) {
+          this.selectedEmptyDepartmentIds = this.selectedEmptyDepartmentIds.filter(item => item !== id)
+        }
         return
       }
       if (this.isOwnerMember(row.contact)) return
@@ -1141,6 +1171,7 @@ export default {
       this.selectionVersion += 1
       this.selectingMembers = false
       this.selectedDepartmentIds = []
+      this.selectedEmptyDepartmentIds = []
       this.selectedUserIds = []
       this.explicitUserIds = []
     },
@@ -1370,7 +1401,9 @@ export default {
     },
     async grantFolderSelection() {
       return folderService.bulkSetMembers(this.resourceId, {
-        departmentIds: this.selectedDepartmentIds,
+        departmentIds: this.selectedDepartmentIds.filter(id =>
+          !this.departmentFullyLoaded(id) || this.memberIdsForDepartment(id).length
+        ),
         userIds: this.selectedUserIds.filter(id => this.needsRoleChange(this.memberByIdentity.get(id))),
         includeChildren: this.includeChildren,
         role: this.role.toLowerCase(),
@@ -2211,6 +2244,17 @@ export default {
 }
 .treeRow /deep/ .el-checkbox {
   margin-right: 0;
+}
+@media (pointer: coarse), (max-width: 767px) {
+  .treeRow /deep/ .el-checkbox {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+    flex-shrink: 0;
+  }
+  .treeRow.department { flex-wrap: wrap; }
 }
 .departmentMemberToggle {
   margin-left: auto;
