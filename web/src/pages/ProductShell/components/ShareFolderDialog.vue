@@ -103,7 +103,7 @@
             <div
               v-for="row in visibleRows"
               :key="row.key"
-              :class="['treeRow', row.type, { currentDept: usePhoneLayout && row.type === 'department' && row.id === activePhoneDepartmentId, selected: isRowSelected(row), authorized: !!rowPermission(row) }]"
+              :class="['treeRow', row.type, { selected: isRowSelected(row), authorized: !!rowPermission(row) }]"
               :style="treeRowStyle(row.level)"
               role="treeitem"
               :aria-level="row.level + 1"
@@ -115,9 +115,9 @@
                 class="expandBtn"
                 type="button"
                 :aria-label="
-                  treeExpandedIds.includes(row.id) ? '收起部门' : '展开部门'
+                  usePhoneLayout ? '进入部门' : treeExpandedIds.includes(row.id) ? '收起部门' : '展开部门'
                 "
-                @click="usePhoneLayout ? togglePhoneDepartment(row.id) : toggleDepartment(row.id)"
+                @click="usePhoneLayout ? openPhoneDepartment(row.id) : toggleDepartment(row.id)"
               >
                 <i
                   :class="
@@ -175,7 +175,8 @@
               <i
                 :class="query ? 'el-icon-search' : 'el-icon-office-building'"
               /><span>{{
-                searching ? '正在搜索成员…' : query ? '未找到匹配的部门或成员' : '企业通讯录暂无可选成员'
+                searching ? '正在搜索成员…' : query ? '未找到匹配的部门或成员' :
+                  activePhoneDepartmentId ? (loadingDepartmentIds.includes(activePhoneDepartmentId) ? '正在加载成员…' : '暂无直属成员或下级部门') : '企业通讯录暂无可选成员'
               }}</span>
             </div>
           </div>
@@ -480,7 +481,7 @@
           </select>
         </label>
       </div>
-      <button type="button" class="phoneConfirm" :disabled="!selectionCount || loadFailed || selectingMembers || busy || loading" @click="grantSelected">
+      <button type="button" class="phoneConfirm" :disabled="grantDisabled" @click="grantSelected">
         {{ loadFailed ? '加载失败，请重新打开' : busy ? '正在保存…' : selectingMembers ? '正在选择…' : '确认授权' }}
       </button>
     </div>
@@ -491,7 +492,7 @@
         ><el-button v-if="!embedded" @click="shown = false">取消</el-button
         ><el-button
           type="primary"
-          :disabled="!selectionCount || loadFailed || selectingMembers"
+          :disabled="grantDisabled"
           :loading="busy"
           @click="grantSelected"
           >{{ busy ? '正在保存授权…' : '保存授权' }}</el-button
@@ -533,7 +534,6 @@ export default {
     mobilePermissionView: 'existing',
     phoneDetails: false,
     phoneDepartmentId: '',
-    phoneRootCollapsed: false,
     mobileRoleMember: null,
     members: [],
     contactTotal: null,
@@ -548,7 +548,7 @@ export default {
     memberQuery: '',
     searchTimer: null,
     searching: false,
-    role: 'Manager',
+    role: 'Editor',
     roleFilter: '',
     loadVersion: 0,
     loadFailed: false,
@@ -646,7 +646,7 @@ export default {
     },
     defaultRole() {
       if (this.adapter) return this.adapter.defaultRole || 'Viewer'
-      return this.isTeam ? 'member' : this.isFolderManager ? 'Editor' : 'Manager'
+      return this.isTeam ? 'member' : 'Editor'
     },
     isFolderManager() {
       return !this.adapter && !this.isRoom && !this.isTeam && this.members.some(member =>
@@ -678,6 +678,11 @@ export default {
     },
     selectionFullyLoaded() {
       return this.selectedDepartmentIds.every(id => this.departmentFullyLoaded(id))
+    },
+    grantDisabled() {
+      if (this.readOnly || this.busy || this.loading || this.loadFailed || this.selectingMembers || !this.selectionCount) return true
+      // A department selected without auto-selection may still need loading at save time.
+      return this.selectionFullyLoaded && !this.selectedMemberChanges.length
     },
     departmentMemberStates() {
       const selected = new Set(this.selectedUserIds)
@@ -802,11 +807,11 @@ export default {
         return map
       }, {})
     },
-    phoneRoots() {
+    rootDepartments() {
       return this.departmentOptions.filter(item => !this.departmentMap[item.parentId] || item.parentId === '0')
     },
     phoneDepartment() {
-      return this.departmentMap[this.phoneDepartmentId] || (this.phoneRoots.length === 1 ? this.phoneRoots[0] : null)
+      return this.departmentMap[this.phoneDepartmentId] || null
     },
     phonePath() {
       const path = []
@@ -817,16 +822,14 @@ export default {
         path.unshift(current)
         current = this.departmentMap[current.parentId]
       }
-      if (this.phoneRoots.length !== 1) path.unshift({ id: '', name: '组织架构' })
+      path.unshift({ id: '', name: '组织架构' })
       return path
     },
     treeExpandedIds() {
-      if (!this.usePhoneLayout) return this.expandedDepartments
-      if (this.query || this.phoneRootCollapsed) return []
-      return this.phonePath.map(part => part.id).filter(Boolean)
+      return this.usePhoneLayout ? [] : this.expandedDepartments
     },
     activePhoneDepartmentId() {
-      return this.usePhoneLayout && this.mobilePermissionView === 'add' && !this.phoneRootCollapsed && !this.query &&
+      return this.usePhoneLayout && this.mobilePermissionView === 'add' && !this.query &&
         this.phoneDepartment ? this.phoneDepartment.id : ''
     },
     visibleRows() {
@@ -852,65 +855,34 @@ export default {
             }))
           )
       const rows = []
-      const walk = (parentId, level) => {
-        const departments = this.childDepartmentMap[parentId] || []
-        departments
-          .slice()
-          .sort((a, b) => a.order - b.order)
-          .forEach(department => {
-            const people = this.contactsByDepartment[department.id] || []
-            rows.push({
-              ...department,
-              type: 'department',
-              key: `d-${department.id}`,
-              level,
-              hasChildren: true
-            })
-            if (this.treeExpandedIds.includes(department.id)) {
-              people.forEach(contact =>
-                rows.push({
-                  id: contact.userId || contact.id,
-                  name: contact.name,
-                  contact,
-                  type: 'member',
-                  key: `m-${contact.userId || contact.id}-${department.id}`,
-                  level: level + 1
-                })
-              )
-              walk(department.id, level + 1)
-            }
-          })
+      const addDepartment = (department, level) => {
+        rows.push({
+          ...department,
+          type: 'department',
+          key: `d-${department.id}`,
+          level,
+          hasChildren: true
+        })
+        if (this.treeExpandedIds.includes(department.id)) addContents(department.id, level + 1)
       }
-      const roots = this.departmentOptions.filter(
-        item =>
-          item.parentId === '0' ||
-          !this.departmentOptions.some(parent => parent.id === item.parentId)
-      )
-      roots.forEach(root => {
-        if (!rows.some(row => row.id === root.id)) {
+      const addContents = (id, level) => {
+        const contacts = this.contactsByDepartment[id] || []
+        contacts.forEach(contact =>
           rows.push({
-            ...root,
-            type: 'department',
-            key: `d-${root.id}`,
-            level: 0,
-            hasChildren: true
+            id: contact.userId || contact.id,
+            name: contact.name,
+            contact,
+            type: 'member',
+            key: `m-${contact.userId || contact.id}-${id}`,
+            level
           })
-          if (this.treeExpandedIds.includes(root.id)) {
-            const contacts = this.contactsByDepartment[root.id] || []
-            contacts.forEach(contact =>
-              rows.push({
-                id: contact.userId || contact.id,
-                name: contact.name,
-                contact,
-                type: 'member',
-                key: `m-${contact.userId || contact.id}-${root.id}`,
-                level: 1
-              })
-            )
-            walk(root.id, 1)
-          }
-        }
-      })
+        )
+        const children = this.childDepartmentMap[id] || []
+        children.slice().sort((a, b) => a.order - b.order)
+          .forEach(child => addDepartment(child, level))
+      }
+      if (this.usePhoneLayout && this.phoneDepartment) addContents(this.phoneDepartment.id, 0)
+      else this.rootDepartments.forEach(root => addDepartment(root, 0))
       return rows
     },
     displayedDepartmentIds() {
@@ -1023,21 +995,12 @@ export default {
       this.$nextTick(() => {
         const { phoneCrumbs, directoryList } = this.$refs
         if (directoryList) {
-          const active = directoryList.querySelector('.currentDept')
-          directoryList.scrollTop = active ? active.offsetTop : 0
+          directoryList.scrollTop = 0
         }
         if (phoneCrumbs) phoneCrumbs.scrollLeft = phoneCrumbs.scrollWidth
       })
     },
-    togglePhoneDepartment(id) {
-      if (!this.treeExpandedIds.includes(id)) return this.openPhoneDepartment(id)
-      const parent = this.departmentMap[this.departmentMap[id].parentId]
-      if (parent || this.phoneRoots.length > 1) return this.openPhoneDepartment(parent ? parent.id : '')
-      this.phoneRootCollapsed = true
-      this.resetPhoneDirectory()
-    },
     openPhoneDepartment(id) {
-      this.phoneRootCollapsed = false
       this.query = ''
       this.phoneDepartmentId = id
       this.phoneDetails = false
@@ -1052,7 +1015,7 @@ export default {
     onPhoneTreeClick(row, event) {
       if (!this.usePhoneLayout || this.selectingMembers || this.busy ||
           event.target.closest('button, label, input, .el-checkbox')) return
-      if (row.type === 'department') return this.togglePhoneDepartment(row.id)
+      if (row.type === 'department') return this.openPhoneDepartment(row.id)
       return this.toggleRow(row, !this.isRowSelected(row))
     },
     phoneAvatar(item) {
@@ -1065,7 +1028,6 @@ export default {
       this.role = this.defaultRole
       this.phoneDetails = false
       this.phoneDepartmentId = ''
-      this.phoneRootCollapsed = false
       this.mobilePermissionView = 'existing'
     },
     resetMemberScroll() {
@@ -1096,7 +1058,6 @@ export default {
       const version = ++this.loadVersion
       this.phoneDetails = false
       this.phoneDepartmentId = ''
-      this.phoneRootCollapsed = false
       this.loadFailed = false
       this.members = []
       this.contactTotal = null
@@ -1593,7 +1554,7 @@ export default {
       }
     },
     async grantSelected() {
-      if (this.readOnly || this.busy || this.loading || this.loadFailed || this.selectingMembers || !this.selectionCount) return
+      if (this.grantDisabled) return
       if (this.selectionFullyLoaded && !this.selectedMemberChanges.some(item => this.needsRoleChange(item.member))) {
         this.$message.info('所选成员权限未变化，无需保存')
         return
@@ -1614,7 +1575,6 @@ export default {
           this.mobilePermissionView = 'existing'
           this.phoneDetails = false
           this.phoneDepartmentId = ''
-          this.phoneRootCollapsed = false
           this.query = ''
           this.roleFilter = ''
           this.memberQuery = ''
@@ -2796,7 +2756,7 @@ button:focus-visible { outline: 2px solid #087854; outline-offset: 2px; }
           &.member .expandSpacer { width: 8px; }
         }
         padding-right: 5px; min-height: 56px; box-sizing: border-box; border-radius: 7px;
-        &.currentDept { background: var(--sheet-fill); }
+
         &.selected { background: var(--ui-primary-soft, #e8f4ef); }
         .expandBtn, .expandSpacer { flex: 0 0 28px; width: 28px; min-width: 0; padding: 0; height: 44px; }
         .expandBtn { color: var(--sheet-quiet); font-size: 15px; }

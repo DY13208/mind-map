@@ -18,7 +18,8 @@ async function main() {
   })
   vm.departmentOptions=[{id:'1',parentId:'0',name:'总部'},{id:'2',parentId:'1',name:'下属部门'}]
   vm.contacts=contacts;vm.loadedDepartmentIds=['1','2'];vm.departmentTotals={'1':12,'2':12};vm.members=rows;vm.role=vm.defaultRole
-  assert.equal(vm.role,'Manager');assert.equal(vm.canTransferOwnership,true)
+  assert.equal(vm.role,'Editor');assert.equal(vm.canTransferOwnership,true)
+  vm.role='Manager' // Exercise an explicit choice matching the existing grant.
   assert.deepEqual(vm.roleFilters.map(f=>f.count),[15,12,1,1,1])
   const row={type:'member',id:'wx-0',contact:contacts[0],name:contacts[0].name}
   assert.equal(vm.rowPermission(row).tone,'manager');assert.equal(vm.isRowSelected(row),false)
@@ -162,26 +163,31 @@ async function main() {
   phone.isMobileViewport = true
   assert.equal(phone.treeRowStyle(10).paddingLeft, 'min(160px, 12%, 48px)')
   phone.departmentOptions = [...vm.departmentOptions,
-    {id:'3',parentId:'2',name:'设计组'}, {id:'4',parentId:'3',name:'视觉小组'}]
+    {id:'5',parentId:'1',name:'外部'}, {id:'3',parentId:'2',name:'设计组'}, {id:'4',parentId:'3',name:'视觉小组'}]
   phone.mobilePermissionView = 'add'
+  assert.deepEqual(phone.visibleRows.map(r=>r.id), ['1'])
   await phone.openPhoneDepartment('1')
-  await phone.toggleRow(phone.visibleRows.find(r => r.type === 'member' && r.level === phone.phonePath.length), true)
+  assert.deepEqual(phone.visibleRows.filter(r=>r.type==='department').map(d=>d.id), ['2','5'])
+  await phone.toggleRow(phone.visibleRows.find(r => r.type === 'member' && r.level === 0), true)
   await phone.openPhoneDepartment('2')
-  assert.deepEqual(phone.visibleRows.filter(r=>r.type==='department').map(d=>d.id), ['1','2','3'])
-  assert.equal(phone.visibleRows.filter(r=>r.type==='member' && r.level===2).length,12)
-  await phone.toggleRow(phone.visibleRows.find(r => r.type === 'member' && r.level === phone.phonePath.length), true)
+  assert.deepEqual(phone.visibleRows.filter(r=>r.type==='department').map(d=>d.id), ['3'])
+  assert.equal(phone.visibleRows.filter(r=>r.type==='member' && r.level===0).length,12)
+  await phone.toggleRow(phone.visibleRows.find(r => r.type === 'member' && r.level === 0), true)
   assert.equal(phone.selectionCount,2)
   phone.query='视觉'
   assert.deepEqual(phone.visibleRows.map(d=>d.id), ['4'])
   await phone.openPhoneDepartment('4')
   assert.equal(phone.query,'')
-  assert.deepEqual(phone.phonePath.map(d=>d.id), ['1','2','3','4'])
-  assert.equal(phone.visibleRows.filter(r=>r.level===4).length,0)
+  assert.deepEqual(phone.phonePath.map(d=>d.id), ['','1','2','3','4'])
+  assert.deepEqual(phone.visibleRows.filter(r=>r.type==='department').map(d=>d.id), [])
+  assert.ok(phone.visibleRows.every(r=>r.level===0))
   await phone.phoneBack()
   assert.equal(phone.phoneDepartment.id,'3')
   await phone.openPhoneDepartment('1')
-  assert.equal(phone.isRowSelected(phone.visibleRows.find(r => r.type === 'member' && r.level === phone.phonePath.length)),true)
+  assert.equal(phone.isRowSelected(phone.visibleRows.find(r => r.type === 'member' && r.level === 0)),true)
   assert.equal(phone.isDepartmentPartial('2'),true)
+  await phone.phoneBack()
+  assert.deepEqual(phone.visibleRows.map(r=>r.id), ['1'])
   await phone.phoneBack()
   assert.equal(phone.mobilePermissionView,'existing')
   assert.equal(phone.selectionCount,2)
@@ -264,8 +270,9 @@ async function main() {
     vm.mobilePermissionView = mobile ? 'add' : 'existing'
     await vm.toggleRow(parent, true)
     if (mobile) {
+      await vm.openPhoneDepartment('1')
       assert.equal(vm.phoneDepartment.id, '1')
-      assert.deepEqual(vm.visibleRows.filter(r=>r.type==='department').map(d=>d.id), ['1','2','3'])
+      assert.deepEqual(vm.visibleRows.filter(r=>r.type==='department').map(d=>d.id), ['2','3'])
       assert.equal(vm.areDepartmentMembersSelected('1'), true)
     } else checkBoxes('1', true, false)
     checkBoxes('2', true, false)
@@ -276,8 +283,28 @@ async function main() {
     checkBoxes('3', false, false)
     vm.clearSelection()
   }
+  function checkGrantDisabled(disabled) {
+    const button = walk(vm._render()).find(n => vm.usePhoneLayout
+      ? n.data?.staticClass === 'phoneConfirm'
+      : n.tag === 'el-button' && n.data?.attrs?.type === 'primary' && n.data?.on?.click === vm.grantSelected)
+    assert.ok(button)
+    assert.equal(button.data.attrs.disabled, disabled)
+  }
+  vm.isMobileViewport = true
+  vm.mobilePermissionView = 'add'
+  await vm.toggleDepartmentMembers('3', true)
+  assert.equal(vm.areDepartmentMembersSelected('3'), true)
+  checkGrantDisabled(true)
+  await vm.toggleRow(row, true)
+  checkGrantDisabled(false)
+  await vm.toggleRow(row, false)
+  checkGrantDisabled(true)
+  vm.clearSelection()
+  vm.isMobileViewport = false
+  vm.mobilePermissionView = 'existing'
   checkBoxes('3', false, false)
   await vm.toggleRow(empty, true)
+  checkGrantDisabled(true)
   checkBoxes('3', true, false)
   checkBoxes('1', false, true)
   assert.equal(vm.selectionCount, 1)
@@ -294,6 +321,7 @@ async function main() {
   await vm.toggleDepartmentMembers('3', true)
   checkBoxes('3', true, false)
   checkBoxes('4', true, false)
+  checkGrantDisabled(true)
   assert.deepEqual(vm.selectedUserIds, [])
   await vm.toggleRow(empty, false)
   checkBoxes('4', false, false)
@@ -387,6 +415,7 @@ async function main() {
   assert.equal(vm.mobilePermissionView, 'existing')
   vm.mobilePermissionView = 'add'
   await vm.onPhoneTreeClick(row, clickRow)
+  assert.equal(vm.role, 'Editor')
   let grants = 0
   setProductHttp(async (url, options={}) => {
     if (options.method === 'POST') { grants++; return patched }
