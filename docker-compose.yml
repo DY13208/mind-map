@@ -537,6 +537,40 @@ services:
           memory: 512M
     restart: unless-stopped
 
+  # 企业微信微盘只读 MCP（第 4 个 MCP server）。网关 /wedrive-mcp/ → :18802。
+  # 仅当 WEDRIVE_ENABLED=true 时对外开放；复用扫码登录自建应用的 WECOM_CORP_ID/SECRET。
+  wedrive-mcp:
+    build:
+      context: services
+      dockerfile: wedrive-mcp/Dockerfile
+    image: mind-map-wedrive-mcp:0.1.0
+    environment:
+      WEDRIVE_ENABLED: ${WEDRIVE_ENABLED:-false}
+      WEDRIVE_MCP_PORT: "18802"
+      WECOM_CORP_ID: ${WECOM_CORP_ID:-}
+      WECOM_SECRET: ${WECOM_SECRET:-}
+      WECOM_API_BASE: ${WECOM_API_BASE:-https://qyapi.weixin.qq.com}
+      WEDRIVE_DEFAULT_SPACEID: ${WEDRIVE_DEFAULT_SPACEID:-}
+      WEDRIVE_MAX_TEXT_CHARS: ${WEDRIVE_MAX_TEXT_CHARS:-20000}
+      WEDRIVE_MAX_FILE_BYTES: ${WEDRIVE_MAX_FILE_BYTES:-20971520}
+      WEDRIVE_ALLOW_STATIC_TOKEN: ${WEDRIVE_ALLOW_STATIC_TOKEN:-1}
+      MCP_TOKEN: ${MCP_TOKEN:-}
+    expose:
+      - "18802"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 512M
+    restart: unless-stopped
+
   # docling-serve, pinned by tag + digest (verified 2026-10-16, see docs/file-kb/docling.md).
   # Internal only (no host port). No healthcheck on purpose: model loading takes minutes and
   # the worker's circuit breaker defers jobs while it is unavailable.
