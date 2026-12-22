@@ -13,8 +13,16 @@ async function refreshToken() {
     credentials: 'same-origin',
     headers: { 'X-Requested-With': 'XMLHttpRequest' }
   })
-  const data = response.ok ? await response.json() : null
-  return data && data.token ? data.token : ''
+  if (!response.ok) return ''
+  const text = await response.text()
+  try {
+    const data = JSON.parse(text)
+    return data && data.token ? data.token : ''
+  } catch (_) {
+    // A missing refresh cookie returns plain text, not JSON. Treat that as logged out
+    // so the hidden OpenID frame can sign the current user into AI tools.
+    return ''
+  }
 }
 
 function loginWithHiddenFrame() {
@@ -87,6 +95,22 @@ function finalText(event) {
   return ''
 }
 
+function messageError(message) {
+  if (!message || typeof message !== 'object') return ''
+  if (typeof message.error === 'string' && message.error.trim()) return message.error.trim()
+  const parts = Array.isArray(message.content) ? message.content : []
+  for (const part of parts) {
+    if (part && part.type === 'error' && part.error) return String(part.error).trim()
+  }
+  return ''
+}
+
+function readableProviderError(text) {
+  const raw = String(text || '')
+  const match = raw.match(/"message"\s*:\s*"([^"]+)"/)
+  return match ? match[1] : raw
+}
+
 async function readSse(response, { signal, onDelta, onEvent }) {
   if (!response.body || !response.body.getReader) {
     const text = await response.text()
@@ -113,6 +137,11 @@ async function readSse(response, { signal, onDelta, onEvent }) {
     if (event.final === true) {
       const done = finalText(event)
       if (done) content = done
+      const failure =
+        messageError(event.responseMessage) ||
+        messageError(event.response) ||
+        messageError(event.message)
+      if (!content && failure) throw new Error(readableProviderError(failure))
       if (onDelta) onDelta(content)
       const responseMessage = event.responseMessage || event.response
       if (responseMessage && responseMessage.messageId) {

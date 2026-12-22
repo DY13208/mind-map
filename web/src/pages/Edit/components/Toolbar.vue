@@ -7397,6 +7397,11 @@ body.isDark .dockMenuPopper.el-popover[x-placement^='right'] .popper__arrow::aft
   border-right-color: #262a2e;
 }
 
+.navExtraPopper.el-popover {
+  max-height: calc(100vh - 96px);
+  overflow: auto;
+}
+
 body.isDark .navExtraPopper .el-input__inner {
   background: #1c2126;
   border-color: rgba(255, 255, 255, 0.12);
