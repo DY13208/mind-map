@@ -659,7 +659,9 @@ export default {
     savedTip:
       'Đã chèn sơ đồ con. Nhấp vào biểu tượng tím để mở trong thẻ mới (F2 để đổi tên).',
     mirrorSavedTip:
-      'Đã định vị nút và đồng bộ cây con: mở rộng và sửa tại đây; thay đổi đồng bộ hai chiều với sơ đồ gốc',
+      'Đã định vị nút và đồng bộ cây con: sửa nút của sơ đồ gốc sẽ đồng bộ hai chiều; nút thêm tại đây chỉ thuộc sơ đồ này',
+    syncBackRejected: 'Không lưu được thay đổi vào sơ đồ gốc: {err}',
+    syncBackRetrying: 'Thay đổi chưa đồng bộ với sơ đồ gốc, đang thử lại: {err}',
     mirrorSavedWithAttachments:
       'Đã định vị nút và đồng bộ cây con; đồng thời sao chép {n} tệp đính kèm sản phẩm',
     mirrorLoading: 'Đang tải cây con và sản phẩm của nút đích…',

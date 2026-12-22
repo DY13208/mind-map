@@ -686,7 +686,9 @@ export default {
     savedTip:
       'Sub-map inserted. Click the purple icon to open it in a new tab (F2 to rename).',
     mirrorSavedTip:
-      'Node located and subtree mirrored: expand and edit here; changes sync both ways with the source map',
+      'Node located and subtree mirrored: edits to source nodes sync both ways; nodes you add here stay in this map',
+    syncBackRejected: 'Change was not saved to the source map: {err}',
+    syncBackRetrying: 'Change not yet synced to the source map, retrying: {err}',
     mirrorSavedWithAttachments:
       'Node located and subtree mirrored; also copied {n} artifact attachment(s)',
     mirrorLoading: 'Fetching target node subtree and artifacts…',

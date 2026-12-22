@@ -1614,7 +1614,11 @@ export default {
         sourceRoomKey: this.roomName,
         onMessage: (type, detail) => {
           if (type === 'forwardError' && detail && detail.error) {
-            console.warn('[mapRefMirror]', detail.error)
+            this.$message.warning(
+              this.$t(detail.permanent ? 'mapRef.syncBackRejected' : 'mapRef.syncBackRetrying', {
+                err: detail.error
+              })
+            )
           }
         }
       })

@@ -664,7 +664,9 @@ export default {
     savedTip:
       '已插入子脑图，点击紫色图标可在新标签页打开（F2 可改名）',
     mirrorSavedTip:
-      '已定位到节点并同步子树：可在本图展开编辑，修改会与原图双向同步',
+      '已定位到节点并同步子树：原图节点的修改会双向同步，在本图新增的节点只保留在本图',
+    syncBackRejected: '修改未能写入原图：{err}',
+    syncBackRetrying: '修改暂未同步到原图，正在自动重试：{err}',
     mirrorSavedWithAttachments:
       '已定位到节点并同步子树，同时复制了 {n} 个产物附件',
     mirrorLoading: '正在拉取目标节点子树与产物…',
