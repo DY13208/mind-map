@@ -35,73 +35,110 @@ async function main() {
   )).template.content
   assert.deepEqual(compiler.compile(sharedTemplate).errors, [])
   Object.assign(vm.$options, compiler.compileToFunctions(sharedTemplate))
-  const nodes = node => [node, ...(node.children || []).flatMap(nodes)]
-  const byClass = name => nodes(vm._render()).filter(node =>
-    (node.data?.staticClass || '').split(' ').includes(name))
-  const kb = new C({ propsData: { adapter: { label: '知识库', roleOptions: [] } } })
-  Object.assign(kb.$options, compiler.compileToFunctions(sharedTemplate))
-  kb.members = [{ id: 'inherited', name: '继承权限', role: 'Viewer', inheritedOnly: true }]
-  for (const mobile of [true, false]) {
-    kb.isMobileViewport = mobile
-    const roleNodes = nodes(kb._render()).map(n => n.data?.staticClass)
-    assert.ok(roleNodes.includes('ownerRoleLabel'))
-    assert.ok(!roleNodes.includes('mobileMemberRole'))
-    assert.ok(!roleNodes.includes('memberRoleSelect'))
-    assert.ok(!roleNodes.includes('roleRemove'))
+  const walk = node => [node, ...(node.children || []).flatMap(walk)]
+  const hasClass = name => walk(vm._render()).some(node => node.data?.staticClass === name)
+  function checkPhoneTabs() {
+    const tabs = walk(vm._render()).find(node => node.data?.staticClass === 'mobilePermissionTabs')
+    const buttons = tabs.children.filter(node => node.tag === 'button')
+    assert.deepEqual(buttons.map(b => b.children[0].text), ['已有权限', '添加授权 · ' + vm.selectionCount])
+    buttons[1].data.on.click()
+    assert.equal(vm.mobilePermissionView, 'add')
+    buttons[0].data.on.click()
+    assert.equal(vm.mobilePermissionView, 'existing')
   }
-  kb.$destroy()
-  for (const width of [320, 390, 768, 820, 900, 1024, 1440]) {
-    vm._compactQuery = { matches: width <= 900, removeListener() {} }
-    vm.syncViewport()
-    vm.mobilePermissionView = 'existing'
-    assert.equal(byClass('existingRow').length, 10)
-    assert.equal(byClass('ownerBadge').length, 0)
-    assert.equal(byClass('phonePager').length, width <= 900 ? 1 : 0)
-    assert.equal(byClass('permissionFooter').length, width <= 900 ? 0 : 1)
-    assert.equal(byClass('removeBtn').length, width <= 900 ? 0 : 9)
-    if (width <= 900) {
-      assert.equal(byClass('mobileTransfer').length, 1)
-      assert.equal(byClass('mobileMemberRole').length, 9)
-      byClass('mobileMemberRole')[0].data.on.click()
-      assert.equal(byClass('roleChoice').length, 3)
-      assert.equal(byClass('roleChoice').filter(n => n.data.attrs['aria-pressed']).length, 1)
-      vm.requestMobileRemoval()
-      assert.equal(vm.confirmMobileRemoval, true)
-      vm.closeRoleSheet()
-      assert.equal(vm.confirmMobileRemoval, false)
-      vm.mobilePermissionView = 'add'
-      assert.equal(byClass('permissionFooter').length, 1)
+  async function checkPhonePaging() {
+    vm.members = Array.from({length:67}, (_, i) => ({id:String(i), role:'Viewer', name:'成员'+i}))
+    await Vue.nextTick()
+    const controls = () => walk(vm._render()).find(n => n.data?.staticClass === 'phonePager').children.filter(n => n.tag === 'button')
+    const numbers = () => controls().slice(1, -1)
+    assert.deepEqual(numbers().map(b => b.children[0].text), ['1', '2', '3', '4'])
+    assert.equal(controls()[0].data.attrs.disabled, true)
+    for (const target of [4, 2, 1]) {
+      numbers()[target - 1].data.on.click()
+      await Vue.nextTick()
+      assert.equal(vm.page, target)
+      assert.equal(numbers()[target - 1].data.attrs['aria-current'], 'page')
     }
-    vm.$props.readOnly = true
-    assert.equal(byClass('mobileTransfer').length, 0)
-    assert.equal(byClass('removeBtn').length + byClass('mobileMemberRole').length + byClass('permissionFooter').length, 0)
-    vm.$props.readOnly = false
+    for (const page of [2, 3, 4, 3, 2, 1]) {
+      const button = controls().at(page > vm.page ? -1 : 0)
+      assert.equal(button.data.attrs.disabled, false)
+      button.data.on.click()
+      await Vue.nextTick()
+      assert.equal(vm.page, page)
+      assert.equal(vm.pagedMembers.length, page === 4 ? 7 : 20)
+      assert.equal(vm.pagedMembers[0].id, vm.filteredMembers[(page-1)*20].id)
+      assert.equal(controls().at(-1).data.attrs.disabled, page === 4)
+    }
+    vm.members = Array.from({length:201}, (_, i) => ({id:String(i), role:'Viewer'}))
+    vm.page = 10
+    await Vue.nextTick()
+    assert.deepEqual(vm.phonePageNumbers, [7, 8, 9, 10, 11])
+    vm.members = rows
+    await Vue.nextTick()
   }
-  vm.$refs.existingList = { scrollTop: 240 }
+  vm.isMobileViewport = true
+  assert.equal(vm.usePhoneLayout, true)
+  assert.equal(hasClass('phonePager'), false)
+  assert.equal(hasClass('memberPager'), false)
+  checkPhoneTabs()
+  await checkPhonePaging()
+  assert.equal(hasClass('memberPageSize'), false)
+  assert.equal(vm.pagedMembers.length, 15)
+  vm.members = [...rows, ...rows.slice(0, 7).map((m,i) => ({...m,id:'extra'+i}))]
+  assert.equal(vm.pagedMembers.length, 20)
+  assert.equal(hasClass('phonePager'), true)
+  await Vue.nextTick()
   vm.page = 2
+  assert.equal(vm.pagedMembers.length, 2)
+  vm.members = rows
   await Vue.nextTick()
-  assert.equal(vm.$refs.existingList.scrollTop, 0)
-  vm.page = 1
-  vm.memberQuery = '成员13'
-  assert.deepEqual(vm.roleFilters.map(f => f.count), [1, 1, 0, 0, 0])
-  vm.roleFilter = 'manager'
-  assert.equal(vm.filteredMembers.length, 0)
-  byClass('resetMemberFilters')[0].data.on.click()
-  assert.equal(vm.filteredMembers.length, 15)
-  let closed = 0
-  vm.$confirm = async () => { throw new Error('continue editing') }
-  await vm.requestClose(() => { closed++ })
-  assert.equal(closed, 0, 'dismissal keeps pending grants')
-  assert.equal(vm.selectedUserIds.length, 12)
-  vm.$confirm = async () => {}
-  await vm.requestClose(() => { closed++ })
-  assert.equal(closed, 1)
-  vm.transferTargetId = String(vm.transferCandidates[0].id)
-  assert.ok(vm.transferTarget)
-  vm.searchTransferCandidates()
-  clearTimeout(vm.transferSearchTimer)
-  assert.equal(vm.transferTargetId, '')
-  await Vue.nextTick()
+  assert.equal(vm.page, 1)
+  assert.equal(hasClass('permissionFooter'), false)
+  assert.equal(hasClass('removeBtn'), false)
+  vm.mobilePermissionView = 'add'
+  assert.equal(hasClass('permissionFooter'), true)
+  vm.mobilePermissionView = 'existing'
+  vm.$props.resourceType = 'room'
+  assert.equal(vm.resourceDescription, '')
+  assert.equal(vm.usePhoneLayout, true)
+  assert.equal(vm.memberPageSize, 20)
+  checkPhoneTabs()
+  await checkPhonePaging()
+  assert.equal(hasClass('memberPageSize'), false)
+  assert.equal(hasClass('phoneTransfer'), true)
+  assert.equal(hasClass('removeBtn'), false)
+  vm.mobileRoleMember = {id:'inherited', role:'Viewer', folderRole:'Viewer'}
+  assert.equal(hasClass('phoneRemove'), false)
+  await vm.confirmPhoneRemoval()
+  assert.equal(vm.mobileRoleMember.id, 'inherited')
+  vm.mobileRoleMember = {id:'direct', role:'Editor', directRole:'Editor'}
+  assert.equal(hasClass('phoneRemove'), true)
+  vm.mobileRoleMember = null
+  vm.isMobileViewport = false
+  assert.equal(vm.usePhoneLayout, false)
+  assert.equal(hasClass('memberPageSize'), false)
+  assert.equal(vm.memberPageSize, 20)
+  vm.isMobileViewport = true
+  vm.$props.resourceType = 'team'
+  assert.equal(vm.usePhoneLayout, false)
+  assert.equal(hasClass('phonePager'), false)
+  assert.equal(hasClass('removeBtn'), true)
+  vm.$props.resourceType = 'folder'
+  vm.$props.embedded = true
+  assert.equal(vm.usePhoneLayout, false)
+  vm.$props.embedded = false
+  vm.isMobileViewport = false
+  assert.equal(vm.usePhoneLayout, false)
+  assert.equal(hasClass('removeBtn'), true)
+  assert.equal(hasClass('memberPager'), false)
+  assert.equal(vm.resourceDescription, '')
+  assert.equal(hasClass('memberPageSize'), false)
+  await vm.loadContactTotal(vm.loadVersion)
+  assert.equal(vm.contactTotal, 24)
+  vm.members = [...rows, ...rows.slice(0, 7).map((m,i) => ({...m,id:'desktop'+i}))]
+  assert.equal(hasClass('memberPager'), true)
+  assert.equal(vm.pagedMembers.length, 20)
+  vm.members = rows
   vm.expandedDepartments = ['1', '2']
   function checkBoxes(id, checked, partial) {
     const findRow = node => node.key === 'd-' + id ? node :
@@ -205,8 +242,6 @@ async function main() {
   checkBoxes('1', false, true)
   assert.equal(vm.selectionCount, 1)
   assert.deepEqual(vm.selectedUserIds, [])
-  assert.equal(vm.hasPendingGrant, false)
-  assert.match(vm.grantHint, /暂无可授权/)
   await vm.grantSelected()
   assert.equal(writes.length, 2, 'no user grants for an empty department')
   await vm.toggleDepartmentMembers('3', false)
@@ -295,16 +330,7 @@ async function main() {
   await vm.updateRole(vm.members[0],'Inherit')
   assert.equal(patchCount,1,'UI rejects obsolete inheritance requests')
   assert.match(messages.pop(),/继承权限请到来源文件夹调整/)
-  vm.$confirm = async () => { throw new Error('cancel') }
-  await vm.confirmRemoval(vm.members[0])
-  assert.equal(removed, false)
-  vm.mobileRoleMember = inherited
-  vm.requestMobileRemoval()
-  assert.equal(vm.confirmMobileRemoval, false)
-  vm.mobileRoleMember = vm.members[0]
-  vm.requestMobileRemoval()
-  assert.equal(removed, false)
-  await vm.requestMobileRemoval()
+  await vm.remove(vm.members[0])
   assert.equal(vm.members.length,0)
   assert.match(messages.pop(),/已移除.*访问权限/)
   const template=compiler.parseComponent(fs.readFileSync(path.join(root,'src/pages/Edit/components/CooperateDialog.vue'),'utf8')).template.content

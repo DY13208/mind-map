@@ -86,9 +86,6 @@
   .productNavigationDrawer { width: 224px !important; max-width: calc(100vw - 40px); padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
   .productNavigationDrawer .productNavigation a { min-height: 48px; }
   .el-dialog.folderPermissionDialog { margin: 8px auto !important; width: calc(100% - 16px) !important; height: calc(100dvh - 16px) !important; max-height: calc(100dvh - 16px) !important; }
-}
-// Match ShareFolderDialog's single-column breakpoint, including portrait tablets.
-@media (max-width: 900px) {
   .el-dialog.folderPermissionDialog .permissionHeader { flex-shrink: 0; h2 { font-size: 18px; } p { overflow-wrap: anywhere; } > div { min-width: 0; } }
   .el-dialog.folderPermissionDialog .mobilePermissionTabs { display: flex; flex-shrink: 0; gap: 8px; padding: 10px 0; button { min-height: 44px; flex: 1; background: #f1f5f3; border: 0; border-radius: 10px; color: #44564c; } .active { background: #e8f4ef; color: #087854; font-weight: 600; } }
   .el-dialog.folderPermissionDialog .permissionWorkspace { overflow-y: auto !important; }
@@ -98,125 +95,19 @@
   .el-dialog.folderPermissionDialog .permissionDetailPane { width: 100%; min-width: 0; }
   .el-dialog.folderPermissionDialog .organizationPane { min-height: 280px !important; flex: 0 0 auto !important; max-height: 45dvh; }
   .el-dialog.folderPermissionDialog .organizationTree { min-height: 180px; overflow: auto; }
-  .el-dialog.folderPermissionDialog {
-    .el-dialog__body { padding: 10px 12px 0; }
-    .permissionWorkspace { margin-top: 0; }
-    .organizationPane .treeRow.member { flex-wrap: wrap; }
-    .organizationPane .treeRow.member .expandSpacer { display: none; }
-    .organizationPane .treeRow .treeLabel { min-width: 64px; }
-    .organizationPane .treeRow .treeLabel strong { font-size: 14px; }
-    .organizationPane .treeRow.department .departmentMemberToggle { margin: 0 0 0 auto; }
-    .organizationPane .treeRow.department .treeIcon { display: none; }
-    .organizationPane .treeRow .expandBtn { flex-basis: 36px; min-width: 36px; }
-    .organizationPane .treeRow .permissionBadge { min-height: 30px; }
-    .organizationPane .treeRow .permissionBadge, .organizationPane .treeRow .inheritedTag { white-space: nowrap; }
-    .mobilePermission-add .organizationPane { min-height: 330px !important; flex: 0 0 48dvh !important; max-height: 520px; }
-    .mobilePermission-add .permissionDetailPane { overflow: visible; }
-    .mobilePermission-add .treeLegend { font-size: 11px; }
-    .mobilePermission-add .organizationTree { min-height: 0; }
-    .mobilePermission-add .applicationSettings .el-checkbox { white-space: normal; }
-    .permissionHeader { padding-bottom: 8px; gap: 10px; }
-    .resourceIcon { flex: 0 0 36px; }
-    .closeBtn { flex: 0 0 44px; height: 44px; }
-    .mobilePermission-existing .permissionHeader p { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; font-size: 13px; }
-    .mobilePermissionTabs {
-      margin: 10px 0; padding: 4px; border-radius: 12px; gap: 4px;
-      background: var(--ui-surface-muted, #f1f5f3);
-      button { color: var(--ui-text-secondary, #52635c); background: transparent; font-size: 14px; }
-      button.active { background: var(--ui-surface, white); color: var(--ui-primary, #087854); box-shadow: 0 1px 4px #1436261a; }
-    }
-    .mobilePermission-existing {
-      .permissionWorkspace { border: 0; border-radius: 0; padding-bottom: env(safe-area-inset-bottom); }
-      .permissionDetailPane { display: flex; flex: 1 0 auto; min-height: 0; }
-      .detailSection.existingSection { padding: 0; min-height: 0; border: 0; }
-      .existingControls {
-        display: grid; grid-template-columns: minmax(0, 1fr) 86px; gap: 8px;
-        .existingSearch { grid-area: 1 / 1; min-width: 0; margin: 0; }
-        .detailTitle { grid-area: 1 / 2; }
-        .memberPageSize { width: 86px; }
-        .el-input__inner { height: 44px; line-height: 44px; border-radius: 10px; }
-        .el-input__icon { line-height: 44px; }
-        .permissionFilters { grid-column: 1 / -1; display: flex; flex-wrap: nowrap; gap: 3px; margin: 0; }
-        .permissionFilter {
-          display: flex; flex: 1; min-width: 0; min-height: 52px; flex-direction: column;
-          align-items: center; justify-content: center; gap: 3px; padding: 3px 0;
-          font-size: 12px; border: none; background: transparent; color: var(--ui-text-secondary, #61736a); border-radius: 10px;
-          span { margin: 0; font-size: 14px; font-weight: 600; opacity: 1; }
-          &.active { background: var(--ui-primary-soft, #e5f4ed); color: var(--ui-primary, #087854); font-weight: 600; }
-        }
-      }
-      .existingList { min-height: 0; max-height: none; flex: none; overflow: visible; border: 0; border-radius: 0; }
-      .existingHead { display: none; }
-      .existingRow {
-        display: grid; grid-template-columns: 34px minmax(0, 1fr) 88px; gap: 10px; padding: 8px 0; min-height: 64px; box-sizing: border-box;
-        .memberAvatar.small { margin: 0; width: 34px; height: 34px; font-size: 14px; }
-        .existingIdentity strong { font-size: 15px; font-weight: 500; }
-        .existingIdentity small { font-size: 12px; margin-top: 3px; }
-        .existingIdentity small:empty { display: none; }
-        .ownerRoleLabel { text-align: center; font-size: 13px; }
-        .mobileMemberRole {
-          min-height: 44px; border: none; border-radius: 10px; background: var(--ui-primary-soft, #edf7f2);
-          color: var(--ui-primary, #087854); font-size: 13px; white-space: nowrap;
-        }
-      }
-      .phonePager {
-        display: flex; align-items: center; justify-content: space-between; font-size: 13px;
-        border-top: 1px solid var(--ui-border, #e7ece9); padding: 4px 0;
-        button { padding: 0 10px; min-height: 44px; border: none; background: transparent; color: var(--ui-primary, #087854); font-size: 14px; }
-        button:disabled { opacity: .38; }
-      }
-    }
-    @media (min-height: 600px) {
-      .mobilePermission-existing {
-        .permissionDetailPane { flex: 1 0 240px; overflow: hidden; }
-        .detailSection.existingSection { flex: 1 1 0; }
-        .existingList { flex: 1 1 0; overflow-y: auto; overscroll-behavior: contain; }
-      }
-    }
-  }
-  .mobileActionSheet.permissionRoleSheet {
-    border-radius: 18px 18px 0 0; max-height: 85dvh; overflow-y: auto; box-sizing: border-box;
-    padding: 10px 16px calc(16px + env(safe-area-inset-bottom));
-    header { display: flex; align-items: center; justify-content: space-between; }
-    button { border: 0; min-height: 48px; min-width: 44px; padding: 8px 12px; background: transparent; border-radius: 10px; color: inherit; }
-    button:disabled { opacity: .45; }
-    header strong { min-width: 0; overflow-wrap: anywhere; font-size: 17px; }
-    p { margin: 0 0 12px; font-size: 13px; line-height: 1.6; color: var(--ui-text-secondary, #64736c); }
-    .roleChoice, .roleRemove { width: 100%; margin-top: 6px; font-size: 15px; }
-    .roleChoice { display: flex; align-items: center; justify-content: space-between; background: var(--ui-surface-muted, #f4f6f5); color: inherit; }
-    .roleChoice[aria-pressed="true"] { background: var(--ui-primary-soft, #e5f4ed); color: var(--ui-primary, #087854); font-weight: 600; }
-    .roleRemove { margin-top: 16px; color: #b43730; background: #fff1ef; }
-  }
+  .el-dialog.folderPermissionDialog .existingList { min-height: 0; max-height: none; overflow: visible; }
+  .el-dialog.folderPermissionDialog .existingHead { display: none; }
+  .el-dialog.folderPermissionDialog .existingRow { display: grid; grid-template-columns: 30px minmax(0, 1fr) 106px; gap: 8px; padding: 12px 0; }
+  .el-dialog.folderPermissionDialog .existingIdentity { min-width: 0; small { white-space: normal; overflow-wrap: anywhere; } }
+  .el-dialog.folderPermissionDialog .existingRow .removeBtn, .el-dialog.folderPermissionDialog .existingRow .transferBtn, .el-dialog.folderPermissionDialog .existingRow .ownerBadge { grid-column: 2 / -1; justify-self: end; min-height: 44px; }
+  .el-dialog.folderPermissionDialog .existingRow .removeBtn { width: auto; padding: 0 8px; }
+  .el-dialog.folderPermissionDialog .mobileMemberRole { min-height: 44px; border: 1px solid #dfeee5; border-radius: 22px; background: #f0f9f4; color: #087854; font-size: 12px; }
+  .el-dialog.folderPermissionDialog .permissionFilter { min-height: 44px; }
   .el-dialog.folderPermissionDialog .detailSection { padding: 12px 0; }
-  .el-dialog.folderPermissionDialog .el-dialog__footer { padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); }
-  .el-dialog.folderPermissionDialog .permissionFooter .footerHint { margin-right: 0; }
-  .el-dialog.folderPermissionDialog .treeToolbar .el-input__inner { height: 44px; font-size: 16px; }
-  .el-dialog.folderPermissionDialog .roleOptions .el-radio-button__inner small { white-space: normal; }
-  .el-dialog.folderPermissionDialog .permissionFooter .el-button { min-height: 44px; }
-  @media (max-height: 520px) {
-    .el-dialog.folderPermissionDialog .permissionDialogBody { overflow-y: auto; }
-    .el-dialog.folderPermissionDialog .permissionWorkspace { flex: 1 0 auto; overflow: visible !important; }
-    .el-dialog.folderPermissionDialog .permissionHeader { padding-bottom: 4px; }
-    .el-dialog.folderPermissionDialog .mobilePermissionTabs { margin: 4px 0; }
-  }
   .el-dialog.folderPermissionDialog .permissionFooter { display: flex; flex-direction: column; align-items: stretch; gap: 8px; .footerHint { max-width: 100%; } > span:last-child { display: flex; gap: 8px; .el-button { flex: 1; margin: 0; } } }
   .el-dialog.folderPermissionDialog .treeRow { min-height: 48px;  }
   .el-dialog.folderPermissionDialog .expandBtn { width: 44px; height: 44px; }
   .el-dialog.folderPermissionDialog .roleOptions { width: 100%; display: flex; .el-radio-button { flex: 1; min-width: 0; } .el-radio-button__inner { width: 100%; white-space: normal; min-height: 58px; } }
-}
-@media (min-width: 768px) and (max-width: 900px) {
-  .el-dialog.folderPermissionDialog {
-    .el-dialog__body { padding: 16px 22px 0; }
-    .mobilePermission-existing .existingControls .el-input__inner { font-size: 16px; }
-    .mobilePermission-existing .existingRow { grid-template-columns: 38px minmax(0, 1fr) 120px; padding: 9px 8px; }
-    .mobilePermission-existing .existingRow .ownerRoleLabel { width: auto; }
-    .organizationPane .treeRow.department .treeIcon { display: grid; }
-    .permissionFooter { flex-direction: row; align-items: center; }
-    .permissionFooter > span:last-child .el-button { min-width: 108px; min-height: 44px; }
-  }
-  .mobileActionSheet.permissionRoleSheet { max-width: 540px; margin: 0 auto; }
-}
-@media (max-width: 767px) {
   .container .editContainer .mindMapContainer { left: 0 !important; top: calc(56px + env(safe-area-inset-top)) !important; width: 100% !important; height: calc(100% - 124px - env(safe-area-inset-top) - env(safe-area-inset-bottom)) !important; border-radius: 0 !important; touch-action: none; }
   .container .toolbarContainer { position: fixed !important; inset: var(--mm-viewport-top, 0px) 0 auto !important; z-index: 31; height: 56px; padding-top: env(safe-area-inset-top); background: #fff; }
   .container .toolbar.dockShell { position: static; display: flex; width: 100%; height: 56px; padding: 0; gap: 0; }
