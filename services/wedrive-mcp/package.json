@@ -1,0 +1,21 @@
+{
+  "name": "mind-map-wedrive-mcp",
+  "private": true,
+  "version": "0.1.0",
+  "description": "WeCom WeDrive (企业微信微盘) read-only MCP server: space info, file list, file info, download and extract text.",
+  "license": "MIT",
+  "type": "module",
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "start": "node src/server.mjs",
+    "test": "node --test \"test/*.test.mjs\""
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.25.2",
+    "jszip": "^3.10.1",
+    "mammoth": "^1.8.0",
+    "pdf-parse": "^1.1.1",
+    "xlsx": "^0.18.5",
+    "zod": "^3.24.2"
+  }
+}
