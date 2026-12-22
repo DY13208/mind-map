@@ -1,6 +1,7 @@
 const { sendJson, readBody, safeRoomKey } = require('../storage')
 const { isAuthEnabled } = require('../auth')
 const roomAcl = require('../roomAcl')
+const { chineseName } = require('../leaveWorkflow/memberNames')
 const { inheritedMembers, withInheritanceTransaction } = require('./folderInheritance')
 
 async function listFolderMembersWithOwner(store, folderId) {
@@ -441,6 +442,7 @@ async function handleFileSystemApi(req, res, options = {}) {
       )
         .trim()
         .toLowerCase()
+      const displayName = String((userId && req.authUser && req.authUser.name) || '').trim()
       const listed = await fs.listRooms({
         q: url.searchParams.get('q') || url.searchParams.get('search') || '',
         folderId: url.searchParams.has('folderId')
@@ -451,7 +453,12 @@ async function handleFileSystemApi(req, res, options = {}) {
         limit: url.searchParams.get('limit') || 200,
         offset: url.searchParams.get('offset') || 0,
         cursor: url.searchParams.get('cursor') || '',
-        includeTeams: sharedParam === 'accessible',
+        includeTeams: sharedParam === 'accessible' || sharedParam === 'related',
+        relatedFolder: sharedParam === 'related' ? url.searchParams.get('relatedFolder') : null,
+        corpId: req.authUser && req.authUser.corpId,
+        relatedName: sharedParam === 'related'
+          ? chineseName(displayName) || displayName
+          : undefined,
         shared:
           sharedParam === '1' ||
           sharedParam === 'true' ||
@@ -462,6 +469,7 @@ async function handleFileSystemApi(req, res, options = {}) {
       sendJson(res, 200, {
         ok: true,
         list: listed.list,
+        relatedFolders: listed.relatedFolders,
         total: listed.total,
         limit: listed.limit,
         offset: listed.offset,

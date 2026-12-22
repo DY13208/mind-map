@@ -13,6 +13,7 @@ function wrapList(list, extra = {}) {
   const rows = list || []
   return {
     list: rows,
+    relatedFolders: extra.relatedFolders || [],
     total: extra.total != null ? extra.total : rows.length,
     limit: extra.limit != null ? extra.limit : rows.length,
     offset: extra.offset != null ? extra.offset : 0,
@@ -49,6 +50,10 @@ async function listRealRooms(filters = {}) {
   if (filters.limit != null) params.set('limit', String(filters.limit))
   if (filters.offset != null) params.set('offset', String(filters.offset))
   if (filters.cursor) params.set('cursor', filters.cursor)
+  if (filters.related) {
+    params.set('scope', 'related')
+    params.set('relatedFolder', filters.related)
+  }
   if (filters.shared) params.set('shared', '1')
   const query = params.toString()
   const data = await productRequest(`${listPath(filters)}${query ? `?${query}` : ''}`)
