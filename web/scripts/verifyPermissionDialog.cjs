@@ -38,12 +38,17 @@ async function main() {
   const walk = node => [node, ...(node.children || []).flatMap(walk)]
   const hasClass = name => walk(vm._render()).some(node => node.data?.staticClass === name)
   function checkPhoneTabs() {
-    const tabs = walk(vm._render()).find(node => node.data?.staticClass === 'mobilePermissionTabs')
-    const buttons = tabs.children.filter(node => node.tag === 'button')
-    assert.deepEqual(buttons.map(b => b.children[0].text), ['已有权限', '添加授权 · ' + vm.selectionCount])
-    buttons[1].data.on.click()
+    const click = name => walk(vm._render()).find(n => n.data?.staticClass === name).data.on.click()
+    assert.equal(hasClass('mobilePermissionTabs'), false)
+    assert.equal(hasClass('phoneFilter'), true)
+    click('phoneAdd')
     assert.equal(vm.mobilePermissionView, 'add')
-    buttons[0].data.on.click()
+    assert.equal(hasClass('phoneGrant'), true)
+    assert.equal(hasClass('detailSection previewSection'), false)
+    click('phoneSelected')
+    assert.equal(hasClass('detailSection previewSection'), false)
+    click('phoneSelected')
+    click('phoneBack')
     assert.equal(vm.mobilePermissionView, 'existing')
   }
   async function checkPhonePaging() {
@@ -96,7 +101,7 @@ async function main() {
   assert.equal(hasClass('permissionFooter'), false)
   assert.equal(hasClass('removeBtn'), false)
   vm.mobilePermissionView = 'add'
-  assert.equal(hasClass('permissionFooter'), true)
+  assert.equal(hasClass('phoneGrant'), true)
   vm.mobilePermissionView = 'existing'
   vm.$props.resourceType = 'room'
   assert.equal(vm.resourceDescription, '')
@@ -145,12 +150,42 @@ async function main() {
       (node.children || []).map(findRow).find(Boolean)
     const treeRow = findRow(vm._render())
     const boxes = treeRow.children.filter(node => node.tag === 'el-checkbox')
-    assert.equal(boxes.length, 2)
+    assert.equal(boxes.length, vm.usePhoneLayout ? 1 : 2)
     for (const box of boxes) {
       assert.equal(box.data.attrs.value, checked)
       assert.equal(box.data.attrs.indeterminate, partial)
     }
   }
+  // Navigate a mixed group with its own members and two deeper levels.
+  const phone = new C({propsData:{visible:false,folder:{id:'folder'}}})
+  assert.equal(phone.treeRowStyle(10).paddingLeft, 'min(190px, 16%, 96px)')
+  phone.isMobileViewport = true
+  assert.equal(phone.treeRowStyle(10).paddingLeft, 'min(160px, 12%, 48px)')
+  phone.departmentOptions = [...vm.departmentOptions,
+    {id:'3',parentId:'2',name:'设计组'}, {id:'4',parentId:'3',name:'视觉小组'}]
+  phone.mobilePermissionView = 'add'
+  await phone.openPhoneDepartment('1')
+  await phone.toggleRow(phone.visibleRows.find(r => r.type === 'member' && r.level === phone.phonePath.length), true)
+  await phone.openPhoneDepartment('2')
+  assert.deepEqual(phone.visibleRows.filter(r=>r.type==='department').map(d=>d.id), ['1','2','3'])
+  assert.equal(phone.visibleRows.filter(r=>r.type==='member' && r.level===2).length,12)
+  await phone.toggleRow(phone.visibleRows.find(r => r.type === 'member' && r.level === phone.phonePath.length), true)
+  assert.equal(phone.selectionCount,2)
+  phone.query='视觉'
+  assert.deepEqual(phone.visibleRows.map(d=>d.id), ['4'])
+  await phone.openPhoneDepartment('4')
+  assert.equal(phone.query,'')
+  assert.deepEqual(phone.phonePath.map(d=>d.id), ['1','2','3','4'])
+  assert.equal(phone.visibleRows.filter(r=>r.level===4).length,0)
+  await phone.phoneBack()
+  assert.equal(phone.phoneDepartment.id,'3')
+  await phone.openPhoneDepartment('1')
+  assert.equal(phone.isRowSelected(phone.visibleRows.find(r => r.type === 'member' && r.level === phone.phonePath.length)),true)
+  assert.equal(phone.isDepartmentPartial('2'),true)
+  await phone.phoneBack()
+  assert.equal(phone.mobilePermissionView,'existing')
+  assert.equal(phone.selectionCount,2)
+  phone.$destroy()
   const parent = { type: 'department', id: '1' }
   const child = { type: 'department', id: '2' }
   vm.clearSelection()
@@ -223,16 +258,21 @@ async function main() {
   vm.departmentOptions.push({ id: '3', parentId: '1', name: '空部门' })
   vm.loadedDepartmentIds.push('3')
   vm.$set(vm.departmentTotals, '3', 0)
-  // The phone "添加授权" tab and the tablet/desktop layout use the same tree.
+  // The phone shows children of the current department, desktop keeps its tree.
   for (const mobile of [true, false]) {
     vm.isMobileViewport = mobile
     vm.mobilePermissionView = mobile ? 'add' : 'existing'
     await vm.toggleRow(parent, true)
-    checkBoxes('1', true, false)
+    if (mobile) {
+      assert.equal(vm.phoneDepartment.id, '1')
+      assert.deepEqual(vm.visibleRows.filter(r=>r.type==='department').map(d=>d.id), ['1','2','3'])
+      assert.equal(vm.areDepartmentMembersSelected('1'), true)
+    } else checkBoxes('1', true, false)
     checkBoxes('2', true, false)
     checkBoxes('3', true, false)
     await vm.toggleDepartmentMembers('3', false)
-    checkBoxes('1', false, true)
+    if (mobile) assert.equal(vm.isDepartmentPartial('1'), true)
+    else checkBoxes('1', false, true)
     checkBoxes('3', false, false)
     vm.clearSelection()
   }
@@ -326,6 +366,7 @@ async function main() {
   const inherited = normalizeMemberDto({user_id:'inherited',role:'viewer',folder_role:'viewer',direct_role:null})
   assert.equal(vm.isInheritedOnly(inherited),true)
   assert.equal(vm.memberSourceLabel(inherited),'继承自文件夹')
+  assert.equal(vm.memberSourceLabel({...inherited, directRole:'editor'}), '本图单独授权 · 同时继承文件夹权限')
   assert.equal(vm.isInheritedOnly(normalizeMemberDto({...inherited,acl_v2:true,override_role:'editor'})),false)
   await vm.updateRole(vm.members[0],'Inherit')
   assert.equal(patchCount,1,'UI rejects obsolete inheritance requests')
@@ -333,6 +374,29 @@ async function main() {
   await vm.remove(vm.members[0])
   assert.equal(vm.members.length,0)
   assert.match(messages.pop(),/已移除.*访问权限/)
+  vm.isMobileViewport = true
+  vm.clearSelection()
+  vm.mobilePermissionView = 'add'
+  const clickRow = {target:{closest:() => null}}
+  await vm.onPhoneTreeClick(row, clickRow)
+  assert.equal(vm.isRowSelected(row), true)
+  await vm.onPhoneTreeClick(row, {target:{closest:() => true}})
+  assert.equal(vm.isRowSelected(row), true)
+  vm.cancelPhoneSelection()
+  assert.equal(vm.selectionCount, 0)
+  assert.equal(vm.mobilePermissionView, 'existing')
+  vm.mobilePermissionView = 'add'
+  await vm.onPhoneTreeClick(row, clickRow)
+  let grants = 0
+  setProductHttp(async (url, options={}) => {
+    if (options.method === 'POST') { grants++; return patched }
+    return {list:[patched]}
+  })
+  await vm.grantSelected()
+  assert.equal(grants, 1)
+  assert.equal(vm.selectionCount, 0)
+  assert.equal(vm.mobilePermissionView, 'existing')
+  assert.match(messages.pop(),/权限已更新/)
   const template=compiler.parseComponent(fs.readFileSync(path.join(root,'src/pages/Edit/components/CooperateDialog.vue'),'utf8')).template.content
   assert.deepEqual(compiler.compile(template).errors,[])
   assert.match(template,/<ShareFolderDialog/)

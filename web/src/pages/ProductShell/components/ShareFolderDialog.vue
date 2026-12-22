@@ -9,7 +9,28 @@
     :show-close="false"
   >
     <div v-loading="loading || busy" :class="['permissionDialogBody', 'mobilePermission-' + mobilePermissionView, { phonePermissions: usePhoneLayout, filePermissions: isFileDialog }]">
-      <header class="permissionHeader">
+      <header v-if="usePhoneLayout" class="phoneHeading">
+        <div class="phoneTop">
+          <template v-if="mobilePermissionView === 'existing'">
+            <span class="phonePath"><i :class="isRoom ? 'el-icon-share' : 'el-icon-folder-opened'" /> {{ resourceName }}</span>
+            <button class="phoneClose" type="button" aria-label="关闭" @click="shown = false"><i class="el-icon-close" /></button>
+          </template>
+          <template v-else>
+            <button class="phoneBack" type="button" :aria-label="query || phonePath.length > 1 ? '返回上一级' : '返回权限列表'" @click="phoneBack"><i class="el-icon-arrow-left" /></button>
+            <button class="phoneCancel" type="button" :disabled="busy" @click="cancelPhoneSelection">取消</button>
+          </template>
+        </div>
+        <div class="phoneTitle">
+          <h2>{{ mobilePermissionView === 'existing' ? resourceTitle : '添加成员' }}</h2>
+          <button v-if="!readOnly && mobilePermissionView === 'existing'" class="phoneAdd" type="button" aria-label="添加成员" @click="mobilePermissionView = 'add'">
+            <svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+              <circle cx="9" cy="7" r="4"/><path d="M2 21v-2a7 5 0 0 1 14 0v2H2M19 7v6m-3-3h6"/>
+            </svg>
+            <span v-if="selectionCount">{{ selectionCount }}</span>
+          </button>
+        </div>
+      </header>
+      <header v-else class="permissionHeader">
         <div :class="['resourceIcon', { room: isRoom, team: isTeam }]">
           <i
             :class="
@@ -39,13 +60,13 @@
           ×
         </button>
       </header>
-      <nav class="mobilePermissionTabs" aria-label="权限工作视图">
+      <nav v-if="!usePhoneLayout" class="mobilePermissionTabs" aria-label="权限工作视图">
         <button :class="{ active: mobilePermissionView === 'existing' }" @click="mobilePermissionView = 'existing'">已有权限</button>
         <button v-if="!readOnly" :class="{ active: mobilePermissionView === 'add' }" @click="mobilePermissionView = 'add'">添加授权 · {{ selectionCount }}</button>
       </nav>
       <div class="permissionWorkspace">
         <section v-if="!readOnly" class="organizationPane" aria-label="组织成员选择">
-          <div class="paneHeader">
+          <div v-if="!usePhoneLayout" class="paneHeader">
             <div>
               <h3>选择部门与成员</h3>
               <span v-if="isFileDialog && !usePhoneLayout">{{ departmentOptions.length }} 个部门<template v-if="contactTotal !== null"> · {{ contactTotal }} 人</template></span>
@@ -68,43 +89,56 @@
               placeholder="搜索部门或成员"
             />
           </div>
-          <div v-loading="searching" class="organizationTree" role="tree">
+          <nav v-if="usePhoneLayout" ref="phoneCrumbs" class="phoneCrumbs" aria-label="部门路径">
+            <span v-if="query">搜索结果</span>
+            <template v-else>
+              <button v-for="(part, index) in phonePath" :key="part.id" type="button"
+                :aria-current="index === phonePath.length - 1 ? 'location' : null"
+                @click="openPhoneDepartment(part.id)">
+                <i v-if="index" class="el-icon-arrow-right" aria-hidden="true" />{{ part.name }}
+              </button>
+            </template>
+          </nav>
+          <div ref="directoryList" v-loading="searching" class="organizationTree" role="tree">
             <div
               v-for="row in visibleRows"
               :key="row.key"
-              :class="['treeRow', row.type, { selected: isRowSelected(row), authorized: !!rowPermission(row) }]"
-              :style="{ paddingLeft: `${usePhoneLayout ? Math.min(4 + row.level * 12, 40) : isMobileViewport ? Math.min(10 + row.level * 14, 66) : 10 + row.level * 18}px` }"
+              :class="['treeRow', row.type, { currentDept: usePhoneLayout && row.type === 'department' && row.id === activePhoneDepartmentId, selected: isRowSelected(row), authorized: !!rowPermission(row) }]"
+              :style="treeRowStyle(row.level)"
               role="treeitem"
+              :aria-level="row.level + 1"
+              :aria-expanded="row.type === 'department' ? treeExpandedIds.includes(row.id) : null"
+              @click="onPhoneTreeClick(row, $event)"
             >
               <button
                 v-if="row.type === 'department' && row.hasChildren"
                 class="expandBtn"
                 type="button"
                 :aria-label="
-                  expandedDepartments.includes(row.id) ? '收起部门' : '展开部门'
+                  treeExpandedIds.includes(row.id) ? '收起部门' : '展开部门'
                 "
-                @click="toggleDepartment(row.id)"
+                @click="usePhoneLayout ? togglePhoneDepartment(row.id) : toggleDepartment(row.id)"
               >
                 <i
                   :class="
-                    expandedDepartments.includes(row.id)
+                    treeExpandedIds.includes(row.id)
                       ? 'el-icon-arrow-down'
                       : 'el-icon-arrow-right'
                   "
                 /></button
               ><span v-else class="expandSpacer" />
               <el-checkbox
-                :value="isRowSelected(row)"
+                :value="usePhoneLayout && row.type === 'department' ? areDepartmentMembersSelected(row.id) : isRowSelected(row)"
                 :disabled="selectingMembers || (row.type === 'member' && isOwnerMember(row.contact))"
                 :aria-label="`选择${row.name}`"
                 :indeterminate="
-                  row.type === 'department' && autoSelectMembers && isDepartmentPartial(row.id)
+                  row.type === 'department' && (usePhoneLayout || autoSelectMembers) && isDepartmentPartial(row.id)
                 "
-                @change="toggleRow(row, $event)"
+                @change="usePhoneLayout && row.type === 'department' ? toggleDepartmentMembers(row.id, $event) : toggleRow(row, $event)"
               />
               <span v-if="row.type === 'department'" class="treeIcon"
                 ><i class="el-icon-office-building"/></span
-              ><span v-else class="memberAvatar">{{
+              ><el-avatar v-else-if="usePhoneLayout" class="memberAvatar" :size="34" :src="phoneAvatar(row.contact)">{{ avatarText(row.contact) }}</el-avatar><span v-else class="memberAvatar">{{
                 avatarText(row.contact)
               }}</span>
               <span class="treeLabel"
@@ -117,14 +151,14 @@
                 }}</small></span
               >
               <button
-                v-if="rowPermission(row)"
+                v-if="(!usePhoneLayout || row.type === 'member') && rowPermission(row)"
                 type="button"
                 :class="['permissionBadge', rowPermission(row).tone]"
                 :aria-label="`${row.name}已有权限：${rowPermission(row).label}`"
                 @click="inspectRowPermission(row)"
               ><i class="el-icon-check" />{{ rowPermission(row).label }}</button>
               <el-checkbox
-                v-if="row.type === 'department'"
+                v-if="!usePhoneLayout && row.type === 'department'"
                 class="departmentMemberToggle"
                 :value="areDepartmentMembersSelected(row.id)"
                 :indeterminate="isDepartmentPartial(row.id)"
@@ -145,9 +179,9 @@
               }}</span>
             </div>
           </div>
-          <div class="treeLegend"><span><i class="el-icon-check" /> 徽标表示已有权限</span><span>勾选表示本次授权对象</span></div>
+          <div v-if="!usePhoneLayout" class="treeLegend"><span><i class="el-icon-check" /> 徽标表示已有权限</span><span>勾选表示本次授权对象</span></div>
         </section>
-        <aside class="permissionDetailPane" aria-label="授权设置与预览">
+        <aside v-show="!usePhoneLayout || mobilePermissionView === 'existing' || phoneDetails" class="permissionDetailPane" aria-label="授权设置与预览">
           <section v-if="!readOnly" class="detailSection selectedSection">
             <div class="detailTitle">
               <h3>已选对象 <span class="selectionCount">{{ selectionCount }}</span></h3>
@@ -189,7 +223,7 @@
               <i class="el-icon-user" /><span>选择部门或成员后，在此确认本次授权对象</span>
             </div>
           </section>
-          <section v-if="!readOnly" class="detailSection">
+          <section v-if="!readOnly && !usePhoneLayout" class="detailSection">
             <h3>{{ isRoom ? '本次单独授权' : '本次授权的目标权限' }}</h3>
             <el-radio-group v-model="role" class="roleOptions">
               <el-radio-button
@@ -202,7 +236,7 @@
               >
             </el-radio-group>
           </section>
-          <section v-if="!readOnly" class="detailSection previewSection">
+          <section v-if="!readOnly && !usePhoneLayout" class="detailSection previewSection">
             <h3>授权范围</h3>
             <div class="applicationSettings">
               <el-checkbox v-model="autoSelectMembers" :disabled="selectingMembers"
@@ -249,7 +283,14 @@
                 </el-select>
               </div>
             </div>
-            <div class="permissionFilters" role="tablist" aria-label="按权限筛选">
+            <label v-if="usePhoneLayout" class="phoneFilter">
+              <span>{{ roleFilter ? roleLabel(roleFilter) : '全部成员' }}</span>
+              <span>{{ filteredMembers.length }}</span><i class="el-icon-arrow-down" />
+              <select v-model="roleFilter" aria-label="按权限筛选">
+                <option v-for="f in roleFilters" :key="f.value" :value="f.value">{{ f.value ? f.label : '全部成员' }} · {{ f.count }}</option>
+              </select>
+            </label>
+            <div v-else class="permissionFilters" role="tablist" aria-label="按权限筛选">
               <button v-for="filter in roleFilters" :key="filter.value" type="button"
                 role="tab" :aria-selected="roleFilter === filter.value"
                 :class="['permissionFilter', { active: roleFilter === filter.value }]"
@@ -262,7 +303,7 @@
                 size="mini"
                 prefix-icon="el-icon-search"
                 clearable
-                placeholder="搜索已有权限成员"
+                :placeholder="usePhoneLayout ? '搜索成员' : '搜索已有权限成员'"
               />
             </div>
             <div ref="existingList" class="existingList">
@@ -274,9 +315,9 @@
                 :key="member.id"
                 class="existingRow"
               >
-                <span class="memberAvatar small">{{ avatarText(member) }}</span
+                <el-avatar v-if="usePhoneLayout" :key="member.avatar" class="memberAvatar small" :size="46" :src="phoneAvatar(member)">{{ avatarText(member) }}</el-avatar><span v-else class="memberAvatar small">{{ avatarText(member) }}</span
                 ><span class="existingIdentity"
-                  ><strong>{{ member.name || member.id }}</strong
+                  ><strong>{{ member.name || member.id }} <svg v-if="usePhoneLayout && isOwnerRole(member.role)" width="16" height="15" viewBox="0 0 20 18" fill="#dca338" aria-label="所有者"><path d="M1 4l5 4 4-7 4 7 5-4-2 10H3zM3 15h14v2H3z"/></svg></strong
                   ><small v-if="usePhoneLayout && isOwnerRole(member.role)">{{ showPhoneTransfer ? '所有者' : '' }}</small>
                   <small v-else-if="usePhoneLayout && isRoom">{{ memberSourceLabel(member) }}</small>
                   <small v-else-if="!usePhoneLayout || member.department">{{ member.department || '成员' }}<template v-if="memberSourceLabel(member)"> · {{ memberSourceLabel(member) }}</template></small></span
@@ -426,7 +467,24 @@
         >
       </span>
     </el-dialog>
-    <span v-if="!readOnly && (!usePhoneLayout || mobilePermissionView === 'add')" slot="footer" class="permissionFooter"
+    <div v-if="usePhoneLayout && !readOnly && mobilePermissionView === 'add'" slot="footer" class="phoneGrant">
+      <div class="phoneSummary">
+        <button type="button" class="phoneSelected" :aria-expanded="phoneDetails" @click="phoneDetails = !phoneDetails">
+          <span v-for="item in selectedEntities.slice(0, 2)" :key="item.key" class="phoneInitial">{{ avatarText(item) }}</span>
+          已选 {{ selectionCount }}{{ displayedDepartmentIds.length ? ' 项' : ' 人' }}
+          <i :class="phoneDetails ? 'el-icon-arrow-down' : 'el-icon-arrow-up'" />
+        </button>
+        <label class="phoneRole"><i class="el-icon-edit" />{{ roleLabel(role) }}<i class="el-icon-arrow-down" />
+          <select v-model="role" aria-label="本次授权权限">
+            <option v-for="option in roleOptions" :key="option.value" :value="option.value" :disabled="option.disabled">{{ option.title }}</option>
+          </select>
+        </label>
+      </div>
+      <button type="button" class="phoneConfirm" :disabled="!selectionCount || loadFailed || selectingMembers || busy || loading" @click="grantSelected">
+        {{ loadFailed ? '加载失败，请重新打开' : busy ? '正在保存…' : selectingMembers ? '正在选择…' : '确认授权' }}
+      </button>
+    </div>
+    <span v-if="!readOnly && !usePhoneLayout" slot="footer" class="permissionFooter"
       ><span class="footerHint"
         ><i class="el-icon-success" /> {{ loadFailed ? '加载失败，请关闭后重试' : isFolderManager ? '可管理人员可新增可查看、可编辑；可管理仍仅限所有者' : '勾选授权保存后生效；列表修改即时生效' }}</span
       ><span
@@ -473,6 +531,9 @@ export default {
   },
   data: () => ({
     mobilePermissionView: 'existing',
+    phoneDetails: false,
+    phoneDepartmentId: '',
+    phoneRootCollapsed: false,
     mobileRoleMember: null,
     members: [],
     contactTotal: null,
@@ -741,6 +802,33 @@ export default {
         return map
       }, {})
     },
+    phoneRoots() {
+      return this.departmentOptions.filter(item => !this.departmentMap[item.parentId] || item.parentId === '0')
+    },
+    phoneDepartment() {
+      return this.departmentMap[this.phoneDepartmentId] || (this.phoneRoots.length === 1 ? this.phoneRoots[0] : null)
+    },
+    phonePath() {
+      const path = []
+      const seen = new Set()
+      let current = this.phoneDepartment
+      while (current && !seen.has(current.id)) {
+        seen.add(current.id)
+        path.unshift(current)
+        current = this.departmentMap[current.parentId]
+      }
+      if (this.phoneRoots.length !== 1) path.unshift({ id: '', name: '组织架构' })
+      return path
+    },
+    treeExpandedIds() {
+      if (!this.usePhoneLayout) return this.expandedDepartments
+      if (this.query || this.phoneRootCollapsed) return []
+      return this.phonePath.map(part => part.id).filter(Boolean)
+    },
+    activePhoneDepartmentId() {
+      return this.usePhoneLayout && this.mobilePermissionView === 'add' && !this.phoneRootCollapsed && !this.query &&
+        this.phoneDepartment ? this.phoneDepartment.id : ''
+    },
     visibleRows() {
       const term = this.query.toLowerCase()
       if (term)
@@ -778,7 +866,7 @@ export default {
               level,
               hasChildren: true
             })
-            if (this.expandedDepartments.includes(department.id)) {
+            if (this.treeExpandedIds.includes(department.id)) {
               people.forEach(contact =>
                 rows.push({
                   id: contact.userId || contact.id,
@@ -807,7 +895,7 @@ export default {
             level: 0,
             hasChildren: true
           })
-          if (this.expandedDepartments.includes(root.id)) {
+          if (this.treeExpandedIds.includes(root.id)) {
             const contacts = this.contactsByDepartment[root.id] || []
             contacts.forEach(contact =>
               rows.push({
@@ -885,7 +973,14 @@ export default {
     },
     page() { this.resetMemberScroll() },
     roleFilter() { this.page = 1; this.resetMemberScroll() },
+    activePhoneDepartmentId(id) {
+      if (id) {
+        this.loadDepartmentContacts(id)
+        this.resetPhoneDirectory()
+      }
+    },
     query() {
+      if (this.usePhoneLayout) this.resetPhoneDirectory()
       this.searchContacts()
     },
     memberQuery() {
@@ -917,6 +1012,62 @@ export default {
     if (this.visible) this.resetAndLoad()
   },
   methods: {
+    treeRowStyle(level) {
+      if (this.usePhoneLayout) return { paddingLeft: 'min(' + level * 16 + 'px, 12%, 48px)' }
+      if (this.isMobileViewport) return { paddingLeft: Math.min(10 + level * 14, 66) + 'px' }
+      const indent = 10 + level * 18
+      // Reserve space for the permission column even in deeply nested directories.
+      return { paddingLeft: this.isFileDialog ? 'min(' + indent + 'px, 16%, 96px)' : indent + 'px' }
+    },
+    resetPhoneDirectory() {
+      this.$nextTick(() => {
+        const { phoneCrumbs, directoryList } = this.$refs
+        if (directoryList) {
+          const active = directoryList.querySelector('.currentDept')
+          directoryList.scrollTop = active ? active.offsetTop : 0
+        }
+        if (phoneCrumbs) phoneCrumbs.scrollLeft = phoneCrumbs.scrollWidth
+      })
+    },
+    togglePhoneDepartment(id) {
+      if (!this.treeExpandedIds.includes(id)) return this.openPhoneDepartment(id)
+      const parent = this.departmentMap[this.departmentMap[id].parentId]
+      if (parent || this.phoneRoots.length > 1) return this.openPhoneDepartment(parent ? parent.id : '')
+      this.phoneRootCollapsed = true
+      this.resetPhoneDirectory()
+    },
+    openPhoneDepartment(id) {
+      this.phoneRootCollapsed = false
+      this.query = ''
+      this.phoneDepartmentId = id
+      this.phoneDetails = false
+      this.resetPhoneDirectory()
+      if (id) return this.loadDepartmentContacts(id)
+    },
+    phoneBack() {
+      if (this.query) { this.query = ''; return }
+      if (this.phonePath.length > 1) return this.openPhoneDepartment(this.phonePath[this.phonePath.length - 2].id)
+      this.mobilePermissionView = 'existing'
+    },
+    onPhoneTreeClick(row, event) {
+      if (!this.usePhoneLayout || this.selectingMembers || this.busy ||
+          event.target.closest('button, label, input, .el-checkbox')) return
+      if (row.type === 'department') return this.togglePhoneDepartment(row.id)
+      return this.toggleRow(row, !this.isRowSelected(row))
+    },
+    phoneAvatar(item) {
+      const url = item.avatarUrl || item.avatar || ''
+      return /^https?:\/\/|^\/[^/]/i.test(url) ? url : ''
+    },
+    cancelPhoneSelection() {
+      this.clearSelection()
+      this.query = ''
+      this.role = this.defaultRole
+      this.phoneDetails = false
+      this.phoneDepartmentId = ''
+      this.phoneRootCollapsed = false
+      this.mobilePermissionView = 'existing'
+    },
     resetMemberScroll() {
       if (this.isFileDialog && this.$refs.existingList) this.$refs.existingList.scrollTop = 0
     },
@@ -943,6 +1094,9 @@ export default {
     },
     async resetAndLoad() {
       const version = ++this.loadVersion
+      this.phoneDetails = false
+      this.phoneDepartmentId = ''
+      this.phoneRootCollapsed = false
       this.loadFailed = false
       this.members = []
       this.contactTotal = null
@@ -1456,6 +1610,16 @@ export default {
         await this.loadMembers()
         if (version !== this.loadVersion) return
         this.clearSelection()
+        if (this.usePhoneLayout) {
+          this.mobilePermissionView = 'existing'
+          this.phoneDetails = false
+          this.phoneDepartmentId = ''
+          this.phoneRootCollapsed = false
+          this.query = ''
+          this.roleFilter = ''
+          this.memberQuery = ''
+          this.page = 1
+        }
         this.$emit('changed')
         if (result && result.changed === 0) this.$message.info('所选成员权限已一致，无需变更')
         else this.$message.success(`${this.resourceLabel}权限已更新`)
@@ -2474,15 +2638,6 @@ button:focus-visible { outline: 2px solid #087854; outline-offset: 2px; }
       overflow-y: auto;
     }
     .detailSection { padding: 12px 10px; }
-    .treeRow .treeLabel { min-width: 72px; }
-    .treeLabel strong, .treeLabel small {
-      max-width: 100%;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .treeRow.member { flex-wrap: wrap; }
-    .treeRow .departmentMemberToggle { margin-left: auto; padding-left: 6px; }
     .existingSection .existingHead, .existingSection .existingRow {
       gap: 5px;
       padding-left: 6px;
@@ -2491,7 +2646,57 @@ button:focus-visible { outline: 2px solid #087854; outline-offset: 2px; }
   }
 }
 @media (min-width: 768px) {
+  @container (max-width: 400px) {
+    .el-dialog.folderPermissionDialog .filePermissions .organizationTree .treeRow.department.authorized {
+      .permissionBadge { max-width: 6.5em; }
+      .departmentMemberToggle {
+        display: flex;
+        align-items: center;
+        .el-checkbox__label { width: 3em; white-space: normal; line-height: 1.3; }
+      }
+    }
+  }
+}
+@media (min-width: 768px) {
   .el-dialog.folderPermissionDialog .filePermissions {
+    .organizationTree { container-type: inline-size; }
+    .organizationTree .treeRow {
+      display: grid;
+      grid-template-columns: 22px 22px 34px minmax(0, 1fr) max-content;
+      padding-right: 8px;
+      box-sizing: border-box;
+      > .el-checkbox { margin: 0; }
+      .treeIcon, .memberAvatar { margin: 0; }
+      .treeLabel { min-width: 0; margin: 0 6px 0 0; }
+      .treeLabel strong, .treeLabel small {
+        max-width: 100%;
+        white-space: normal;
+        overflow-wrap: anywhere;
+        line-height: 1.4;
+      }
+      .permissionBadge, .departmentMemberToggle, .inheritedTag {
+        grid-column: 5;
+        justify-self: end;
+        white-space: nowrap;
+        margin: 0;
+      }
+      .permissionBadge { min-height: 24px; }
+      &.department {
+        grid-template-columns: 22px 22px 34px minmax(0, 1fr) max-content max-content;
+        .permissionBadge {
+          grid-row: 1;
+          max-width: 9em;
+          white-space: normal;
+          line-height: 1.4;
+        }
+        .departmentMemberToggle {
+          grid-column: 6;
+          grid-row: 1;
+          margin-left: 8px;
+        }
+      }
+      &.member.authorized .inheritedTag { grid-row: 2; margin-bottom: 4px; }
+    }
     .existingSection .permissionFilters { margin-top: 0; }
     .existingList { overflow-x: hidden; overflow-y: auto; }
     .existingHead, .existingRow {
@@ -2512,20 +2717,103 @@ button:focus-visible { outline: 2px solid #087854; outline-offset: 2px; }
   }
 }
 @media (max-width: 767px) {
+  .el-dialog.folderPermissionDialog:has(.phonePermissions) {
+    border-radius: 24px;
+    .el-dialog__body { padding: 12px 18px 0; }
+    .el-dialog__footer { padding: 8px 18px max(14px, env(safe-area-inset-bottom)); }
+  }
+  .el-dialog.folderPermissionDialog {
+    .phonePermissions, .phoneGrant {
+      --sheet-accent: var(--ui-primary, #087854);
+      --sheet-quiet: var(--ui-text-secondary, #67776f);
+      --sheet-fill: var(--ui-bg-muted, #f1f5f3);
+      --sheet-line: var(--ui-border, #e5ece8);
+    }
+    .phoneRole, .phoneFilter {
+      position: relative; display: inline-flex; align-items: center; gap: 8px;
+      font-size: 15px; min-height: 42px; cursor: pointer;
+      select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+      &:focus-within { outline: 2px solid var(--sheet-accent); border-radius: 8px; }
+    }
+    .phoneGrant { padding: 0; text-align: left; color: var(--ui-text, #17261f); }
+    .phoneSummary, .phoneSelected { display: flex; align-items: center; }
+    .phoneSummary { justify-content: space-between; gap: 4px; margin-bottom: 10px; }
+    .phoneSelected { background: transparent; border: 0; font-size: 15px; color: inherit; padding: 0; min-height: 44px; gap: 4px; }
+    .phoneInitial { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 50%; background: #dcefe6; color: #086648; box-shadow: 0 0 0 2px white; }
+    .phoneInitial + .phoneInitial { margin-left: -12px; margin-right: 5px; background: #e6ebfa; color: #405885; }
+    .phoneRole { background: var(--sheet-fill); padding: 0 12px; border-radius: 13px; }
+    .phoneConfirm { width: 100%; min-height: 50px; background: var(--sheet-accent); color: white; border: 0; border-radius: 15px; font-size: 17px; font-weight: 600; }
+    .phoneConfirm:disabled { opacity: .48; }
+  }
   .el-dialog.folderPermissionDialog .phonePermissions {
-    .permissionHeader { gap: 8px; padding-bottom: 8px; }
-    .resourceIcon { display: none; }
-    .permissionHeader > div:nth-child(2) { flex: 1; min-width: 0; }
-    .permissionHeader p { font-size: 15px; line-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .mobilePermissionTabs button { min-height: 48px; font-size: 15px; }
-    .closeBtn { flex: 0 0 44px; height: 44px; }
-    .permissionWorkspace { margin-top: 0; }
-    .treeRow { flex-wrap: wrap; }
-    .treeRow .el-checkbox { margin-right: 0; min-height: 44px; min-width: 44px; display: inline-flex; align-items: center; justify-content: center; }
-    .treeRow .treeLabel { min-width: 64px; }
-    .treeLabel strong, .treeLabel small { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .treeRow .expandSpacer, .treeRow .treeIcon { display: none; }
-    .treeRow .departmentMemberToggle { margin: 0 0 0 auto; }
+    .phoneHeading { flex: none; padding-bottom: 12px; }
+    .phoneGrant button, .treeRow, .phoneHeading button { cursor: pointer; }
+    .phoneTop, .phoneTitle { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .phoneHeading button { color: inherit; border: 0; display: grid; place-items: center; padding: 0; background: transparent; min-height: 40px; min-width: 40px; font-size: 16px; }
+    .phonePath { color: var(--sheet-quiet); font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .phonePath i { margin-right: 4px; }
+    .phoneTitle { margin-top: 10px; min-height: 44px; }
+    .phoneTitle h2 { font-size: 27px; line-height: 1.25; margin: 0; color: inherit; }
+    .phoneTop .phoneBack, .phoneTop .phoneClose { border-radius: 50%; background: var(--sheet-fill); font-size: 20px; }
+    .phoneTitle .phoneAdd { background: var(--sheet-accent); color: white; width: 44px; height: 44px; border-radius: 50%; position: relative; }
+    .phoneAdd span { position: absolute; right: -4px; top: -5px; padding: 2px 5px; border-radius: 12px; background: #d9f2e6; color: #075941; font-size: 12px; font-weight: 600; }
+    .permissionWorkspace { margin-top: 0; border: 0; }
+    .treeToolbar, .existingSearch {
+      padding: 0; border: 0;
+      .el-input__inner { height: 46px; font-size: 16px; border-radius: 16px; border: 1px solid transparent; background: var(--sheet-fill); padding-left: 40px; }
+      .el-input__inner:focus { border-color: var(--sheet-accent); }
+      .el-input__prefix { left: 9px; }
+      .el-input__icon { font-size: 18px; color: var(--sheet-quiet); line-height: 46px; }
+    }
+    .phoneCrumbs {
+      display: flex; flex: none; overflow-x: auto; white-space: nowrap; align-items: center;
+      height: 49px; gap: 8px; color: var(--sheet-quiet); scrollbar-width: none;
+      &::-webkit-scrollbar { display: none; }
+      button { flex: none; font-size: 15px; color: inherit; padding: 0; background: transparent; border: none; height: 44px; cursor: pointer; }
+      i { font-size: 12px; color: var(--sheet-quiet); margin-right: 8px; }
+      [aria-current] { color: var(--sheet-accent); font-weight: 600; }
+    }
+    .memberAvatar, .existingRow .memberAvatar.small { display: inline-grid; place-items: center; margin: 0; font-size: 17px; line-height: 1; background: #e1f1e9; color: #087854; flex: none; }
+    .memberAvatar img { width: 100%; height: 100%; object-fit: cover; }
+    &.mobilePermission-add {
+      .organizationPane { flex: 1 1 0 !important; min-height: 156px !important; max-height: none; border: 0; background: transparent; }
+      .permissionDetailPane { flex: 0 0 auto; max-height: 32dvh; overflow-y: auto; border-top: 1px solid var(--sheet-line); }
+      .detailSection { padding: 8px 0; }
+      .organizationTree { position: relative; min-height: 0; padding: 0 5px 0 0; overflow-anchor: none; }
+      .treeRow {
+        display: grid;
+        grid-template-columns: 28px 36px 38px minmax(0, 1fr) max-content;
+        .permissionBadge, .inheritedTag {
+          grid-column: 5;
+          justify-self: end;
+          margin: 0 0 0 4px;
+          white-space: nowrap;
+        }
+        .permissionBadge { min-height: 30px; font-size: 12px; }
+        &.member.authorized .inheritedTag { grid-row: 2; margin-bottom: 4px; }
+        @media (max-width: 360px) {
+          &.member { grid-template-columns: 8px 36px 38px minmax(0, 1fr) max-content; }
+          &.member .expandSpacer { width: 8px; }
+        }
+        padding-right: 5px; min-height: 56px; box-sizing: border-box; border-radius: 7px;
+        &.currentDept { background: var(--sheet-fill); }
+        &.selected { background: var(--ui-primary-soft, #e8f4ef); }
+        .expandBtn, .expandSpacer { flex: 0 0 28px; width: 28px; min-width: 0; padding: 0; height: 44px; }
+        .expandBtn { color: var(--sheet-quiet); font-size: 15px; }
+        .el-checkbox { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; width: 36px; flex: none; margin: 0; }
+        .el-checkbox__inner { width: 18px; height: 18px; border-radius: 3px; }
+        .el-checkbox__inner::after { left: 5px; top: 1px; width: 5px; height: 10px; border-width: 2px; }
+        .is-indeterminate .el-checkbox__inner::before { top: 7px; left: 3px; right: 3px; }
+        .treeIcon, .memberAvatar {
+          width: 34px; height: 34px; flex: 0 0 34px; margin-left: 4px;
+          font-size: 16px; line-height: 1;
+        }
+        .treeIcon { border-radius: 8px; background: var(--ui-primary-soft, #e8f4ef); color: var(--sheet-accent); }
+        .treeLabel { margin-left: 9px; min-width: 0; }
+        .treeLabel strong { max-width: 100%; font-size: 15px; line-height: 21px; font-weight: 500; overflow-wrap: anywhere; white-space: normal; }
+        .treeLabel small { font-size: 13px; line-height: 18px; color: var(--sheet-quiet); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      }
+    }
     &.mobilePermission-existing {
       .permissionWorkspace { border: 0; border-radius: 0; padding-bottom: env(safe-area-inset-bottom); }
       .permissionDetailPane { display: flex; flex: 1 1 0; min-height: 240px; overflow: hidden; }
@@ -2535,25 +2823,26 @@ button:focus-visible { outline: 2px solid #087854; outline-offset: 2px; }
         grid-template-areas: "search" "filters" "members" "pager";
       }
       .existingSearch { grid-area: search; min-width: 0; margin: 0; }
-      .el-input__inner { height: 44px; font-size: 16px; border-radius: 9px; }
-      .el-input__icon { line-height: 44px; }
-      .permissionFilters {
-        grid-area: filters; margin: 0; min-width: 0;
-        display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 3px;
-      }
-      .permissionFilter {
-        min-width: 0; padding: 6px 0; border: 0; border-radius: 9px; background: transparent;
-        white-space: nowrap; font-size: 14px; line-height: 18px; text-align: center;
-        span { display: block; margin: 2px 0 0; font-weight: 600; font-size: 14px; }
-        &.active { color: var(--ui-primary, #087854); background: var(--ui-primary-soft, #e8f4ef); font-weight: 600; }
-      }
+      .phoneFilter { grid-area: filters; justify-self: start; color: var(--sheet-quiet); }
+      .phoneFilter span:nth-child(2) { font-variant-numeric: tabular-nums; color: var(--sheet-accent); }
       .existingList { grid-area: members; padding-right: 12px; min-width: 0; min-height: 0; max-height: none; overflow-y: auto; overscroll-behavior: contain; border: 0; margin: 0; border-radius: 0; }
-      .existingRow { grid-template-columns: 32px minmax(0,1fr) 86px; min-height: 62px; box-sizing: border-box; padding: 8px 0; align-items: center; }
-      .existingIdentity strong { font-size: 16px; line-height: 21px; }
-      .existingIdentity small { margin-top: 1px; font-size: 14px; line-height: 18px; white-space: nowrap; }
+      .existingRow { grid-template-columns: 46px minmax(0,1fr) 84px; min-height: 70px; gap: 11px; box-sizing: border-box; padding: 8px 0; align-items: center; }
+      .existingRow .memberAvatar.small { width: 46px; height: 46px; }
+      .existingIdentity strong { font-size: 16px; font-weight: 600; line-height: 23px; }
+      .existingIdentity svg { vertical-align: -1px; }
+      .existingIdentity small {
+        margin-top: 3px;
+        font-size: 14px;
+        line-height: 20px;
+        white-space: normal;
+        overflow: visible;
+        text-overflow: clip;
+        overflow-wrap: anywhere;
+        text-wrap: balance;
+      }
       .existingIdentity small:empty { display: none; }
       .ownerRoleLabel { text-align: center; font-size: 15px; }
-      .mobileMemberRole { border: 0; border-radius: 10px; font-size: 15px; }
+      .mobileMemberRole { border: 0; background: transparent; font-size: 15px; color: var(--sheet-quiet); text-align: right; padding: 0; }
       .phoneTransfer { min-height: 44px; padding: 0 6px; color: var(--ui-primary, #087854); background: transparent; border: 0; font-size: 14px; }
       .phonePager {
         grid-area: pager; display: flex; align-items: center; justify-content: flex-end;
@@ -2564,10 +2853,28 @@ button:focus-visible { outline: 2px solid #087854; outline-offset: 2px; }
           font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; cursor: pointer;
         }
         i { font-size: 14px; font-weight: 700; }
-        button[aria-current="page"] { color: #409eff; }
+        button[aria-current="page"] { color: var(--sheet-accent); }
         button:disabled { color: #c0c4cc; cursor: default; }
       }
 
+    }
+  }
+  @media (max-width: 365px) {
+    .el-dialog.folderPermissionDialog .phoneInitial { display: none; }
+  }
+  @media (max-height: 620px) {
+    .el-dialog.folderPermissionDialog .phonePermissions {
+      .phoneTitle { margin-top: 0; }
+      .phoneTitle h2 { font-size: 22px; }
+      .phoneHeading { padding-bottom: 6px; }
+    }
+  }
+  body.isDark, .productShell--dark {
+    .el-dialog.folderPermissionDialog .phonePermissions, .el-dialog.folderPermissionDialog .phoneGrant {
+      --sheet-fill: #333e45;
+      --sheet-line: #424f53;
+      --sheet-quiet: #b2c6c1;
+      color: #e8eef4;
     }
   }
   .mobileActionSheet .phonePermissionActions {
