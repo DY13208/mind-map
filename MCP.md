@@ -481,3 +481,40 @@ node scripts/wiki-mcp-token.js dev-local
 - 防火墙 `-RemoteAddress` 必须限定到具体客户机或受控网段；
 - 不要把 18792 暴露到公网；异地访问改用 SSH 隧道（`ssh -N -L 18792:127.0.0.1:18792 user@B`）或 Tailscale / WireGuard，此时服务端可保持 `127.0.0.1` 不暴露；
 - 服务侧已有 JWT 校验、限流（每用户 60 次/分钟）与审计日志（`/data/audit/knowledge-mcp.jsonl`），出问题可回溯。
+
+## 8. 企业微信微盘（WeDrive）只读 MCP
+
+第 4 个 MCP server：`services/wedrive-mcp`，网关路径 `/wedrive-mcp/mcp`（容器 `:18802`），鉴权复用 `MCP_TOKEN` 签发的 `mmcp_v1` 用户令牌（与导图 MCP 相同）。
+
+**工具（只读）**
+
+| 工具 | 作用 |
+| --- | --- |
+| `wedrive_space_info` | 空间名称、成员权限 |
+| `wedrive_list_files` | 列出空间/目录文件（分页；`file_type` 1 文件夹 2 文件 3 文档 4 表格 5 收集表 6 幻灯片） |
+| `wedrive_file_info` | 文件详情（名称、大小、类型、md5） |
+| `wedrive_download_file` | 按 `fileid` 下载并抽文本（txt/md/csv/json/html、docx、xlsx/xls、pdf、pptx），返回 `{ file_name, kind, text, total_chars, truncated, next_offset }`；超长用 `offset/length` 分页 |
+| `wedrive_download_ticket` | 按企业微信 JS-SDK 文件选择器返回的 `selected_ticket` 下载并抽文本（适用于“全员”等客户端创建的共享空间） |
+
+**配置**
+
+```dotenv
+WEDRIVE_ENABLED=true
+WEDRIVE_DEFAULT_SPACEID=s.xxxxxxxx      # 可选，省略时调用必须传 spaceid
+WECOM_CORP_ID=wwxxxxxxxx                # 复用扫码登录的自建应用
+WECOM_SECRET=xxxxxxxx                   # 同上
+MCP_TOKEN=...                           # 与导图 MCP 共用
+```
+
+**前置条件（企业微信管理后台）**
+
+1. 自建应用加入「协作 → 微盘 → API → 可调用接口的应用」；
+2. 服务器出口 IP 加入该应用的「企业可信 IP」；
+3. 自建应用只能访问**由本应用 `space_create` 创建的空间**；客户端手动创建的共享空间（如“全员”）调用 `file_list/file_info/file_download` 会返回 `640008 permision deny`（`40203` 表示不再接受 `userid` 参数）。要读这类空间，需走 `wedrive_download_ticket`（用户在企微客户端通过 JS-SDK 选文件拿到 `selectedTicket`）。
+
+**边界**
+
+- 仅支持普通文件（`file_type=2`）下载；在线文档/智能表格/幻灯片（3–6）只返回 `url`，不能下载内容；
+- 文本解析失败的文件返回 `kind: "binary"` 与 `note`，只带元信息；
+- 下载链接有效期 2 小时，由服务端带 cookie 取回字节，不向客户端暴露 cookie；
+- 单文件默认上限 20MiB（`WEDRIVE_MAX_FILE_BYTES`）。
