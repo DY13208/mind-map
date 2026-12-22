@@ -1397,6 +1397,8 @@ export default {
           : {}),
         iconList: [...icon],
         useLeftKeySelectionRightKeyDrag: this.useLeftKeySelectionRightKeyDrag,
+        // 只读（含 viewer / 仅查看）时允许选中节点并右键复制
+        allowReadonlySelection: true,
         customInnerElsAppendTo: null,
         customHandleClipboardText: handleClipboardText,
         customHandleClipboardData: async payload => {

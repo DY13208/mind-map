@@ -19,6 +19,16 @@
       :style="scrollBoxStyle(menuMaxHeight)"
     >
     <template v-if="type === 'node' && !editable">
+      <div
+        class="item"
+        @click="exec('COPY_NODE', isGeneralization)"
+        :class="{ disabled: isGeneralization }"
+      >
+        <MenuIcon name="copy" />
+        <span class="name">{{ $t('contextmenu.copyNode') }}</span>
+        <span class="desc">Ctrl + C</span>
+      </div>
+      <div class="splitLine"></div>
       <div class="item" @click="exec('EXPAND_ALL')"><MenuIcon name="expand" /><span class="name">{{ $t('contextmenu.expandNodeChild') }}</span></div>
       <div
         class="item"
