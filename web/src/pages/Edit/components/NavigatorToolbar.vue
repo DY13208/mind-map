@@ -28,10 +28,12 @@
         </div>
         <div class="item extraTools">
           <el-popover
+            ref="extraPopover"
             placement="top-end"
-            width="220"
+            width="400"
             trigger="click"
             :popper-class="isDark ? 'navExtraPopper isDark' : 'navExtraPopper'"
+            @show="ensureModelingExpert"
           >
             <div class="extraToolPanel" :class="{ isDark: isDark }">
               <el-select
@@ -118,10 +120,33 @@
                   <span class="iconfont iconAIshengcheng"></span>
                   {{ $t('navigatorToolbar.ai') }}
                 </button>
+                <div class="modelingDock">
+                  <div
+                    v-if="modelingReply || modelingError"
+                    class="modelingReply"
+                    :class="{ error: !!modelingError && !modelingReply }"
+                  >
+                    {{ modelingError && !modelingReply ? modelingError : modelingReply }}
+                  </div>
+                  <AgentDock
+                    :agent-name="modelingAgentName"
+                    :avatar-src="modelingAvatar"
+                    :idle-status="modelingIdle"
+                    working-status="正在看这张图…"
+                    :working="modelingBusy"
+                    @message-submit="askModelingExpert"
+                  />
+                </div>
                 <div class="extraVersion">{{ $t('navigatorToolbar.current') }}v{{ version }}</div>
               </div>
             </div>
-            <div slot="reference" class="btn el-icon-more" aria-label="更多画布操作" title="更多"></div>
+            <div
+              slot="reference"
+              class="btn el-icon-more"
+              aria-label="更多画布操作"
+              title="更多"
+              @contextmenu.prevent="openExtraPanel"
+            ></div>
           </el-popover>
         </div>
       </div>
@@ -161,6 +186,14 @@ import pkg from 'simple-mind-map/package.json'
 import { isMobile } from 'simple-mind-map/src/utils/index'
 import Demonstrate from './Demonstrate.vue'
 import NotchWing from '@/components/NotchWing.vue'
+import AgentDock from '@/components/ui/AgentDock.vue'
+import { findModelingExpert, streamLibreChat } from '@/utils/librechatChat'
+
+const MODELING_AVATAR =
+  'data:image/svg+xml,' +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36"><rect width="36" height="36" rx="12" fill="#1f2937"/><path d="M9 24.5 18 8.5l9 16H9Z" fill="#f4f4f5"/><circle cx="18" cy="20.2" r="2.1" fill="#1f2937"/></svg>'
+  )
 
 // 导航器工具栏
 export default {
@@ -170,7 +203,8 @@ export default {
     Fullscreen,
     MouseAction,
     CanvasToolbarActions,
-    Demonstrate
+    Demonstrate,
+    AgentDock
   },
   props: {
     mindMap: {
@@ -184,7 +218,15 @@ export default {
       lang: '',
       openMiniMap: false,
       toolbarCollapsed: false,
-      isMobile: isMobile()
+      isMobile: isMobile(),
+      modelingAvatar: MODELING_AVATAR,
+      modelingExpert: null,
+      modelingLoading: false,
+      modelingBusy: false,
+      modelingReply: '',
+      modelingError: '',
+      modelingConversationId: '',
+      modelingParentId: ''
     }
   },
   computed: {
@@ -197,6 +239,16 @@ export default {
       return this.isDark
         ? this.$t('navigatorToolbar.switchToLight')
         : this.$t('navigatorToolbar.switchToDark')
+    },
+    modelingAgentName() {
+      return (this.modelingExpert && this.modelingExpert.name) || 'AI建模专家'
+    },
+    modelingIdle() {
+      if (this.modelingLoading) return '正在连接 AI 工具'
+      if (this.modelingError && !this.modelingReply) return this.modelingError
+      if (this.modelingReply) return '已回复，点 Chat 继续'
+      if (this.modelingExpert) return '对接 WCPD 建模专家'
+      return '打开后连接建模专家'
     }
   },
   created() {
@@ -213,6 +265,7 @@ export default {
       this.setCanvasToolbarsCollapsed
     )
     this.$bus.$off('toggle_mini_map', this.onMiniMapToggle)
+    if (this.modelingAbort) this.modelingAbort.abort()
   },
   methods: {
     ...mapMutations([
@@ -252,6 +305,87 @@ export default {
 
     toggleDark() {
       this.$bus.$emit('toggle_appearance_mode', !this.isDark)
+    },
+
+    openExtraPanel() {
+      const popover = this.$refs.extraPopover
+      if (popover && typeof popover.doShow === 'function') popover.doShow()
+      this.ensureModelingExpert()
+    },
+
+    async ensureModelingExpert() {
+      if (this.modelingExpert || this.modelingLoading) return this.modelingExpert
+      this.modelingLoading = true
+      this.modelingError = ''
+      try {
+        this.modelingExpert = await findModelingExpert()
+      } catch (error) {
+        this.modelingError = (error && error.message) || '无法连接 AI 建模专家'
+      } finally {
+        this.modelingLoading = false
+      }
+      return this.modelingExpert
+    },
+
+    mapContextText() {
+      const room = String(
+        (this.$route && this.$route.query && this.$route.query.room) || ''
+      ).trim()
+      const list =
+        (this.mindMap &&
+          this.mindMap.renderer &&
+          this.mindMap.renderer.activeNodeList) ||
+        []
+      const nodes = list
+        .slice(0, 6)
+        .map(node => {
+          const data = node && node.getData ? node.getData() : {}
+          const text = String((data && data.text) || '')
+            .replace(/\s+/g, ' ')
+            .trim()
+          const uid = String((data && data.uid) || '').trim()
+          if (!text && !uid) return ''
+          return uid ? text + '（' + uid + '）' : text
+        })
+        .filter(Boolean)
+      const lines = []
+      if (room) lines.push('当前脑图 room_key：' + room)
+      if (nodes.length) lines.push('当前选中节点：' + nodes.join('；'))
+      return lines.join('\n')
+    },
+
+    async askModelingExpert(message) {
+      if (this.modelingBusy) return
+      this.modelingBusy = true
+      this.modelingError = ''
+      this.modelingReply = ''
+      if (this.modelingAbort) this.modelingAbort.abort()
+      this.modelingAbort = typeof AbortController === 'function' ? new AbortController() : null
+      try {
+        const expert = this.modelingExpert || (await this.ensureModelingExpert())
+        if (!expert) throw new Error(this.modelingError || '还没有连上 AI 建模专家')
+        const context = this.mapContextText()
+        const text = context ? context + '\n\n' + message : message
+        const result = await streamLibreChat({
+          messages: [{ role: 'user', content: text }],
+          conversationId: this.modelingConversationId,
+          parentMessageId: this.modelingParentId,
+          agentId: expert.id,
+          model: expert.model,
+          signal: this.modelingAbort && this.modelingAbort.signal,
+          onDelta: content => {
+            this.modelingReply = content
+          }
+        })
+        this.modelingConversationId = result.conversationId || this.modelingConversationId
+        if (result.responseMessageId) this.modelingParentId = result.responseMessageId
+        this.modelingReply = result.content || this.modelingReply || '建模专家没有返回内容'
+      } catch (error) {
+        if (error && error.name === 'AbortError') return
+        this.modelingError = (error && error.message) || '建模专家这次没有完成'
+      } finally {
+        this.modelingBusy = false
+      }
     },
 
     handleCommand(command) {
@@ -413,6 +547,29 @@ export default {
   }
 }
 
+.modelingDock {
+  margin-top: 6px;
+}
+
+.modelingReply {
+  max-height: 160px;
+  overflow: auto;
+  margin-bottom: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: #f2f4f7;
+  color: #344054;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+
+  &.error {
+    background: #fef3f2;
+    color: #b42318;
+  }
+}
+
 .extraVersion {
   padding: 6px 4px 0;
   color: #98a2b3;
@@ -435,6 +592,16 @@ export default {
 
   .extraVersion {
     color: rgba(255, 255, 255, 0.45);
+  }
+
+  .modelingReply {
+    background: rgba(255, 255, 255, 0.06);
+    color: rgba(255, 255, 255, 0.88);
+
+    &.error {
+      background: rgba(180, 35, 24, 0.22);
+      color: #fda29b;
+    }
   }
 }
 
