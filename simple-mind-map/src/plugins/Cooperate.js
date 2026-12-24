@@ -1390,36 +1390,47 @@ class Cooperate {
     return expected
   }
 
+  // Fill gaps without replacing rows already confirmed by a newer operation.
+  mergeLoadedRows(loaded, anchorUid) {
+    const additions = new Set()
+    const ids = Object.keys(loaded)
+    ids.forEach(uid => {
+      // The synthetic anchor supplies child order only, never parent fields.
+      if (uid === anchorUid || this.isTombstonedUid(uid) || this.pendingUids?.has(uid)) return
+      const entry = this.currentData[uid]
+      if (!entry) {
+        additions.add(uid)
+        this.currentData[uid] = loaded[uid]
+      } else if (entry.partial) {
+        const versions = readFieldVersions(entry.data)
+        const loadedVersions = readFieldVersions(loaded[uid].data)
+        const data = { ...loaded[uid].data, ...entry.data }
+        Object.keys(entry.data || {}).forEach(field => {
+          const group = editFieldGroup(field)
+          if (field !== FV_KEY && Object.prototype.hasOwnProperty.call(loaded[uid].data, field) &&
+            Number(loadedVersions[group] || 0) >= Number(versions[group] || 0)) data[field] = loaded[uid].data[field]
+        })
+        data[FV_KEY] = { ...versions }
+        Object.keys(loadedVersions).forEach(group => {
+          data[FV_KEY][group] = Math.max(versions[group] || 0, loadedVersions[group])
+        })
+        this.currentData[uid] = { ...loaded[uid], ...entry, partial: false, data,
+          children: Array.from(new Set([...(entry.children || []), ...(loaded[uid].children || [])])) }
+      }
+    })
+    ids.forEach(uid => {
+      const entry = this.currentData[uid]
+      if (!entry) return
+      const children = loaded[uid].children.filter(id => additions.has(id))
+      if (children.length) entry.children = Array.from(new Set([...(entry.children || []), ...children]))
+    })
+  }
+
   onNodeDragStart() {
     if (this._dragViewDeferred || !this.collabV2Adapter) return
     const loaded = transformTreeDataToObject(this.mindMap.renderer.renderTree)
     if (!this.currentData) this.currentData = loaded
-    else {
-      Object.keys(loaded).forEach(uid => {
-        const entry = this.currentData[uid]
-        if (entry && entry.partial) {
-          const versions = readFieldVersions(entry.data), loadedVersions = readFieldVersions(loaded[uid].data)
-          const data = { ...loaded[uid].data, ...entry.data }
-          Object.keys(entry.data || {}).forEach(field => {
-            const group = editFieldGroup(field)
-            if (field !== FV_KEY && Object.prototype.hasOwnProperty.call(loaded[uid].data, field) &&
-              Number(loadedVersions[group] || 0) >= Number(versions[group] || 0)) data[field] = loaded[uid].data[field]
-          })
-          data[FV_KEY] = { ...versions }
-          Object.keys(loadedVersions).forEach(group => { data[FV_KEY][group] = Math.max(Number(versions[group] || 0), Number(loadedVersions[group] || 0)) })
-          this.currentData[uid] = { ...loaded[uid], ...entry, partial: false, data,
-            children: Array.from(new Set([...(entry.children || []), ...(loaded[uid].children || [])])) }
-        }
-      })
-      const additions = new Set(Object.keys(loaded).filter(uid => !this.currentData[uid] && !this.isTombstonedUid(uid) && !this.pendingUids.has(uid)))
-      additions.forEach(uid => { this.currentData[uid] = loaded[uid] })
-      Object.keys(loaded).forEach(uid => {
-        const entry = this.currentData[uid]
-        if (!entry) return
-        const children = loaded[uid].children.filter(id => additions.has(id))
-        if (children.length) entry.children = Array.from(new Set([...(entry.children || []), ...children]))
-      })
-    }
+    else this.mergeLoadedRows(loaded)
     this._dragViewDeferred = true
     this._dragStartRevision = Number(this.lastAppliedVersion) || 0
     this._dragStructureBaseline = indexMindTree(this.mindMap.renderer.renderTree)
@@ -6295,6 +6306,16 @@ class Cooperate {
 
   mergeHttpChildren(data, incoming) {
     if (!data) return
+    const parentUid = data.data && data.data.uid
+    if (this.currentData && parentUid && incoming && incoming.length) {
+      // Snapshot only server children before exposing them to the renderer.
+      // The live parent may already contain optimistic edits or pending inserts.
+      const loaded = transformTreeDataToObject({
+        data: { uid: parentUid },
+        children: incoming
+      })
+      this.mergeLoadedRows(loaded, parentUid)
+    }
     if (!data.children) data.children = []
     const have = new Set(
       data.children.map(child => child && child.data && child.data.uid)
@@ -7164,12 +7185,7 @@ class Cooperate {
           throw err
         }
       }
-      if (!data.children || !data.children.length) {
-        data.children = ((result && result.children) || []).map(clearHydratedSelection)
-        if (data.children.length && typeof this.notifyHttpHydration === 'function') this.notifyHttpHydration(data, data.children)
-      } else {
-        this.mergeHttpChildren(data, result && result.children)
-      }
+      this.mergeHttpChildren(data, result && result.children)
       if (data.data) {
         data.data.hasMore = !!(result && result.has_more)
         const serverTotal = Number(result && result.total)

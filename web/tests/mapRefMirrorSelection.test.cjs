@@ -6,7 +6,6 @@ const vm = require('node:vm')
 
 function setup() {
   const source = fs.readFileSync(path.join(__dirname, '../src/utils/mapRefMirror.js'), 'utf8')
-    .replace(/\r\n/g, '\n')
     .replace(/^import[\s\S]*?from ['"][^'"]+['"]\n/gm, '')
     .replace(/export (async function|function|class)/g, '$1')
     .replace(/export default \{[\s\S]*$/, 'module.exports = { MapRefMirrorSync }')
@@ -20,9 +19,7 @@ function setup() {
   host.children.push(child)
   const context = { module: { exports: {} }, console, setTimeout, clearTimeout, setInterval, clearInterval,
     normalizeMapRef: value => value || null, isMirrorMapRef: value => !!(value && value.syncMode === 'mirror'),
-    patchFileNode: async (...args) => { patches.push(args) },
-    getFileWriteGuard: async (_map, uid) => ({ items: [{ uid, data: { text: 'Source text', note: 'Source note', __fv: { text: 3, note: 4 } } }] }),
-    getMapVersion: async () => ({ version: 2 }) }
+    patchFileNode: async (...args) => { patches.push(args) }, getMapVersion: async () => ({ version: 2 }) }
   vm.runInNewContext(source, context)
   const mindMap = { renderer: { root: host, activeNodeList: [host, child], findNodeByUid: uid => uid === 'host' ? host : child } }
   return { sync: new context.module.exports.MapRefMirrorSync({ mindMap, sourceRoomKey: 'local' }), host, child, patches }

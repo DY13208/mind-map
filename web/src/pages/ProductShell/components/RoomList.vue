@@ -49,7 +49,7 @@
       ></el-table-column
     ><el-table-column label="更新时间" width="145"
       ><template slot-scope="scope">{{
-        scope.row.virtual ? '自动更新' : formatDate(scope.row.updatedAt)
+        formatDate(scope.row.updatedAt)
       }}</template></el-table-column
     ><el-table-column width="65"
       ><template slot-scope="scope"
@@ -75,7 +75,7 @@
               >删除</el-dropdown-item
             ></el-dropdown-menu
           ></el-dropdown
-        ><el-dropdown v-if="scope.row.__kind === 'folder' && !scope.row.virtual && !selectMode && (allowShare || (allowDelete && scope.row.canManage !== false))"
+        ><el-dropdown v-if="scope.row.__kind === 'folder' && !selectMode && (allowShare || (allowDelete && scope.row.canManage !== false))"
           trigger="click" @command="$emit($event, scope.row)" @click.native.stop>
           <i class="el-icon-more" /><el-dropdown-menu slot="dropdown">
             <el-dropdown-item v-if="allowShare" command="share-folder">分享 / 权限</el-dropdown-item>

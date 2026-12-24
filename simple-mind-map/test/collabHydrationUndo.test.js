@@ -10,7 +10,7 @@ function loadMethod(name, next) {
   const end = source.indexOf(`\n  async ${next}(`, start)
   assert.ok(start >= 0 && end > start, `${name} source found`)
   const declaration = source.slice(start, end).trim().replace(/^async /, 'async function ')
-  return vm.runInNewContext(`(${declaration})`, { console, Promise, Date, Map, Set, Number, Array, Error,
+  return vm.runInNewContext(`(${declaration})`, { console, Promise, Date, Map, Set, Number, Array, Error, isGeneralizationScopeNode: () => false,
     ...require('../src/utils/hydrationLifecycle') })
 }
 

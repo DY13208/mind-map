@@ -76,9 +76,6 @@ function handleMcpConfigApi(request, response, pathname) {
       ? issueKnowledgeMcpToken(user.id)
       : ''
   const status = token ? 200 : allowed ? 503 : 403
-  const wedriveEnabled =
-    /^(1|true|on)$/i.test(String(process.env.WEDRIVE_ENABLED || '').trim()) &&
-    Boolean(String(process.env.WECOM_CORP_ID || '').trim() && String(process.env.WECOM_SECRET || '').trim())
   response.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store'
@@ -92,10 +89,7 @@ function handleMcpConfigApi(request, response, pathname) {
             // URL from the page origin so localhost / LAN both work.
             wikiMcpPath: '/knowledge-mcp/mcp',
             wikiToken,
-            wikiConfigured: Boolean(wikiToken),
-            // WeDrive MCP reuses the same mmcp_v1 user token; only the path differs.
-            wedriveMcpPath: '/wedrive-mcp/mcp',
-            wedriveEnabled
+            wikiConfigured: Boolean(wikiToken)
           }
         : allowed
         ? {

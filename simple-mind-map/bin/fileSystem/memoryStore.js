@@ -207,16 +207,6 @@ function createMemoryFileStore(seed = {}) {
       return [...rooms.values()]
         .filter(row => isActiveRoom(row))
         .filter(row => {
-          if (filter.relatedName === undefined) return true
-          const name = filter.relatedName.toLowerCase()
-          if (!name) return false
-          if (String(row.title || '').toLowerCase().includes(name)) return true
-          const matches = value => String(value || '').replace(/<[^>]+>/g, '').toLowerCase().includes(name)
-          return Object.values(nodes.get(row.room_key) || {}).some(node =>
-            !node.deleted_at && node.data && (matches(node.data.text) || matches(node.data.note))
-          )
-        })
-        .filter(row => {
           if (filter.folderId === undefined) return true
           if (filter.folderId === null) return !row.folder_id
           return row.folder_id === filter.folderId

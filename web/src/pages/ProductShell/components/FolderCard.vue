@@ -73,7 +73,7 @@
                     @open="activate"
                     @rename="$emit('rename-inline', folder, $event)"
                 /></strong>
-                <span class="gf-meta">{{ metaText }}</span>
+                <span class="gf-meta">{{ itemCountText }} · {{ dateText }}</span>
               </div>
             </div>
 
@@ -112,7 +112,7 @@
             @open="activate"
             @rename="$emit('rename-inline', folder, $event)"
         /></strong>
-        <span class="cardInfoMeta">{{ metaText }}</span>
+        <span class="cardInfoMeta">{{ itemCountText }} · {{ dateText }}</span>
       </div>
       <el-dropdown
         v-if="allowShare || editable"
@@ -227,12 +227,7 @@ export default {
       )
     },
     itemCountText() {
-      if (this.folder.virtual) return this.count ? this.count + ' 张脑图' : '自动更新'
       return this.count ? `${this.count} 个项目` : '空文件夹'
-    },
-    metaText() {
-      if (this.folder.virtual) return this.itemCountText
-      return this.itemCountText + ' · ' + this.dateText
     },
     dateText() {
       return new Date(this.folder.updatedAt).toLocaleDateString('zh-CN')

@@ -489,10 +489,9 @@ class MindMapNode {
     })
     // 右键菜单事件
     this.group.on('contextmenu', e => {
-      const { readonly, allowReadonlySelection } = this.mindMap.opt
+      const { readonly } = this.mindMap.opt
       // Mac上按住ctrl键点击鼠标左键不知为何触发的是contextmenu事件
-      // 只读模式仅在允许只读选择时提供右键菜单（如复制节点）
-      if ((readonly && !allowReadonlySelection) || e.ctrlKey) {
+      if (readonly || e.ctrlKey) {
         return
       }
       e.stopPropagation()

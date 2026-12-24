@@ -1,5 +1,4 @@
 const roomAcl = require('../roomAcl')
-const { groupKey, relatedTree } = require('./relatedFolders')
 const { inheritedMembers, withInheritanceTransaction } = require('./folderInheritance')
 const {
   DEFAULT_METADATA,
@@ -263,15 +262,11 @@ function createFileSystem(options = {}) {
         offset,
         cursor: input.cursor,
         shared,
-        relatedName: input.relatedName,
-        relatedFolder: input.relatedFolder,
-        corpId: input.corpId,
         includeTeams: !!input.includeTeams
       })
     }
     store.resetQueryCount && store.resetQueryCount()
     let rows = await store.listRooms({
-      relatedName: input.relatedName,
       q,
       folderId: folderRaw !== undefined && folderRaw !== null && folderRaw !== ''
         ? folderFilter
@@ -307,17 +302,10 @@ function createFileSystem(options = {}) {
     } else if (!input.includeTeams) {
       rows = rows.filter(row => !row.team_id)
     }
-    let relatedFolders
-    if (input.relatedFolder) {
-      const tree = await relatedTree(store, rows.map(row => ({ ...row, total: 1 })), input)
-      relatedFolders = tree.relatedFolders
-      rows = rows.filter(row => tree.keys.has(groupKey(row)))
-    }
     rows = await overlayUserState(rows, userId)
     rows = applySort(rows, sort, order)
     const paged = paginateRows(rows, { ...input, limit, offset, sort })
     return {
-      relatedFolders,
       list: paged.list.map(row => withAccess(row, userId, bypass)),
       total: paged.total,
       limit: paged.limit,
@@ -347,21 +335,6 @@ function createFileSystem(options = {}) {
     if (opts.q) {
       params.push('%' + opts.q.replace(/[%_\\]/g, ch => '\\' + ch) + '%')
       where += ` and r.title ilike $${params.length} escape '\\'`
-    }
-    // Filter before counting and paging. Multiple matching nodes still yield one room.
-    if (opts.relatedName !== undefined) {
-      if (!opts.relatedName) {
-        where += ' and false'
-      } else {
-        params.push(opts.relatedName)
-        const name = '$' + params.length
-        where += ` and (strpos(lower(r.title), lower(${name})) > 0 or exists (
-          select 1 from room_nodes n
-          where n.room_key = r.room_key and n.deleted_at is null
-            and (strpos(lower(regexp_replace(n.data->>'text', '<[^>]+>', '', 'g')), lower(${name})) > 0
-              or strpos(lower(regexp_replace(n.data->>'note', '<[^>]+>', '', 'g')), lower(${name})) > 0)
-        ))`
-      }
     }
     if (opts.folderSpecified) {
       if (opts.folderFilter == null) {
@@ -416,27 +389,15 @@ function createFileSystem(options = {}) {
     const stateJoin = stateParam
       ? `left join room_user_state us on us.room_key = r.room_key and us.user_id = $${stateParam}`
       : ''
-    const grouping = opts.relatedFolder ? 'r.team_id, r.folder_id' : ''
     const countRes = await store.query(
-      `select count(*)::int as total${grouping ? ', ' + grouping : ''}
+      `select count(*)::int as total
        from rooms r
        left join room_tombstones t on t.room_key = r.room_key
        ${stateJoin}
-       where ${where}
-       ${grouping ? 'group by ' + grouping : ''}`,
+       where ${where}`,
       params
     )
     const listParams = params.slice()
-    let relatedFolders
-    let total = Number((countRes.rows[0] && countRes.rows[0].total) || 0)
-    if (opts.relatedFolder) {
-      const tree = await relatedTree(store, countRes.rows, opts)
-      relatedFolders = tree.relatedFolders
-      total = tree.total
-      if (!total) return { list: [], total, relatedFolders, limit: opts.limit, offset: pageOffset }
-      listParams.push([...tree.keys])
-      where += ` and jsonb_build_array(r.team_id, r.folder_id) = any($${listParams.length}::jsonb[])`
-    }
     listParams.push(opts.limit, pageOffset)
     const roleJoin = stateParam
       ? `left join room_members my on my.room_key = r.room_key and my.user_id = $${stateParam}`
@@ -484,8 +445,7 @@ function createFileSystem(options = {}) {
     const last = rows[rows.length - 1]
     return {
       list: rows.map(row => withAccess(row, opts.userId, opts.bypass)),
-      total,
-      relatedFolders,
+      total: Number((countRes.rows[0] && countRes.rows[0].total) || 0),
       limit: opts.limit,
       offset: pageOffset,
       nextCursor:

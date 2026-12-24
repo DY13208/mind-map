@@ -664,9 +664,7 @@ export default {
     savedTip:
       '已插入子腦圖，點擊紫色圖示可在新分頁開啟（F2 可改名）',
     mirrorSavedTip:
-      '已定位到節點並同步子樹：原圖節點的修改會雙向同步，在本圖新增的節點只保留在本圖',
-    syncBackRejected: '修改未能寫入原圖：{err}',
-    syncBackRetrying: '修改暫未同步到原圖，正在自動重試：{err}',
+      '已定位到節點並同步子樹：可在本圖展開編輯，修改會與原圖雙向同步',
     mirrorSavedWithAttachments:
       '已定位到節點並同步子樹，同時複製了 {n} 個產物附件',
     mirrorLoading: '正在拉取目標節點子樹與產物…',

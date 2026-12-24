@@ -13,7 +13,7 @@
       <p v-if="setupMethod==='generic'" class="mcpHint">打开 WorkBuddy 后点击发送，再按提示确认授权；客户端将合并原配置并检查连接。</p>
       <div v-if="setupLaunched" class="mcpSetupNotice" role="status"><strong>已请求打开 WorkBuddy，尚未确认连接成功</strong><p>在新任务中点击发送，按提示确认授权。首次信任和启用请按客户端提示操作。</p><el-button size="small" @click="openWorkbuddySetup">重新打开 WorkBuddy</el-button><el-button size="small" @click="copySetupPrompt">复制自动配置指令</el-button><small>没有唤起客户端时，可将指令发送到已安装的 WorkBuddy；也可使用下方图文指南。</small></div>
       <p v-if="setupMethod==='generic'" class="mcpHint">已有 MCP：粘贴到最后一个服务的 <code>}</code> 后，片段已带逗号、已去掉外层 <code>{ }</code>。<button type="button" class="mcpInlineCopy" :disabled="loading || copying || !!error" @click="copyConfig('full')">首次接入？复制完整配置</button></p>
-      <div class="mcpIncluded"><span><i class="el-icon-check" />脑图</span><span v-if="wikiConfigured"><i class="el-icon-check" />文档知识库</span><span v-if="kbVisible && kbAvailable"><i class="el-icon-check" />文件知识库</span><span v-if="wedriveEnabled"><i class="el-icon-check" />微盘</span></div>
+      <div class="mcpIncluded"><span><i class="el-icon-check" />脑图</span><span v-if="wikiConfigured"><i class="el-icon-check" />文档知识库</span><span v-if="kbVisible && kbAvailable"><i class="el-icon-check" />文件知识库</span></div>
       <button class="mcpMoreToggle" type="button" :aria-expanded="advancedOpen" @click="advancedOpen = !advancedOpen">{{ advancedOpen ? '收起详情' : '查看连接详情' }}<i :class="advancedOpen ? 'el-icon-arrow-up' : 'el-icon-arrow-down'" /></button>
       <div v-if="advancedOpen" class="mcpSimpleDetails"><p class="mcpHint">配置使用当前访问地址。文件知识库凭证可在知识库的接入设置中撤销。</p><code>{{ mcpUrl }}</code><pre class="mcpConfig" v-html="highlightedConfig" /><p class="mcpHint">预览已隐藏密钥，复制按钮会带上实际凭证。首次复制建立当前账号的专用凭证，之后复用。</p></div>
     </section>
@@ -54,8 +54,6 @@ export default {
       wikiToken: '',
       wikiMcpPath: '/knowledge-mcp/mcp',
       wikiConfigured: false,
-      wedriveEnabled: false,
-      wedriveMcpPath: '/wedrive-mcp/mcp',
       loading: false,
       copying: false,
       error: '',
@@ -100,12 +98,6 @@ export default {
       }
       return `${window.location.origin}${this.wikiMcpPath}`
     },
-    wedriveMcpUrl() {
-      if (typeof window === 'undefined' || !window.location) {
-        return this.wedriveMcpPath
-      }
-      return `${window.location.origin}${this.wedriveMcpPath}`
-    },
     kbMcpUrl() {
       if (typeof window === 'undefined' || !window.location) {
         return mcpEndpoint({ origin: '' })
@@ -140,16 +132,6 @@ export default {
           disabled: false,
           headers: {
             Authorization: `Bearer ${this.wikiToken}`
-          }
-        }
-      }
-      if (this.wedriveEnabled && this.token) {
-        servers[mcpNames.wedrive] = {
-          type: 'http',
-          url: this.wedriveMcpUrl,
-          disabled: false,
-          headers: {
-            Authorization: `Bearer ${this.token}`
           }
         }
       }
@@ -208,16 +190,11 @@ export default {
         this.wikiConfigured = Boolean(
           data && data.wikiConfigured && this.wikiToken
         )
-        this.wedriveEnabled = Boolean(data && data.wedriveEnabled)
-        this.wedriveMcpPath = String(
-          (data && data.wedriveMcpPath) || '/wedrive-mcp/mcp'
-        )
         if (!this.token) throw new Error('MCP 服务未返回可用密钥')
       } catch (error) {
         this.token = ''
         this.wikiToken = ''
         this.wikiConfigured = false
-        this.wedriveEnabled = false
         this.error = userMessageFromError(error)
       } finally {
         this.loading = false

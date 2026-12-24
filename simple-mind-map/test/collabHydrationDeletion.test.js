@@ -8,7 +8,7 @@ const from = source.indexOf('  async hydrateFromHttp(')
 const to = source.indexOf('\n  findTreeNode(', from)
 const methods = vm.runInNewContext(`({${source.slice(from, to).replace('\n  async hydrateNodeData(', ',\n  async hydrateNodeData(')}})`, {
   console, Promise, Date, Map, Set, Number, Array, Error,
-  beginHydration,
+  isGeneralizationScopeNode: () => false, beginHydration,
   clearHydratedSelection: value => value
 })
 const deletionStart = source.indexOf('  tombstoneDeletedUid(')
@@ -21,7 +21,7 @@ function fixture() {
   const data = { data: { uid: 'parent', childCount: 2 }, children: [] }
   const node = { nodeData: data, getData: key => data.data[key] }
   const context = {
-    ...methods, ...deletionMethods,
+    ...methods, ...deletionMethods, isVirtualGeneralizationUid: () => false,
     deletedUids: new Set(), abandonedInsertUids: new Set(), recentHttpDeleted: new Map(),
     dirtySubtrees: new Map(), hydratedUids: new Set(), hydrateFailedUids: new Set(), hydrateInflight: new Map(),
     isTombstonedUid(uid) { return this.deletedUids.has(uid) },

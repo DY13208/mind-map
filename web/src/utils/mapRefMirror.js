@@ -4,7 +4,7 @@ import { normalizeMapRef, isMirrorMapRef } from '@/utils/mapRefNav'
 import {
   getFileSubtree,
   getMapVersion,
-  getFileWriteGuard,
+  addFileNode,
   patchFileNode,
   deleteFileNode
 } from '@/utils/fileApi'
@@ -12,8 +12,6 @@ import { copyNodeAttachments } from '@/utils/copyNodeAttachments'
 
 const MAX_MIRROR_NODES = 2000
 const POLL_MS = 2500
-// 写回源图连续失败几次后提示用户
-const NOTIFY_AFTER_ATTEMPTS = 3
 let suppressForwardDepth = 0
 
 export function withMirrorForwardSuppressed(fn) {
@@ -390,27 +388,11 @@ function extractCommandUids(name, args, mindMap) {
   return [...new Set(uids.filter(Boolean))]
 }
 
-function isMissingNodeError(err) {
-  return ['NODE_NOT_FOUND', 'NODE_DELETED', 'TARGET_DELETED'].includes(
-    String((err && err.code) || '')
-  )
-}
-
-/** 源图明确拒绝（无权限、节点已删等），重试没有意义；冲突和限流可以重试 */
-function isPermanentForwardError(err) {
-  const status = Number(err && (err.statusCode || err.status)) || 0
-  return (
-    isMissingNodeError(err) ||
-    (status >= 400 && status < 500 && ![408, 409, 425, 428, 429].includes(status))
-  )
-}
-
-/** 子树里有没有不来自源图、只属于本图的节点 */
-function hasLocalOnlyDescendant(nodeData, uidMap) {
-  return ((nodeData && nodeData.children) || []).some(child => {
-    const uid = child && child.data && String(child.data.uid || '')
-    return (uid && !(uidMap && uidMap[uid])) || hasLocalOnlyDescendant(child, uidMap)
-  })
+function parentUidOf(node) {
+  if (!node || !node.parent || typeof node.parent.getData !== 'function') {
+    return ''
+  }
+  return String(node.parent.getData('uid') || '')
 }
 
 /**
@@ -567,15 +549,8 @@ export class MapRefMirrorSync {
     this._timer = null
     this._busy = false
     this._applyingRemote = false
+    this._forwarding = false
     this._stopped = false
-    // 写回源图的任务串行执行；未成功的改动留在 pending 里重试，
-    // 期间拉取源图不得用旧内容覆盖它们。
-    this._queue = Promise.resolve()
-    this._queueDepth = 0
-    this._pendingPatches = new Map() // localUid -> { mapId, peerUid, text?, note? }
-    this._pendingRemovals = new Map() // localUid -> { mapId, peerUid, hostUid, keepChildren }
-    // 每次本地改动 +1，让已经读到旧源图数据的拉取中止并重来
-    this._localEpoch = 0
     this._peerCursor = new Map() // mapId -> version
     this._bound = false
     this._onAfterExecCommand = this._onAfterExecCommand.bind(this)
@@ -635,79 +610,176 @@ export class MapRefMirrorSync {
 
   // Command 发出的是 (name, ...args)，不是 { name, args }
   _onAfterExecCommand(name, ...args) {
-    if (this._applyingRemote || this._stopped || suppressForwardDepth > 0) return
-    if (!name || typeof name !== 'string') return
-    this._forwardLocalCommand(name, args).catch(err => {
-      console.warn('[mapRefMirror] forward failed', err)
-    })
-  }
-
-  /**
-   * 只转发源图带过来的节点（在 uidMap 里）的编辑和删除。
-   * 用户在子脑图下新增的节点属于本图，不写入源图。
-   * 目标和内容在命令触发时同步记下，之后的重渲染、换选不会影响它。
-   */
-  async _forwardLocalCommand(name, args) {
-    if (name === 'REMOVE_NODE' || name === 'REMOVE_CURRENT_NODE') {
-      this._collectRemovals(args, name === 'REMOVE_CURRENT_NODE')
-    } else if (
-      name === 'SET_NODE_TEXT' ||
-      name === 'SET_NODE_NOTE' ||
-      name === 'SET_NODE_DATA'
+    if (
+      this._applyingRemote ||
+      this._forwarding ||
+      this._stopped ||
+      suppressForwardDepth > 0
     ) {
-      this._collectPatches(name, args)
-    } else {
       return
     }
-    if (this._hasPending()) await this._enqueueFlush()
-  }
-
-  _hasPending() {
-    return this._pendingPatches.size > 0 || this._pendingRemovals.size > 0
-  }
-
-  _enqueueFlush() {
-    this._queueDepth += 1
-    const job = this._queue
-      .then(() => this._flushPending())
-      .finally(() => {
-        this._queueDepth -= 1
+    if (!name || typeof name !== 'string') return
+    // 等本房间协同刷完再转发，避免抢在本地 insert ack 前
+    Promise.resolve()
+      .then(() => this._forwardLocalCommand(name, args))
+      .catch(err => {
+        console.warn('[mapRefMirror] forward failed', err)
+        this._notify('forwardError', { error: (err && err.message) || String(err) })
       })
-    this._queue = job.catch(() => {})
-    return job
   }
 
-  _collectPatches(name, args) {
-    const patch = name === 'SET_NODE_DATA' && args[1]
-    const hasField = key => patch && Object.prototype.hasOwnProperty.call(patch, key)
-    const editsText = name === 'SET_NODE_TEXT' || (name === 'SET_NODE_DATA' && hasField('text'))
-    const editsNote = name === 'SET_NODE_NOTE' || (name === 'SET_NODE_DATA' && hasField('note'))
-    // SET_NODE_ACTIVE also emits SET_NODE_DATA. Selection, folding and styling
-    // must never resend a stale text/note snapshot to the referenced map.
-    if (!editsText && !editsNote) return
+  async _forwardLocalCommand(name, args) {
+    if (this._applyingRemote || this._stopped || suppressForwardDepth > 0) return
     const hosts = collectMirrorHosts(this.mindMap)
     if (!hosts.length) return
-    for (const uid of extractCommandUids(name, args, this.mindMap)) {
-      const hit = findMirrorForLocalUid(hosts, uid)
-      if (!hit) continue
-      const live = this.mindMap.renderer.findNodeByUid(uid)
-      if (!live || typeof live.getData !== 'function') continue
-      const next = {
-        ...(this._pendingPatches.get(uid) || {}),
-        mapId: hit.ref.mapId,
-        peerUid: hit.peerUid,
-        attempts: 0
+
+    const structuralInsert =
+      name === 'INSERT_CHILD_NODE' ||
+      name === 'INSERT_MULTI_CHILD_NODE' ||
+      name === 'INSERT_NODE' ||
+      name === 'INSERT_MULTI_NODE'
+    const structuralRemove =
+      name === 'REMOVE_NODE' || name === 'REMOVE_CURRENT_NODE'
+    const textLike =
+      name === 'SET_NODE_TEXT' ||
+      name === 'SET_NODE_NOTE' ||
+      name === 'SET_NODE_DATA' ||
+      name === 'SET_NODE_STYLES' ||
+      name === 'SET_NODE_STYLE'
+
+    if (!structuralInsert && !structuralRemove && !textLike) return
+
+    this._forwarding = true
+    try {
+      if (structuralInsert) {
+        await this._forwardInserts(hosts, args)
+        return
       }
-      if (editsText) next.text = stripHtml(live.getData('text'))
-      if (editsNote) next.note = live.getData('note') || ''
-      this._pendingPatches.set(uid, next)
-      this._localEpoch += 1
+      if (structuralRemove) {
+        await this._forwardRemoves(hosts, args)
+        return
+      }
+      await this._forwardPatches(hosts, name, args)
+    } finally {
+      this._forwarding = false
     }
   }
 
-  _collectRemovals(args, keepChildren) {
-    const hosts = collectMirrorHosts(this.mindMap)
-    if (!hosts.length) return
+  async _persistUidMap(host, { asRemote = false } = {}) {
+    const node = host.node
+    if (!node || typeof node.getData !== 'function') return
+    const live =
+      (this.mindMap.renderer &&
+        this.mindMap.renderer.findNodeByUid &&
+        this.mindMap.renderer.findNodeByUid(host.uid)) ||
+      node
+    const ref = normalizeMapRef(live.getData('mapRef'))
+    if (!isMirrorMapRef(ref)) return
+    const next = {
+      ...ref,
+      uidMap: { ...(host.ref.uidMap || {}) },
+      mirrorRootUid: host.uid || ref.mirrorRootUid
+    }
+    // 同步内存中的 host.ref
+    host.ref = next
+    const apply = () => {
+      live.setData({ mapRef: next })
+      this.mindMap.execCommand('SET_NODE_MAP_REF', live, next)
+    }
+    this._applyingRemote = true
+    try {
+      if (asRemote) withCollabRemoteApply(this.mindMap, apply)
+      else apply()
+    } finally {
+      this._applyingRemote = false
+    }
+  }
+
+  async _forwardInserts(hosts, args) {
+    const parents = Array.isArray(args && args[0])
+      ? args[0]
+      : args && args[0]
+        ? [args[0]]
+        : (this.mindMap.renderer.activeNodeList || [])
+    for (const parent of parents) {
+      if (!parent || typeof parent.getData !== 'function') continue
+      const parentUid = String(parent.getData('uid') || '')
+      const hit = findMirrorForLocalUid(hosts, parentUid)
+      if (!hit) continue
+      const kids = parent.children || []
+      for (const child of kids) {
+        if (!child || typeof child.getData !== 'function') continue
+        const localUid = String(child.getData('uid') || '')
+        if (!localUid) continue
+        if (hit.ref.uidMap && hit.ref.uidMap[localUid]) continue
+        // 新插入的本地节点 → 在目标房创建
+        const text = stripHtml(child.getData('text'))
+        const note = child.getData('note')
+        const peerParent = hit.ref.uidMap[parentUid]
+        if (!peerParent) continue
+        try {
+          const res = await addFileNode(hit.ref.mapId, {
+            parent: peerParent,
+            parent_uid: peerParent,
+            text: text || '(空)',
+            note: note || undefined,
+            originMirror: this.sourceRoomKey
+          })
+          const peerUid =
+            (res && (res.uid || res.node_uid || (res.node && res.node.uid))) ||
+            ''
+          if (!peerUid) continue
+          hit.ref.uidMap = { ...(hit.ref.uidMap || {}), [localUid]: String(peerUid) }
+          await this._persistUidMap(hit)
+          // 递归：若插入时带了整棵子树
+          await this._forwardNewSubtree(hit, child)
+          await this._bumpPeerCursor(hit.ref.mapId)
+        } catch (err) {
+          console.warn('[mapRefMirror] add peer node failed', err)
+        }
+      }
+    }
+  }
+
+  async _forwardNewSubtree(host, localNode) {
+    const kids = (localNode && localNode.children) || []
+    for (const child of kids) {
+      if (!child || typeof child.getData !== 'function') continue
+      const localUid = String(child.getData('uid') || '')
+      const parentUid = parentUidOf(child)
+      if (!localUid || !parentUid) continue
+      if (host.ref.uidMap && host.ref.uidMap[localUid]) {
+        await this._forwardNewSubtree(host, child)
+        continue
+      }
+      const peerParent = host.ref.uidMap[parentUid]
+      if (!peerParent) continue
+      try {
+        const res = await addFileNode(host.ref.mapId, {
+          parent: peerParent,
+          parent_uid: peerParent,
+          text: stripHtml(child.getData('text')) || '(空)',
+          note: child.getData('note') || undefined,
+          originMirror: this.sourceRoomKey
+        })
+        const peerUid =
+          (res && (res.uid || res.node_uid || (res.node && res.node.uid))) ||
+          ''
+        if (!peerUid) continue
+        host.ref.uidMap = {
+          ...(host.ref.uidMap || {}),
+          [localUid]: String(peerUid)
+        }
+        await this._persistUidMap(host)
+        await this._forwardNewSubtree(host, child)
+        await this._bumpPeerCursor(host.ref.mapId)
+      } catch (err) {
+        console.warn('[mapRefMirror] add peer subtree node failed', err)
+      }
+    }
+  }
+
+  async _forwardRemoves(hosts, args) {
     const targets = Array.isArray(args && args[0])
       ? args[0]
       : args && args[0]
@@ -720,130 +792,59 @@ export class MapRefMirrorSync {
           : node && typeof node.getData === 'function'
             ? String(node.getData('uid') || '')
             : ''
+      if (!uid) continue
       const hit = findMirrorForLocalUid(hosts, uid)
       if (!hit) continue
       // 不删目标根（宿主对应的 peer root）
       if (hit.ref.nodeId && hit.peerUid === hit.ref.nodeId) continue
-      this._pendingPatches.delete(uid)
-      this._pendingRemovals.set(uid, {
-        mapId: hit.ref.mapId,
-        peerUid: hit.peerUid,
-        hostUid: hit.uid,
-        keepChildren,
-        attempts: 0
-      })
-      this._localEpoch += 1
-    }
-  }
-
-  async _flushPending() {
-    for (const [uid, entry] of [...this._pendingPatches]) {
-      await this._settle(this._pendingPatches, uid, entry, () => this._sendPatch(entry))
-    }
-    for (const [uid, entry] of [...this._pendingRemovals]) {
-      await this._settle(this._pendingRemovals, uid, entry, async () => {
-        await this._sendRemoval(entry)
-        this._unmapLocalUid(entry.hostUid, uid)
-      })
-    }
-  }
-
-  /** 成功或被源图明确拒绝才移出 pending；网络、版本竞争等情况留待轮询重试 */
-  async _settle(pending, uid, entry, send) {
-    if (pending.get(uid) !== entry) return
-    try {
-      await send()
-    } catch (err) {
-      const permanent = isPermanentForwardError(err)
-      console.warn('[mapRefMirror] write to source failed', entry.peerUid, err)
-      if (pending.get(uid) !== entry) return
-      entry.attempts += 1
-      if (permanent) pending.delete(uid)
-      if (permanent || entry.attempts === NOTIFY_AFTER_ATTEMPTS) {
-        this._notify('forwardError', {
-          error: (err && err.message) || String(err),
-          permanent
+      try {
+        await deleteFileNode(hit.ref.mapId, hit.peerUid, {
+          keepChildren: false
         })
+        if (hit.ref.uidMap) {
+          delete hit.ref.uidMap[uid]
+          await this._persistUidMap(hit)
+        }
+        await this._bumpPeerCursor(hit.ref.mapId)
+      } catch (err) {
+        console.warn('[mapRefMirror] delete peer node failed', err)
       }
-      return
-    }
-    // 发送期间又有新编辑时，entry 已被替换，保留新的那条
-    if (pending.get(uid) === entry) pending.delete(uid)
-  }
-
-  /** 服务端要求受保护写入携带当前字段版本 / 子树校验值，否则 428 */
-  async _readPeerGuard(mapId, peerUid, withSubtreeToken) {
-    const res = await getFileWriteGuard(mapId, peerUid, withSubtreeToken)
-    const row = res && res.items && res.items[0]
-    if (!row || String(row.uid) !== String(peerUid)) {
-      const err = new Error('源图节点已不存在')
-      err.code = 'NODE_NOT_FOUND'
-      err.statusCode = 404
-      throw err
-    }
-    return row
-  }
-
-  async _sendPatch(entry) {
-    const row = await this._readPeerGuard(entry.mapId, entry.peerUid, false)
-    const data = row.data || {}
-    const versions = data.__fv || {}
-    const body = { originMirror: this.sourceRoomKey }
-    const expected = { uid: entry.peerUid }
-    // 内容相同就不写，避免只是点开又关闭编辑框时抹掉源图的富文本格式。
-    // 超长节点会分片返回、缺少该字段，此时按有改动处理。
-    if (entry.text != null && (data.text == null || stripHtml(data.text) !== entry.text)) {
-      body.text = entry.text
-      expected['__fv.text'] = Number(versions.text) || 0
-    }
-    if (
-      entry.note != null &&
-      (row.content_fragment || String(data.note || '') !== entry.note)
-    ) {
-      body.note = entry.note
-      expected['__fv.note'] = Number(versions.note) || 0
-    }
-    if (body.text == null && body.note == null) return
-    const res = await patchFileNode(entry.mapId, entry.peerUid, { ...body, expected })
-    this._advancePeerCursor(entry.mapId, res)
-  }
-
-  async _sendRemoval(entry) {
-    try {
-      const row = await this._readPeerGuard(entry.mapId, entry.peerUid, true)
-      const res = await deleteFileNode(entry.mapId, entry.peerUid, {
-        keepChildren: entry.keepChildren,
-        expected: { uid: entry.peerUid, subtree_token: row.subtree_token }
-      })
-      this._advancePeerCursor(entry.mapId, res)
-    } catch (err) {
-      // 源图里已经没有了，等同于删除成功
-      if (!isMissingNodeError(err)) throw err
     }
   }
 
-  _unmapLocalUid(hostUid, localUid) {
-    if (this._stopped) return
-    const live = this.mindMap.renderer.findNodeByUid(hostUid)
-    const ref = live && normalizeMapRef(live.getData('mapRef'))
-    if (!isMirrorMapRef(ref) || !ref.uidMap || !ref.uidMap[localUid]) return
-    const uidMap = { ...ref.uidMap }
-    delete uidMap[localUid]
-    const next = { ...ref, uidMap }
-    this._applyingRemote = true
-    try {
-      live.setData({ mapRef: next })
-      this.mindMap.execCommand('SET_NODE_MAP_REF', live, next)
-    } finally {
-      this._applyingRemote = false
-    }
-  }
-
-  /** 仅当源图版本恰好只多了自己这一次写入时跳过回拉，否则交给轮询取他人改动 */
-  _advancePeerCursor(mapId, res) {
-    const version = Number(res && res.version) || 0
-    if (version && version === (this._peerCursor.get(mapId) || 0) + 1) {
-      this._peerCursor.set(mapId, version)
+  async _forwardPatches(hosts, name, args) {
+    const patch = name === 'SET_NODE_DATA' && args[1]
+    const hasField = key => patch && Object.prototype.hasOwnProperty.call(patch, key)
+    const editsText = name === 'SET_NODE_TEXT' || (name === 'SET_NODE_DATA' && hasField('text'))
+    const editsNote = name === 'SET_NODE_NOTE' || (name === 'SET_NODE_DATA' && hasField('note'))
+    // SET_NODE_ACTIVE also emits SET_NODE_DATA. Selection, folding and styling
+    // must never resend a stale text/note snapshot to the referenced map.
+    if (!editsText && !editsNote) return
+    const uids = extractCommandUids(name, args, this.mindMap)
+    for (const uid of uids) {
+      const hit = findMirrorForLocalUid(hosts, uid)
+      if (!hit) continue
+      const live =
+        (this.mindMap.renderer &&
+          this.mindMap.renderer.findNodeByUid &&
+          this.mindMap.renderer.findNodeByUid(uid)) ||
+        null
+      if (!live || typeof live.getData !== 'function') continue
+      const body = { originMirror: this.sourceRoomKey }
+      if (editsText) {
+        body.text = stripHtml(live.getData('text'))
+      }
+      if (editsNote) {
+        const note = live.getData('note')
+        if (note != null) body.note = note
+      }
+      if (body.text == null && body.note == null) continue
+      try {
+        await patchFileNode(hit.ref.mapId, hit.peerUid, body)
+        await this._bumpPeerCursor(hit.ref.mapId)
+      } catch (err) {
+        console.warn('[mapRefMirror] patch peer failed', err)
+      }
     }
   }
 
@@ -851,15 +852,12 @@ export class MapRefMirrorSync {
     if (
       this._busy ||
       this._stopped ||
-      this._queueDepth > 0 ||
+      this._forwarding ||
       this._applyingRemote ||
       suppressForwardDepth > 0
     ) {
       return
     }
-    // 先把上次没写成功的改动重试一遍，再拉源图
-    if (this._hasPending()) await this._enqueueFlush()
-    if (this._busy || this._stopped || this._queueDepth > 0) return
     const hosts = collectMirrorHosts(this.mindMap)
     if (!hosts.length) return
     this._busy = true
@@ -871,8 +869,6 @@ export class MapRefMirrorSync {
         byRoom.set(h.ref.mapId, list)
       })
       for (const [mapId, roomHosts] of byRoom.entries()) {
-        // 本图已删、源图还没删掉的节点，此时拉取会把它们重新插回来
-        if ([...this._pendingRemovals.values()].some(item => item.mapId === mapId)) continue
         let version = this._peerCursor.get(mapId) || 0
         try {
           const verRes = await getMapVersion(mapId)
@@ -912,7 +908,6 @@ export class MapRefMirrorSync {
   async _pullHostSubtree(host) {
     const ref = host.ref
     if (!isMirrorMapRef(ref)) return false
-    host.epoch = this._localEpoch
     let fetched
     try {
       fetched = await fetchMirrorTree(ref.mapId, ref.nodeId, {
@@ -923,23 +918,22 @@ export class MapRefMirrorSync {
       return false
     }
     if (fetched.unchanged) return true
-    if (!fetched.tree || this._isPullStale(host)) return false
+    if (!fetched.tree || this._stopped) return false
 
     const live = this.mindMap.renderer.findNodeByUid(host.uid)
     if (!live || !mapRefUtil.mapRefEquals(live.getData('mapRef'), ref)) return false
 
-    const pending = this._pendingPatches.get(host.uid) || {}
     this._applyRemote(() => {
       const rootText = stripHtml(fetched.tree.data && fetched.tree.data.text)
       const rootNote = (fetched.tree.data && fetched.tree.data.note) || ''
-      if (pending.text == null && rootText && stripHtml(live.getData('text')) !== rootText) {
+      if (rootText && stripHtml(live.getData('text')) !== rootText) {
         this.mindMap.renderer.setNodeDataRender(live, {
           text: rootText,
           richText: false,
           resetRichText: true
         })
       }
-      if (pending.note == null && rootNote !== (live.getData('note') || '')) {
+      if (rootNote !== (live.getData('note') || '')) {
         this.mindMap.execCommand('SET_NODE_NOTE', live, rootNote)
       }
     })
@@ -965,11 +959,6 @@ export class MapRefMirrorSync {
       this.mindMap.execCommand('SET_NODE_MAP_REF', live, nextRef)
     })
     return synced
-  }
-
-  /** 拉取开始后本地又有改动，手里的源图数据已过期 */
-  _isPullStale(host) {
-    return this._stopped || host.epoch !== this._localEpoch
   }
 
   /**
@@ -998,7 +987,7 @@ export class MapRefMirrorSync {
   }
 
   async _syncChildren(localParent, peerChildren, reverse, host, canRemove) {
-    if (this._isPullStale(host)) return false
+    if (this._stopped) return false
     const parentData = localParent.nodeData
     const needsChildren = () =>
       parentData.data.hasMore ||
@@ -1008,7 +997,7 @@ export class MapRefMirrorSync {
       // 未加载的镜像成员已有本地 UID，补齐本房子树后再比较，避免重复插入。
       if (!cooperate || typeof cooperate.hydrateNodeData !== 'function') return false
       await cooperate.hydrateNodeData(parentData)
-      if (needsChildren() || this._isPullStale(host)) return false
+      if (needsChildren() || this._stopped) return false
     }
     const localKids = [...(parentData.children || [])]
     const usedLocal = new Set()
@@ -1032,7 +1021,6 @@ export class MapRefMirrorSync {
       }
 
       if (!localNode) {
-        const uidMapBefore = host.ref.uidMap
         let tree = this._remapPeerSubtree(peerChild, reverse, host)
         if (!tree) continue
         // poll 拉到的新节点若带产物，同样复制到当前房
@@ -1041,11 +1029,7 @@ export class MapRefMirrorSync {
           host.ref && host.ref.mapId,
           currentRoomKey(this.mindMap)
         )
-        if (this._isPullStale(host)) {
-          // 这棵子树没有插入，撤销刚登记的映射
-          host.ref.uidMap = uidMapBefore
-          return false
-        }
+        if (this._stopped) return false
         tree = (transferred.trees && transferred.trees[0]) || tree
         markInsertingTree([tree])
         this._applyRemote(() => {
@@ -1062,13 +1046,12 @@ export class MapRefMirrorSync {
 
       usedLocal.add(localUid)
       const patch = {}
-      const pending = this._pendingPatches.get(localUid) || {}
       const peerText = stripHtml(peerChild.data.text)
-      if (pending.text == null && peerText && stripHtml(localNode.getData('text')) !== peerText) {
+      if (peerText && stripHtml(localNode.getData('text')) !== peerText) {
         Object.assign(patch, { text: peerText, richText: false, resetRichText: true })
       }
       const peerNote = peerChild.data.note || ''
-      if (pending.note == null && peerNote !== (localNode.getData('note') || '')) patch.note = peerNote
+      if (peerNote !== (localNode.getData('note') || '')) patch.note = peerNote
       if (Object.keys(patch).length) {
         // 折叠节点只有树数据，没有 SVG 实例，等它展开时再绘制。
         if (typeof localNode.reRender === 'function') {
@@ -1087,20 +1070,14 @@ export class MapRefMirrorSync {
         canRemove
       )
       if (!childSynced) synced = false
-      if (this._isPullStale(host)) return false
     }
 
-    if (!canRemove) return synced
+    if (!canRemove || this._stopped) return synced
     // 源子树完整时，才能把缺席的映射节点视为已删除。
     for (const child of localKids) {
       const uid = child && child.data && String(child.data.uid || '')
       if (!uid || usedLocal.has(uid)) continue
       if (!(host.ref.uidMap && host.ref.uidMap[uid])) continue
-      // 下面挂着用户自己加的节点：源图删了也保留，转为本图普通节点
-      if (hasLocalOnlyDescendant(child, host.ref.uidMap)) {
-        delete host.ref.uidMap[uid]
-        continue
-      }
       const kid = this._findDataChild(localParent, uid)
       if (!kid) continue
       try {
@@ -1151,6 +1128,20 @@ export class MapRefMirrorSync {
       }
     }
     return null
+  }
+
+  async _bumpPeerCursor(mapId) {
+    const id = String(mapId || '')
+    if (!id) return
+    try {
+      const verRes = await getMapVersion(id)
+      const current = Number(
+        (verRes && (verRes.version || verRes.currentVersion)) || 0
+      )
+      if (current) this._peerCursor.set(id, current)
+    } catch (e) {
+      /* ignore */
+    }
   }
 }
 

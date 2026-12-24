@@ -13,16 +13,8 @@ async function refreshToken() {
     credentials: 'same-origin',
     headers: { 'X-Requested-With': 'XMLHttpRequest' }
   })
-  if (!response.ok) return ''
-  const text = await response.text()
-  try {
-    const data = JSON.parse(text)
-    return data && data.token ? data.token : ''
-  } catch (_) {
-    // A missing refresh cookie returns plain text, not JSON. Treat that as logged out
-    // so the hidden OpenID frame can sign the current user into AI tools.
-    return ''
-  }
+  const data = response.ok ? await response.json() : null
+  return data && data.token ? data.token : ''
 }
 
 function loginWithHiddenFrame() {
@@ -95,32 +87,15 @@ function finalText(event) {
   return ''
 }
 
-function messageError(message) {
-  if (!message || typeof message !== 'object') return ''
-  if (typeof message.error === 'string' && message.error.trim()) return message.error.trim()
-  const parts = Array.isArray(message.content) ? message.content : []
-  for (const part of parts) {
-    if (part && part.type === 'error' && part.error) return String(part.error).trim()
-  }
-  return ''
-}
-
-function readableProviderError(text) {
-  const raw = String(text || '')
-  const match = raw.match(/"message"\s*:\s*"([^"]+)"/)
-  return match ? match[1] : raw
-}
-
 async function readSse(response, { signal, onDelta, onEvent }) {
   if (!response.body || !response.body.getReader) {
     const text = await response.text()
-    return { content: text, responseMessageId: '' }
+    return text
   }
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
   let content = ''
-  let responseMessageId = ''
   const consume = block => {
     const dataLine = block.split('\n').filter(line => line.startsWith('data:')).map(line => line.slice(5).trim()).join('')
     if (!dataLine) return false
@@ -137,16 +112,7 @@ async function readSse(response, { signal, onDelta, onEvent }) {
     if (event.final === true) {
       const done = finalText(event)
       if (done) content = done
-      const failure =
-        messageError(event.responseMessage) ||
-        messageError(event.response) ||
-        messageError(event.message)
-      if (!content && failure) throw new Error(readableProviderError(failure))
       if (onDelta) onDelta(content)
-      const responseMessage = event.responseMessage || event.response
-      if (responseMessage && responseMessage.messageId) {
-        responseMessageId = responseMessage.messageId
-      }
       return true
     }
     return false
@@ -162,12 +128,12 @@ async function readSse(response, { signal, onDelta, onEvent }) {
     const parts = buffer.split('\n\n')
     buffer = parts.pop() || ''
     for (const part of parts) {
-      if (consume(part)) return { content, responseMessageId }
+      if (consume(part)) return content
     }
     if (done) break
   }
   if (buffer.trim()) consume(buffer)
-  return { content, responseMessageId }
+  return content
 }
 
 export async function checkLibreChatHealth() {
@@ -182,24 +148,11 @@ export async function checkLibreChatHealth() {
   }
 }
 
-export async function streamLibreChat({
-  messages,
-  conversationId,
-  parentMessageId,
-  agentId,
-  model,
-  signal,
-  onDelta,
-  onEvent
-} = {}) {
+export async function streamLibreChat({ messages, conversationId, signal, onDelta, onEvent } = {}) {
   const token = await bearer()
   const text = messageText(messages)
   if (!text) throw new Error('没有可执行的内容')
-  // Saved agents are loaded only when the chat endpoint is `agents`.
-  // Posting to DeepSeek forces the ephemeral agent and drops agent_id.
-  const useAgent = !!String(agentId || '').trim()
-  const endpoint = useAgent ? 'agents' : 'DeepSeek'
-  const started = await fetch('/ai-workspace/api/agents/chat/' + endpoint, {
+  const started = await fetch('/ai-workspace/api/agents/chat/DeepSeek', {
     method: 'POST',
     credentials: 'same-origin',
     signal,
@@ -213,12 +166,10 @@ export async function streamLibreChat({
       sender: 'User',
       isCreatedByUser: true,
       conversationId: libreChatConversationId(conversationId),
-      parentMessageId: parentMessageId || NO_PARENT,
-      endpoint,
-      ...(useAgent
-        ? { agent_id: String(agentId).trim() }
-        : { endpointType: 'custom' }),
-      model: model || (useAgent ? 'deepseek-v4-pro' : 'deepseek-flash'),
+      parentMessageId: NO_PARENT,
+      endpoint: 'DeepSeek',
+      endpointType: 'custom',
+      model: 'deepseek-flash',
       generationProtocolVersion: 2,
       clientTimestamp: new Date().toISOString()
     })
@@ -233,62 +184,8 @@ export async function streamLibreChat({
     headers: { Authorization: 'Bearer ' + token, 'X-Requested-With': 'XMLHttpRequest' }
   })
   if (!stream.ok) throw new Error('AI 工具执行流打开失败（' + stream.status + '）')
-  const streamed = await readSse(stream, { signal, onDelta, onEvent })
-  return {
-    content: streamed.content,
-    conversationId: startedBody.conversationId || streamId,
-    responseMessageId: streamed.responseMessageId || '',
-    events: [],
-    toolCalls: [],
-    eventToolCalls: []
-  }
-}
-
-const MODELING_EXPERT_NAMES = ['WCPD 建模专家（内置）', 'WCPD 建模专家', 'AI建模专家']
-
-function modelingExpertFrom(list) {
-  return (list || []).find(agent => MODELING_EXPERT_NAMES.indexOf(String((agent && agent.name) || '').trim()) !== -1)
-}
-
-async function readAgentPage(token, search, cursor) {
-  const params = new URLSearchParams({ limit: '100' })
-  if (search) params.set('search', search)
-  if (cursor) params.set('cursor', cursor)
-  const response = await fetch('/ai-workspace/api/agents?' + params, {
-    credentials: 'same-origin',
-    cache: 'no-store',
-    headers: { Authorization: 'Bearer ' + token, 'X-Requested-With': 'XMLHttpRequest' }
-  })
-  const page = response.ok ? await response.json() : {}
-  if (!response.ok) throw new Error(page.error || page.message || '无法读取 AI 工具里的智能体')
-  return page
-}
-
-async function findAgentByName(token, search) {
-  let cursor = ''
-  let guard = 0
-  do {
-    const page = await readAgentPage(token, search, cursor)
-    const found = modelingExpertFrom(page.data || page.agents)
-    if (found && found.id) {
-      return {
-        id: found.id,
-        name: found.name || 'WCPD 建模专家',
-        model: found.model || 'deepseek-v4-pro'
-      }
-    }
-    cursor = page.has_more ? page.after : ''
-    guard += 1
-  } while (cursor && guard < 8)
-  return null
-}
-
-/** 当前账号在 AI 工具里能用的 WCPD 建模专家。 */
-export async function findModelingExpert() {
-  const token = await bearer()
-  const found = (await findAgentByName(token, 'WCPD 建模专家')) || (await findAgentByName(token, ''))
-  if (!found) throw new Error('AI 工具里还没有「WCPD 建模专家」')
-  return found
+  const content = await readSse(stream, { signal, onDelta, onEvent })
+  return { content, conversationId: startedBody.conversationId || streamId, events: [], toolCalls: [], eventToolCalls: [] }
 }
 
 export async function searchLibreChatConversations(query) {
