@@ -426,6 +426,7 @@ node scripts/wiki-mcp-token.js dev-local
 | `KNOWLEDGE_MCP_MAX_WRITE_CHARS` | `wiki_create` / `wiki_update` / `docmost_ai_upsert` 写入正文上限，默认 200000 |
 | `KNOWLEDGE_WIKI_SEARCH_LIMIT` / `_MAX_LIMIT` | 搜索默认条数 / 上限，默认 20 / 50 |
 | `KNOWLEDGE_MCP_BIND` | knowledge-mcp 的端口监听地址。默认 `127.0.0.1`（仅同机）；跨机访问设为 `0.0.0.0`，**必须同时配防火墙来源限制** |
+| `KNOWLEDGE_MCP_ENABLED` | 默认 `true`。设为 `false` 后关闭整个 knowledge-mcp / `wcpd-wiki`。`scripts/docker-up.js` 会停止该服务并把副本数收成 0。直接 `docker compose up` 时同时设 `KNOWLEDGE_MCP_REPLICAS=0` |
 
 ---
 

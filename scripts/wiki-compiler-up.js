@@ -23,8 +23,13 @@ for (const key of Object.keys(env)) if (/^DOCMOST_|^WIKI_MINDMAP_HOOK_SECRET$/.t
 env.DOCMOST_SYNC_ENABLED = 'false'
 for (const key of ['DOCMOST_DATABASE_URL','DOCMOST_APP_SECRET','DOCMOST_SSO_SECRET']) env[key] = ''
 const graphEnabled = !/^(false|0|off|no)$/i.test(String(env.WIKI_COMPILER_ENABLED ?? 'true'))
+const knowledgeMcpRaw = env.KNOWLEDGE_MCP_ENABLED
+const knowledgeMcpValue = knowledgeMcpRaw == null || String(knowledgeMcpRaw).trim() === '' ? 'true' : String(knowledgeMcpRaw).trim()
+const knowledgeMcpEnabled = !/^(false|0|off|no)$/i.test(knowledgeMcpValue)
+if (!knowledgeMcpEnabled) env.KNOWLEDGE_MCP_REPLICAS = '0'
 if (!graphEnabled) require('node:child_process').execFileSync('docker', ['compose', '-f', 'docker-compose.yml', 'stop', 'wiki-graph'], { cwd: root, env, stdio: 'inherit', windowsHide: true })
+if (!knowledgeMcpEnabled) require('node:child_process').execFileSync('docker', ['compose', '-f', 'docker-compose.yml', 'stop', 'knowledge-mcp'], { cwd: root, env, stdio: 'inherit', windowsHide: true })
 const child = spawn('docker', ['compose', '-f', 'docker-compose.yml', 'up', '-d', '--build',
-  'postgres', 'redis', ...(graphEnabled ? ['wiki-graph'] : []), 'knowledge-mcp', 'app'], { cwd: root, env, stdio: 'inherit', windowsHide: true })
+  'postgres', 'redis', ...(graphEnabled ? ['wiki-graph'] : []), ...(knowledgeMcpEnabled ? ['knowledge-mcp'] : []), 'app'], { cwd: root, env, stdio: 'inherit', windowsHide: true })
 child.on('error', error => { console.error(error.message); process.exitCode = 1 })
 child.on('exit', code => { process.exitCode = code || 0 })

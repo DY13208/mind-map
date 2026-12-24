@@ -103,6 +103,10 @@ test('device bundle includes only enabled services and binds credentials to the 
   assert.equal(calls, 1)
   const minimal = await mcpDeviceServers('owner', 'https://fixture.test', { env: { MCP_TOKEN: env.MCP_TOKEN }, fileKbConfig })
   assert.deepEqual(Object.keys(minimal), ['wcpd']); assert.equal(calls, 1)
+  const disabled = await mcpDeviceServers('owner', 'https://fixture.test', {
+    env: { ...env, KNOWLEDGE_MCP_ENABLED: 'false' }, fileKbConfig
+  })
+  assert.deepEqual(Object.keys(disabled), ['wcpd', 'file-kb'])
 })
 
 test('failed bundle preparation remains retryable, but expiry during preparation never returns credentials', async t => {

@@ -89,6 +89,14 @@ function fileKbEnabled() {
 function wikiCompilerEnabled() {
   return !/^(false|0|off|no)$/i.test(String(process.env.WIKI_COMPILER_ENABLED ?? 'true'))
 }
+function knowledgeMcpEnabled() {
+  const raw = process.env.KNOWLEDGE_MCP_ENABLED
+  const value = raw == null || String(raw).trim() === '' ? 'true' : String(raw).trim()
+  return !/^(false|0|off|no)$/i.test(value)
+}
+function applyKnowledgeMcpScale() {
+  if (!knowledgeMcpEnabled()) process.env.KNOWLEDGE_MCP_REPLICAS = '0'
+}
 function docmostEnabled() {
   return !/^(false|0|off|no)$/i.test(String(process.env.DOCMOST_ENABLED ?? 'true'))
 }
@@ -575,6 +583,7 @@ function ensureKnowledgeMcpBuilt(extraEnv) {
 
 async function up() {
   ensureEnv()
+  applyKnowledgeMcpScale()
   if (docmostEnabled()) ensureGitSubmodules()
   if (!hasDocker()) {
     console.error('未检测到 Docker。请先安装 Docker Desktop 并保持运行。')
@@ -593,7 +602,8 @@ async function up() {
   }
   if (docmostEnabled()) ensureDocmostBuilt()
   ensureAppBuilt()
-  ensureKnowledgeMcpBuilt()
+  if (knowledgeMcpEnabled()) ensureKnowledgeMcpBuilt()
+  else console.log('  Knowledge MCP 已暂停，跳过 knowledge-mcp 构建')
   const host = process.env.PUBLIC_HOST || detectHost()
   const wikiPort = Number(process.env.DOCMOST_PORT || 3040)
   // 侧栏 Wiki 新窗口地址：优先用根目录 .env 的 DOCMOST_APP_URL；
@@ -700,6 +710,9 @@ async function up() {
   if (!wikiCompilerEnabled()) {
     execFileSync('docker', ['compose', '-f', 'docker-compose.yml', 'stop', 'wiki-graph'], { cwd: ROOT, env: process.env, stdio: 'inherit', windowsHide: true })
   }
+  if (!knowledgeMcpEnabled()) {
+    execFileSync('docker', ['compose', '-f', 'docker-compose.yml', 'stop', 'knowledge-mcp'], { cwd: ROOT, env: process.env, stdio: 'inherit', windowsHide: true })
+  }
   execSync(`docker compose -f docker-compose.yml -f docker-compose.wiki.yml${kbBuild} build app${graphTarget}${kbTargets}`, {
     cwd: getBuildRoot(),
     stdio: 'inherit',
@@ -723,7 +736,7 @@ async function up() {
       'tls',
       ...browserServices(),
       ...(docmostEnabled() ? ['docmost-db', 'docmost-redis', 'docmost', 'wiki-gateway'] : []),
-      'knowledge-mcp',
+      ...(knowledgeMcpEnabled() ? ['knowledge-mcp'] : []),
       ...(wikiCompilerEnabled() ? ['wiki-graph'] : []),
       ...kbServices()
     ],

@@ -116,6 +116,8 @@ services:
       COLLAB_MCP_DIRECT: ${COLLAB_MCP_DIRECT:-false}
       # File KB feature flag (nginx /api/kb/ + /file-kb-mcp/ return 404 unless true)
       FILE_KB_ENABLED: ${FILE_KB_ENABLED:-false}
+      # Knowledge MCP / wcpd-wiki. Default on. false stops advertising and the nginx proxy.
+      KNOWLEDGE_MCP_ENABLED: ${KNOWLEDGE_MCP_ENABLED:-true}
       # Node attachment OCR shares File KB's Docling client and OCR settings.
       # Keep Docling opt-in for the app; local .env can point at docling-serve.
       DOCLING_URL: ${DOCLING_URL:-}
@@ -231,8 +233,6 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      knowledge-mcp:
-        condition: service_healthy
     healthcheck:
       test:
         [
@@ -294,7 +294,9 @@ services:
   # Phase 2B 鈥?read-only Knowledge MCP (image COPY; no host source bind)
   knowledge-mcp:
     deploy:
-      replicas: 1
+      # 0 keeps a plain `docker compose up` from starting the service.
+      # scripts/docker-up.js sets this to 0 when KNOWLEDGE_MCP_ENABLED=false.
+      replicas: ${KNOWLEDGE_MCP_REPLICAS:-1}
       resources:
         limits:
           cpus: '2'

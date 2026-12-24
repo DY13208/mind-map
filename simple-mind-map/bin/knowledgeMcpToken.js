@@ -30,11 +30,18 @@ function issueKnowledgeMcpToken(userId, env = process.env) {
   return `${data}.${sig}`
 }
 
+function knowledgeMcpEnabled(env = process.env) {
+  const raw = env.KNOWLEDGE_MCP_ENABLED
+  const value = raw == null || String(raw).trim() === '' ? 'true' : String(raw).trim()
+  return !/^(false|0|off|no)$/i.test(value)
+}
+
 function knowledgeMcpConfigured(env = process.env) {
-  return Boolean(String(env.KNOWLEDGE_MCP_JWT_SECRET || '').trim())
+  return knowledgeMcpEnabled(env) && Boolean(String(env.KNOWLEDGE_MCP_JWT_SECRET || '').trim())
 }
 
 module.exports = {
   issueKnowledgeMcpToken,
+  knowledgeMcpEnabled,
   knowledgeMcpConfigured
 }

@@ -9,8 +9,13 @@ case "$(printf '%s' "${FILE_KB_ENABLED:-false}" | tr '[:upper:]' '[:lower:]')" i
   1|true|yes|on) FILE_KB_NGINX_FLAG=1 ;;
   *) FILE_KB_NGINX_FLAG=0 ;;
 esac
+case "$(printf '%s' "${KNOWLEDGE_MCP_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
+  0|false|off|no) KNOWLEDGE_MCP_NGINX_FLAG=0 ;;
+  *) KNOWLEDGE_MCP_NGINX_FLAG=1 ;;
+esac
 sed -e "s|__YIRAN_UPSTREAM__|$YIRAN_UPSTREAM|g" \
     -e "s|__FILE_KB_ENABLED__|$FILE_KB_NGINX_FLAG|g" \
+    -e "s|__KNOWLEDGE_MCP_ENABLED__|$KNOWLEDGE_MCP_NGINX_FLAG|g" \
     -e "s|__COGNEE_UPSTREAM__|$COGNEE_UPSTREAM|g" \
     -e "s|__COGNEE_API_KEY__|$COGNEE_API_KEY|g" \
     -e "s|__JOBHUB_UPSTREAM__|$JOBHUB_UPSTREAM|g" \

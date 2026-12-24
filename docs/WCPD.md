@@ -117,6 +117,7 @@ flowchart TB
 | 持久化浏览器 | `BROWSER_ENABLED=true` 时需要实际的 HTTPS 来源地址 `BROWSER_PUBLIC_ORIGIN` 或 `AUTH_APP_ORIGIN`。迁移时保留 `.secrets/browser.env`。详见 [浏览器工作区](browser-workspace.md) |
 | AI 工作台 | 主站启动后，脚本另行启动 LibreChat、单点登录及其依赖。用 `node integrations/librechat/manage.cjs status` 单独检查 |
 | MCP | 脑图 MCP、知识 MCP 和文件知识库 MCP 有各自的接口和授权范围。先查看站内接入页和 [MCP 说明](../MCP.md) |
+| 知识 MCP | `KNOWLEDGE_MCP_ENABLED` 默认开启。设为 `false` 后不启动 `knowledge-mcp`，接入配置不再包含 `wcpd-wiki`。直接 `docker compose up` 时同时设 `KNOWLEDGE_MCP_REPLICAS=0` |
 
 ### 3. 启动并验证
 

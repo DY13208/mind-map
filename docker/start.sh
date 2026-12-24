@@ -57,8 +57,15 @@ case "$(printf '%s' "${FILE_KB_ENABLED:-false}" | tr '[:upper:]' '[:lower:]')" i
   *) FILE_KB_NGINX_FLAG=0 ;;
 esac
 
+# Knowledge MCP stays on unless explicitly disabled. Missing service must not block nginx.
+case "$(printf '%s' "${KNOWLEDGE_MCP_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
+  0|false|off|no) KNOWLEDGE_MCP_NGINX_FLAG=0 ;;
+  *) KNOWLEDGE_MCP_NGINX_FLAG=1 ;;
+esac
+
 sed -e "s|__YIRAN_UPSTREAM__|$YIRAN_UPSTREAM|g" \
     -e "s|__FILE_KB_ENABLED__|$FILE_KB_NGINX_FLAG|g" \
+    -e "s|__KNOWLEDGE_MCP_ENABLED__|$KNOWLEDGE_MCP_NGINX_FLAG|g" \
     -e "s|__COGNEE_UPSTREAM__|$COGNEE_UPSTREAM|g" \
     -e "s|__COGNEE_API_KEY__|$COGNEE_API_KEY|g" \
     -e "s|__JOBHUB_UPSTREAM__|$JOBHUB_UPSTREAM|g" \
@@ -69,6 +76,7 @@ echo "[gateway] Cognee upstream: $COGNEE_UPSTREAM"
 echo "[gateway] Job hub upstream: $JOBHUB_UPSTREAM"
 echo "[gateway] Bridge upstream: $BRIDGE_UPSTREAM"
 echo "[gateway] File KB enabled: $FILE_KB_NGINX_FLAG"
+echo "[gateway] Knowledge MCP enabled: $KNOWLEDGE_MCP_NGINX_FLAG"
 
 echo "[gateway] waiting for postgres ${PGHOST:-postgres}:${PGPORT:-5432}..."
 i=0

@@ -196,7 +196,7 @@ await gate(5, 'retry_publish is publish-only', true, async function() {
 
   await gate(6, 'single-instance replicas=1', true, async function() {
     const compose = fs.readFileSync(path.join(__dirname, '../../../docker-compose.yml'), 'utf8');
-    ok(/knowledge-mcp:[\s\S]{0,800}?replicas:\s*1/.test(compose), 'replicas:1 missing');
+    ok(/knowledge-mcp:[\s\S]{0,800}?replicas:\s*\$\{KNOWLEDGE_MCP_REPLICAS:-1\}/.test(compose), 'replicas default missing');
     const ready = await (await fetch(BASE + '/ready')).json();
     ok(String(ready.replicasPolicy || '').toLowerCase() === 'single' || /single/i.test(JSON.stringify(ready)), 'policy');
     return { replicas: 1, policy: ready.replicasPolicy };
