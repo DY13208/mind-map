@@ -223,9 +223,11 @@ function makeDirectPageResult(context, attachment, slice, options) {
     preview_only: options.searchPreview ? true : undefined,
     ...(archiveWarning
       ? { warning: archiveWarning }
-      : options.searchPreview
-        ? { warning: '这是原附件已解析文本的首段预览，不是检索命中；未搜索其他附件。' }
-        : {})
+      : meta.status === 'processing' || meta.status === 'pending'
+        ? { warning: meta.error_message || slice.message || '附件正在解析，请稍后重试' }
+        : options.searchPreview
+          ? { warning: '这是原附件已解析文本的首段预览，不是检索命中；未搜索其他附件。' }
+          : {})
   }
   const canPage = status === 'ok' && meta.content_hash && hasValue(currentRevision(context))
   const make = count => {

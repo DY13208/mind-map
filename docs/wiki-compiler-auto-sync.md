@@ -1,6 +1,6 @@
 # 独立脑图编译库
 
-wiki-compiler 直接读取脑图数据库和附件解析结果。编辑提交后防抖 2 秒自动更新，启动时核对全部有效房间，此后每 300 秒检查遗漏与失败。它不读取 Docmost 页面，不使用 Wiki 令牌或映射表，也不调用模型。
+wiki-compiler 直接读取脑图数据库和附件解析结果。编辑提交后防抖 2 秒自动更新。默认启动时核对全部有效房间，此后每 300 秒检查遗漏与失败。`WIKI_COMPILER_SYNC_INTERVAL=0` 时关闭启动全量扫描和定时扫描，编辑、附件来源变更和房间删除通知仍会更新对应房间。它不读取 Docmost 页面，不使用 Wiki 令牌或映射表，也不调用模型。
 
 ## 配置与启动
 
@@ -48,7 +48,7 @@ Yiran 容器。主应用及 Knowledge MCP 按新环境重建，Wiki 图谱服务
 生产 `.env` 不由 Git 同步，本机停用配置不会自动传过去。
 
 - `WIKI_COMPILER_SYNC_ENABLED`：默认 `true`，关闭后暂停编译，已发布内容仍按实时权限读取。
-- `WIKI_COMPILER_SYNC_INTERVAL`：默认 `300` 秒。
+- `WIKI_COMPILER_SYNC_INTERVAL`：默认 `300` 秒。`0` 关闭定时扫描和启动全量扫描；空值仍回退到 300。超过 2147483 秒的间隔会被拒绝。
 - `WIKI_COMPILER_OUTPUT_DIR`：宿主默认 `data/wiki-compiler/wiki`，容器内 `/app/wiki-compiler`。
 - `WIKI_COMPILE_DIR`：Docker 宿主挂载目录，默认 `./data/wiki-compiler/wiki`。
 - `WIKI_COMPILER_CONTRACTS_DIR`：宿主默认 `data/contracts`，容器内 `/app/contracts`。

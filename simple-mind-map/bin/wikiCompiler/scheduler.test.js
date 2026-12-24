@@ -30,6 +30,50 @@ test('periodic reconciliation retries a failed room without blocking others', as
   assert.match(errors.join('\n'), /broken/)
 })
 
+test('interval 0 skips startup scan but still updates a notified room', async t => {
+  const { SyncScheduler } = require('./scheduler')
+  const listed = []
+  const reconciled = []
+  const scheduler = new SyncScheduler({
+    intervalMs: 0,
+    debounceMs: 5,
+    list: async () => { listed.push('scan'); return ['a', 'b'] },
+    reconcile: async id => { reconciled.push(id) },
+    log: () => {}
+  })
+  t.after(() => scheduler.stop())
+  await scheduler.start()
+  assert.deepEqual(listed, [])
+  scheduler.notify('b')
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.deepEqual(reconciled, ['b'])
+})
+
+test('ENOMEM stops the current wiki scan and cools down', async t => {
+  const { SyncScheduler } = require('./scheduler')
+  const calls = []
+  const logs = []
+  const scheduler = new SyncScheduler({
+    list: async () => ['bad', 'good'],
+    reconcile: async id => {
+      calls.push(id)
+      if (id === 'bad') {
+        const err = new Error("ENOMEM: not enough memory, scandir '/app/wiki-compiler'")
+        err.code = 'ENOMEM'
+        throw err
+      }
+    },
+    log: msg => logs.push(msg),
+    enomemCooldownMs: 1000
+  })
+  t.after(() => scheduler.stop())
+  await scheduler.tick()
+  assert.deepEqual(calls, ['bad'])
+  assert.match(logs.join('\n'), /ENOMEM/)
+  await scheduler.tick()
+  assert.deepEqual(calls, ['bad'])
+})
+
 test('a burst across rooms never reserves the whole shared database pool', async t => {
   const { SyncScheduler } = require('./scheduler')
   let active = 0, maximum = 0, release

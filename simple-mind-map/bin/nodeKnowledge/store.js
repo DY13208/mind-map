@@ -11,6 +11,9 @@ const {
   MAX_FILENAME,
   DEFAULT_LIST_LIMIT,
   MAX_LIST_LIMIT,
+  PARSE_ON_DEMAND_MESSAGE,
+  PARSE_OFF_MESSAGE,
+  attachmentParseMode,
   isAllowedFile,
   isArchiveAttachment,
   normalizeMime,
@@ -19,12 +22,14 @@ const {
 } = require('./limits')
 const { detectLegacyAttachmentFileName } = require('../../src/utils/attachmentFileName')
 const pLimit = require('p-limit')
-const { extractBuffer, extractFile, shouldUseDocling } = require('./extract')
+const extract = require('./extract')
 const { fetchSafeUrl } = require('./ssrf')
 const binary = require('./binary')
 
 const extractLimit = pLimit(EXTRACT_CONCURRENCY)
+const onDemandExtractLimit = pLimit(1)
 const extractionTasks = new Map()
+const localUploadBuffers = new Map()
 
 const cos = new COS({
   SecretId: process.env.TENCENT_COS_SECRET_ID,
@@ -317,6 +322,9 @@ async function listMeta(db, roomKey, options = {}) {
 }
 
 async function getTextSlice(db, roomKey, id, options = {}) {
+  if (options.triggerParse !== false && attachmentParseMode() !== 'auto') {
+    await requestOnDemandParse(db, roomKey, id)
+  }
   const rawOffset = Math.floor(Number(options.offset))
   const offset = Number.isFinite(rawOffset) && rawOffset > 0 ? rawOffset : 0
   const limit = clampInt(
@@ -339,6 +347,8 @@ async function getTextSlice(db, roomKey, id, options = {}) {
   const text = String(row.text_slice || '')
   const nextOffset = offset + text.length
   const hasMore = nextOffset < totalChars
+  const parseMode = attachmentParseMode()
+  const waiting = attachment.status === 'pending' || attachment.status === 'processing'
   return {
     attachment,
     text,
@@ -346,7 +356,12 @@ async function getTextSlice(db, roomKey, id, options = {}) {
     length: text.length,
     total_chars: totalChars,
     has_more: hasMore,
-    next_offset: hasMore ? nextOffset : null
+    next_offset: hasMore ? nextOffset : null,
+    ...(parseMode === 'off' && attachment.status !== 'ready'
+      ? { retry_later: false, message: PARSE_OFF_MESSAGE }
+      : waiting && parseMode === 'on_demand'
+        ? { retry_later: true, message: PARSE_ON_DEMAND_MESSAGE }
+        : {})
   }
 }
 
@@ -406,10 +421,13 @@ async function getContentById(db, roomKey, id, options = {}) {
     throw Object.assign(new Error('附件过大，请下载后查看'), { statusCode: 413, code: 'PREVIEW_TOO_LARGE' })
   }
   const prefixBytes = Math.min(256 * 1024, Math.max(0, Math.floor(Number(options.prefixBytes) || 0)))
-  const buffer = await getObjectBuffer(row.rows[0].cos_key, { prefixBytes })
+  const raw = !storeEnabled && localUploadBuffers.has(attachment.id)
+    ? localUploadBuffers.get(attachment.id)
+    : await getObjectBuffer(row.rows[0].cos_key, { prefixBytes })
+  const buffer = prefixBytes ? raw.subarray(0, prefixBytes) : raw
   return {
     attachment,
-    buffer: prefixBytes ? buffer.subarray(0, prefixBytes) : buffer,
+    buffer,
     truncated: !!prefixBytes && attachment.byteSize > prefixBytes
   }
 }
@@ -474,6 +492,21 @@ async function removeById(db, roomKey, id, options = {}) {
 }
 
 async function updateExtraction(db, id, patch) {
+  let status = patch.status
+  let errorMessage = patch.errorMessage || ''
+  let extractedText = patch.extractedText || ''
+  if (status === 'failed') {
+    const current = await db.query(
+      `select status, extracted_text from node_attachments where id = $1 limit 1`,
+      [id]
+    )
+    const previous = current.rows[0]
+    const previousText = String(previous && previous.extracted_text || '')
+    if (previousText.trim()) {
+      extractedText = previousText
+      if (previous.status === 'ready') status = 'ready'
+    }
+  }
   const res = await db.query(
     `update node_attachments set
        status = $2,
@@ -485,10 +518,10 @@ async function updateExtraction(db, id, patch) {
      returning *`,
     [
       id,
-      patch.status,
-      patch.errorMessage || '',
-      patch.extractedText || '',
-      Number((patch.extractedText || '').length)
+      status,
+      errorMessage,
+      extractedText,
+      Number(extractedText.length)
     ]
   )
   return rowToDto(res.rows[0])
@@ -513,7 +546,15 @@ async function performExtraction(db, id, source = {}) {
     try {
       let currentSource = source
       if (source.loadStored) {
-        const content = await getContentById(db, source.roomKey, id)
+        let content = null
+        if (!storeEnabled && localUploadBuffers.has(id)) {
+          const attachment = await getById(db, source.roomKey, id)
+          content = attachment
+            ? { attachment, buffer: localUploadBuffers.get(id) }
+            : null
+        } else {
+          content = await getContentById(db, source.roomKey, id)
+        }
         if (!content) {
           extracted = {
             status: 'failed',
@@ -533,14 +574,14 @@ async function performExtraction(db, id, source = {}) {
         }
       }
       if (!extracted && currentSource.filePath) {
-        extracted = await extractFile(currentSource.filePath, {
+        extracted = await extract.extractFile(currentSource.filePath, {
           fileName: currentSource.fileName,
           mimeType: currentSource.mimeType,
           sourceKind: currentSource.sourceKind
         })
       } else if (!extracted) {
         const buffer = Buffer.isBuffer(currentSource.buffer) ? currentSource.buffer : await loadBuffer(currentSource)
-        extracted = await extractBuffer(buffer, {
+        extracted = await extract.extractBuffer(buffer, {
           fileName: currentSource.fileName,
           mimeType: currentSource.mimeType,
           sourceKind: currentSource.sourceKind
@@ -561,19 +602,91 @@ async function performExtraction(db, id, source = {}) {
   } finally {
     if (heartbeat) clearInterval(heartbeat)
     if (source.cleanupFile) await binary.unlinkQuiet(source.filePath)
+    if (source.onDemand) localUploadBuffers.delete(id)
   }
 }
 
 function scheduleExtraction(db, id, source = {}) {
   const key = String(id)
   if (extractionTasks.has(key)) return extractionTasks.get(key)
-  const task = extractLimit(() => performExtraction(db, id, source))
+  const limiter = source.onDemand ? onDemandExtractLimit : extractLimit
+  const task = limiter(() => performExtraction(db, id, source))
     .catch(err => {
       console.warn('[nodeKnowledge] background extract failed', err && err.message)
     })
     .finally(() => extractionTasks.delete(key))
   extractionTasks.set(key, task)
   return task
+}
+
+function shouldDeferNodeParse(roomKey, sourceKind) {
+  if (isApprovalAttachment(roomKey, sourceKind)) return false
+  const mode = attachmentParseMode()
+  return mode === 'on_demand' || mode === 'off'
+}
+
+async function markDeferredUpload(db, attachment, mode) {
+  if (!attachment) return attachment
+  if (isArchiveAttachment(attachment.fileName, attachment.mimeType)) {
+    return markArchiveReady(db, attachment)
+  }
+  if (mode === 'off') {
+    return updateExtraction(db, attachment.id, {
+      status: 'pending',
+      errorMessage: PARSE_OFF_MESSAGE,
+      extractedText: attachment.extractedText || ''
+    })
+  }
+  if (attachment.status === 'ready' && attachment.extractedText) return attachment
+  if (attachment.status === 'pending' && !attachment.errorMessage) return attachment
+  return updateExtraction(db, attachment.id, {
+    status: attachment.status === 'ready' ? 'ready' : 'pending',
+    errorMessage: '',
+    extractedText: attachment.extractedText || ''
+  })
+}
+
+async function requestOnDemandParse(db, roomKey, id) {
+  const attachment = await getById(db, roomKey, id)
+  if (!attachment) return null
+  if (isApprovalAttachment(roomKey, attachment.sourceKind)) return attachment
+  const mode = attachmentParseMode()
+  if (mode === 'auto') return attachment
+  if (mode === 'off') {
+    if (attachment.status === 'ready' && attachment.extractedText) return attachment
+    if (attachment.errorMessage === PARSE_OFF_MESSAGE) return attachment
+    return updateExtraction(db, attachment.id, {
+      status: attachment.status === 'ready' ? 'ready' : 'pending',
+      errorMessage: PARSE_OFF_MESSAGE,
+      extractedText: attachment.extractedText || ''
+    })
+  }
+  if (isArchiveAttachment(attachment.fileName, attachment.mimeType)) {
+    return markArchiveReady(db, attachment)
+  }
+  if (attachment.status === 'ready' && String(attachment.extractedText || '').trim()) {
+    return attachment
+  }
+  if (extractionTasks.has(String(attachment.id))) {
+    return {
+      ...attachment,
+      status: 'processing',
+      errorMessage: PARSE_ON_DEMAND_MESSAGE
+    }
+  }
+  const pending = await updateExtraction(db, attachment.id, {
+    status: 'processing',
+    errorMessage: PARSE_ON_DEMAND_MESSAGE,
+    extractedText: attachment.extractedText || ''
+  })
+  scheduleExtraction(db, attachment.id, {
+    roomKey,
+    loadStored: true,
+    onDemand: true,
+    fileName: attachment.fileName,
+    mimeType: attachment.mimeType
+  })
+  return pending
 }
 
 async function markArchiveReady(db, attachment) {
@@ -658,12 +771,17 @@ async function createFromBuffer(db, options = {}) {
       const saved = await extractLimit(() => performExtraction(db, existing.id, extractionSource))
       return { ...saved, deduped: true, kind: kindOf(fileName, mimeType) }
     }
+    if (shouldDeferNodeParse(roomKey, options.sourceKind)) {
+      if (options.cleanupFile) await binary.unlinkQuiet(filePath)
+      const deferred = await markDeferredUpload(db, existing, attachmentParseMode())
+      return { ...deferred, deduped: true }
+    }
     if (options.forceExtract && existing.status === 'failed') {
-      if (shouldUseDocling(existing.fileName, existing.mimeType)) {
+      if (extract.shouldUseDocling(existing.fileName, existing.mimeType)) {
         if (options.cleanupFile) await binary.unlinkQuiet(filePath)
         if (extractionTasks.has(String(existing.id))) return getById(db, roomKey, existing.id)
         const pending = await updateExtraction(db, existing.id, {
-          status: 'processing', errorMessage: '', extractedText: ''
+          status: 'processing', errorMessage: '', extractedText: existing.extractedText || ''
         })
         scheduleExtraction(db, existing.id, {
           roomKey,
@@ -708,7 +826,7 @@ async function createFromBuffer(db, options = {}) {
         mimeType,
         byteSize,
         storedKey,
-        archive ? 'ready' : 'processing',
+        archive ? 'ready' : (shouldDeferNodeParse(roomKey, options.sourceKind) ? 'pending' : 'processing'),
         options.sourceKind || 'attachment',
         String(options.createdBy || '').slice(0, 160)
       ]
@@ -735,6 +853,11 @@ async function createFromBuffer(db, options = {}) {
     throw err
   }
 
+  if (!storeEnabled && !archive) {
+    const stored = hasBuffer ? options.buffer : await fs.promises.readFile(filePath)
+    localUploadBuffers.set(id, stored)
+  }
+
   if (archive) {
     if (options.cleanupFile) await binary.unlinkQuiet(filePath)
     return {
@@ -756,7 +879,21 @@ async function createFromBuffer(db, options = {}) {
     }
   }
 
-  const useDocling = shouldUseDocling(fileName, mimeType, extractionSource.sourceKind)
+  if (shouldDeferNodeParse(roomKey, options.sourceKind)) {
+    if (options.cleanupFile) await binary.unlinkQuiet(filePath)
+    const deferred = await markDeferredUpload(
+      db,
+      await getById(db, roomKey, id),
+      attachmentParseMode()
+    )
+    return {
+      ...deferred,
+      deduped: false,
+      kind: kindOf(fileName, mimeType)
+    }
+  }
+
+  const useDocling = extract.shouldUseDocling(fileName, mimeType, extractionSource.sourceKind)
   const waitExtract = waitForApproval || (!useDocling && (
     options.waitExtract != null
       ? !!options.waitExtract
@@ -796,10 +933,10 @@ async function reextract(db, existing, buffer) {
   if (isArchiveAttachment(existing.fileName, existing.mimeType)) {
     return markArchiveReady(db, existing)
   }
-  if (shouldUseDocling(existing.fileName, existing.mimeType)) {
+  if (extract.shouldUseDocling(existing.fileName, existing.mimeType)) {
     if (extractionTasks.has(String(existing.id))) return getById(db, existing.roomKey, existing.id)
     const pending = await updateExtraction(db, existing.id, {
-      status: 'processing', errorMessage: '', extractedText: ''
+      status: 'processing', errorMessage: '', extractedText: existing.extractedText || ''
     })
     scheduleExtraction(db, existing.id, {
       buffer,
@@ -811,9 +948,9 @@ async function reextract(db, existing, buffer) {
   await updateExtraction(db, existing.id, {
     status: 'processing',
     errorMessage: '',
-    extractedText: ''
+    extractedText: existing.extractedText || ''
   })
-  const extracted = await extractBuffer(buffer, {
+  const extracted = await extract.extractBuffer(buffer, {
     fileName: existing.fileName,
     mimeType: existing.mimeType
   })
@@ -830,10 +967,10 @@ async function reextractStored(db, roomKey, id) {
   if (isArchiveAttachment(attachment.fileName, attachment.mimeType)) {
     return reextract(db, attachment, null)
   }
-  if (shouldUseDocling(attachment.fileName, attachment.mimeType)) {
+  if (extract.shouldUseDocling(attachment.fileName, attachment.mimeType)) {
     if (extractionTasks.has(String(attachment.id))) return attachment
     const pending = await updateExtraction(db, attachment.id, {
-      status: 'processing', errorMessage: '', extractedText: ''
+      status: 'processing', errorMessage: '', extractedText: attachment.extractedText || ''
     })
     scheduleExtraction(db, attachment.id, { roomKey, loadStored: true })
     return pending
@@ -998,7 +1135,8 @@ async function ensureSources(db, roomKey, sources, actor = {}) {
   for (const source of sources || []) {
     if (!source) continue
     if (source.attachmentId) {
-      const row = await getById(db, roomKey, source.attachmentId)
+      const row = (await requestOnDemandParse(db, roomKey, source.attachmentId)) ||
+        await getById(db, roomKey, source.attachmentId)
       if (!row) {
         results.push({
           type: source.type || 'attachment',
@@ -1078,6 +1216,7 @@ module.exports = {
   listByIds,
   listMeta,
   getTextSlice,
+  requestOnDemandParse,
   getContentById,
   removeById,
   reextractStored,

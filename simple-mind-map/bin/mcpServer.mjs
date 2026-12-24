@@ -1129,7 +1129,7 @@ function createServer(authorization, { local = false, publicBaseUrl = '' } = {})
 
   server.tool(
     'read_attachment',
-    '低层回退读取指定附件已解析正文。通常先用 search_attachment_knowledge 检索 Wiki；需要相关正文时用 read_attachment_knowledge。仅 Wiki 未就绪/不可用且任务确实需要附件正文时，或用户明确要求核验此原附件时，按需调用本工具。返回按字符分页；has_more=true 时用 next_offset 继续。status 不是 ready 表示尚未解析成功，按 status 和 error_message 说明情况。压缩包不会读取包内内容，正文为空表示未解析，不可称已读取压缩包；其他附件读完只表示读完服务端解析文本，不保证原文件或 OCR 内容完整。不会修改导图。',
+    '低层回退读取指定附件已解析正文。通常先用 search_attachment_knowledge 检索 Wiki；需要相关正文时用 read_attachment_knowledge。仅 Wiki 未就绪/不可用且任务确实需要附件正文时，或用户明确要求核验此原附件时，按需调用本工具。返回按字符分页；has_more=true 时用 next_offset 继续。status 不是 ready 表示尚未解析成功，按 status 和 error_message 说明情况。若返回正在解析，请稍后重试，不要把空正文当成文件没有内容。压缩包不会读取包内内容，正文为空表示未解析，不可称已读取压缩包；其他附件读完只表示读完服务端解析文本，不保证原文件或 OCR 内容完整。不会修改导图。',
     {
       room_key: z.string().describe('房间号'),
       attachment_id: z

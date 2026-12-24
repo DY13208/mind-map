@@ -9,6 +9,7 @@ const { safeId, hash } = require('../knowledge/utils')
 const { publishRoom, removeRoom, readJson, atomicJson } = require('./compiler')
 const { parseContractTree, mergeContractSpec, renderTopic } = require('./contracts')
 const { SyncScheduler } = require('./scheduler')
+const { parseSyncIntervalSeconds, logRejectedInterval } = require('../syncInterval')
 
 function enabled(env = process.env) { return ![env.WIKI_COMPILER_ENABLED, env.WIKI_COMPILER_SYNC_ENABLED].some(value => /^(false|0|no|off)$/i.test(String(value ?? 'true'))) }
 class WikiCompiler {
@@ -17,8 +18,11 @@ class WikiCompiler {
     this.outputDir = path.resolve(env.WIKI_COMPILER_OUTPUT_DIR || path.join(__dirname, '../../../data/wiki-compiler/wiki'))
     this.contractsDir = path.resolve(env.WIKI_COMPILER_CONTRACTS_DIR || path.join(__dirname, '../../../data/contracts'))
     this.compiler = new KnowledgeCompiler({ pool, outputDir: path.join(this.outputDir, '.canonical'), log })
+    const scan = parseSyncIntervalSeconds(env.WIKI_COMPILER_SYNC_INTERVAL)
+    logRejectedInterval('WikiCompiler', scan, log)
+    this.scan = scan
     this.scheduler = new SyncScheduler({ list: () => this.list(), reconcile: id => this.reconcile(id), log,
-      intervalMs: Math.max(1, Number(env.WIKI_COMPILER_SYNC_INTERVAL) || 300) * 1000 })
+      intervalMs: scan.enabled ? scan.intervalMs : 0 })
   }
   async initialize() {
     await fs.mkdir(this.outputDir, { recursive: true })
@@ -192,7 +196,7 @@ class WikiCompiler {
       this.sourceClient?.release(true); this.sourceClient = null
       this.log('[WikiCompiler] source listener unavailable; polling continues: ' + e.message)
     }
-    this.log('[WikiCompiler] independent sync enabled interval=' + this.scheduler.intervalMs / 1000 + 's')
+    this.log('[WikiCompiler] independent sync enabled interval=' + (this.scan.enabled ? this.scheduler.intervalMs / 1000 + 's' : 'off'))
     // Initial reconciliation must not block collaboration startup.
     this.scheduler.start()
     return this

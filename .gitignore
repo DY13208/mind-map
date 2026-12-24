@@ -210,6 +210,15 @@ output/*.py
 !/docs/auth/*.md
 !/docs/qa/*.md
 
+# Compiler scan and on-demand attachment parse regressions.
+!/simple-mind-map/bin/syncInterval.test.js
+!/simple-mind-map/bin/knowledge/scheduler.test.js
+!/simple-mind-map/test/
+/simple-mind-map/test/*
+!/simple-mind-map/test/nodeAttachmentParseMode.test.js
+!/simple-mind-map/test/helpers/
+!/simple-mind-map/test/helpers/compressedChinesePdf.js
+
 # Local front-end build outputs and mobile logs
 /.mobile-build/
 /dist-build/

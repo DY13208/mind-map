@@ -193,51 +193,72 @@ async function extractPptx(buffer) {
   return slides.map((text, index) => `第 ${index + 1} 页\n${text}`).join('\n\n')
 }
 
-function extractPdfText(buffer) {
-  const raw = buffer.toString('latin1')
-  const chunks = []
-  const re = /BT([\s\S]*?)ET/g
-  let match
-  while ((match = re.exec(raw))) {
-    const body = match[1]
-    const parts = []
-    const tj = /\((?:\\.|[^\\)])*\)\s*Tj|\[(?:[^\]]*)\]\s*TJ/g
-    let piece
-    while ((piece = tj.exec(body))) {
-      const token = piece[0]
-      if (token.endsWith('Tj')) {
-        const inner = token.replace(/\s*Tj$/, '').trim()
-        if (inner.startsWith('(') && inner.endsWith(')')) {
-          parts.push(unescapePdfString(inner.slice(1, -1)))
-        }
-      } else {
-        const arr = token.replace(/\s*TJ$/, '').trim()
-        const strRe = /\((?:\\.|[^\\)])*\)/g
-        let s
-        while ((s = strRe.exec(arr))) {
-          parts.push(unescapePdfString(s[0].slice(1, -1)))
-        }
-      }
-    }
-    if (parts.length) chunks.push(parts.join(''))
+let pdfjsLibPromise = null
+
+function loadPdfJs() {
+  if (!pdfjsLibPromise) {
+    // pdfjs-dist is Apache-2.0. The legacy build is the Node-compatible entry.
+    pdfjsLibPromise = import('pdfjs-dist/legacy/build/pdf.mjs')
   }
-  const text = chunks.join('\n').replace(/[^\S\n]+/g, ' ').trim()
+  return pdfjsLibPromise
+}
+
+function looksLikeGarbledPdfText(text) {
+  const sample = String(text || '')
+  if (!sample.trim()) return true
+  const replacement = (sample.match(/\uFFFD/g) || []).length
+  if (replacement > 0 && replacement / sample.length > 0.02) return true
+  const controls = (sample.match(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g) || []).length
+  if (controls / sample.length > 0.05) return true
+  const usable = (sample.match(/[A-Za-z0-9\u4e00-\u9fff]/g) || []).length
+  if (sample.length >= 12 && usable / sample.length < 0.2) return true
+  return false
+}
+
+async function extractPdfText(buffer) {
+  const pdfjs = await loadPdfJs()
+  const data = Uint8Array.from(Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer || ''))
+  let pdf
+  try {
+    pdf = await pdfjs.getDocument({
+      data,
+      disableWorker: true,
+      isEvalSupported: false,
+      useSystemFonts: true,
+      verbosity: 0
+    }).promise
+  } catch (err) {
+    const next = new Error('PDF 结构无效，无法提取文字')
+    next.code = 'PDF_NO_TEXT'
+    next.cause = err
+    throw next
+  }
+  const pages = []
+  try {
+    for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
+      const page = await pdf.getPage(pageNumber)
+      const content = await page.getTextContent()
+      const line = (content.items || [])
+        .map(item => String(item && item.str || ''))
+        .join('')
+        .trim()
+      if (line) pages.push(line)
+    }
+  } finally {
+    if (pdf && typeof pdf.destroy === 'function') await pdf.destroy().catch(() => {})
+  }
+  const text = clip(pages.join('\n').replace(/[^\S\n]+/g, ' ').trim())
   if (!text) {
     const err = new Error('PDF 未提取到文字（可能是扫描件，需 OCR）')
     err.code = 'PDF_NO_TEXT'
     throw err
   }
-  return clip(text)
-}
-
-function unescapePdfString(value) {
-  return String(value || '')
-    .replace(/\\n/g, '\n')
-    .replace(/\\r/g, '\r')
-    .replace(/\\t/g, '\t')
-    .replace(/\\\(/g, '(')
-    .replace(/\\\)/g, ')')
-    .replace(/\\\\/g, '\\')
+  if (looksLikeGarbledPdfText(text)) {
+    const err = new Error('PDF 提取结果为乱码，未保存为可用正文')
+    err.code = 'PDF_GARBLED'
+    throw err
+  }
+  return text
 }
 
 async function ocrViaHttp(buffer, mimeType, fileName) {
@@ -343,7 +364,7 @@ async function extractWithDocling(source, options = {}) {
     if (kind === 'pdf') {
       try {
         const fallbackBuffer = Buffer.isBuffer(source) ? source : await fs.promises.readFile(source)
-        return { kind, status: 'ready', extractedText: extractPdfText(fallbackBuffer), errorMessage: '' }
+        return { kind, status: 'ready', extractedText: await extractPdfText(fallbackBuffer), errorMessage: '' }
       } catch (fallbackError) {
         return {
           kind,
@@ -444,11 +465,11 @@ async function extractBuffer(buffer, options = {}) {
       return {
         kind,
         status: 'ready',
-        extractedText: extractPdfText(buffer),
+        extractedText: await extractPdfText(buffer),
         errorMessage: ''
       }
     } catch (err) {
-      if (err && err.code === 'PDF_NO_TEXT') {
+      if (err && (err.code === 'PDF_NO_TEXT' || err.code === 'PDF_GARBLED')) {
         // Fall through to OCR for scanned PDFs when configured.
         try {
           const text = await ocrImage(buffer, 'application/pdf', fileName)

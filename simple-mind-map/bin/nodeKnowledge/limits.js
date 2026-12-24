@@ -45,6 +45,14 @@ const EXTRACT_CONCURRENCY = Math.max(
   1,
   Number(process.env.NODE_KNOWLEDGE_EXTRACT_CONCURRENCY || 2)
 )
+const PARSE_ON_DEMAND_MESSAGE = '附件正在解析，请稍后重试'
+const PARSE_OFF_MESSAGE = '附件解析已关闭（NODE_ATTACHMENT_PARSE_MODE=off），当前只保存原文件，不能读取正文'
+
+function attachmentParseMode(env = process.env) {
+  const raw = String(env.NODE_ATTACHMENT_PARSE_MODE || 'auto').trim().toLowerCase()
+  if (raw === 'on_demand' || raw === 'off') return raw
+  return 'auto'
+}
 
 const TEXT_EXTS = new Set(['.txt', '.md', '.markdown', '.csv', '.log', '.json'])
 const HTML_EXTS = new Set(['.html', '.htm'])
@@ -212,6 +220,9 @@ module.exports = {
   FORCE_EXTRACT_HEADER,
   TUS_PATH,
   EXTRACT_CONCURRENCY,
+  PARSE_ON_DEMAND_MESSAGE,
+  PARSE_OFF_MESSAGE,
+  attachmentParseMode,
   TEXT_EXTS,
   HTML_EXTS,
   DOC_EXTS,

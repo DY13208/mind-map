@@ -339,8 +339,13 @@ async function main() {
   assert.equal(archiveNamedDuplicate.fileName, '合同.docx')
   assert.match(archiveNamedDuplicate.extractedText, /合同金额/)
 
+  const { PDFDocument, StandardFonts } = require('pdf-lib')
+  const pdfDoc = await PDFDocument.create()
+  const pdfPage = pdfDoc.addPage()
+  const pdfFont = await pdfDoc.embedFont(StandardFonts.Helvetica)
+  pdfPage.drawText('Hello PDF Text', { x: 50, y: 700, size: 12, font: pdfFont })
   const pdf = await extract.extractBuffer(
-    Buffer.from('%PDF-1.4\nBT\n(Hello PDF Text) Tj\nET\n%%EOF', 'latin1'),
+    Buffer.from(await pdfDoc.save({ useObjectStreams: true })),
     { fileName: 'a.pdf', mimeType: 'application/pdf' }
   )
   assert.equal(pdf.status, 'ready')

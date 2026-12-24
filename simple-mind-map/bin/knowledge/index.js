@@ -2,6 +2,7 @@ const path = require('path')
 const { KnowledgeCompiler } = require('./compiler')
 const { startScheduler } = require('./scheduler')
 const { affectedUids } = require('./changeTracker')
+const { parseSyncIntervalSeconds, logRejectedInterval } = require('../syncInterval')
 const docmostMappingStore = require('./docmostMappingStore')
 const docmostSyncCoordinator = require('./docmostSyncCoordinator')
 const wikiMindmapSyncCoordinator = require('./wikiMindmapSyncCoordinator')
@@ -345,9 +346,11 @@ async function start(options) {
       process.env.KNOWLEDGE_OUTPUT_DIR ||
       path.resolve(__dirname, '../../../knowledge')
   })
-  const interval = Math.max(1, Number(process.env.KNOWLEDGE_SYNC_INTERVAL) || 300)
+  const scan = parseSyncIntervalSeconds(process.env.KNOWLEDGE_SYNC_INTERVAL)
+  logRejectedInterval('KnowledgeCompiler', scan)
+  const interval = scan.seconds
   console.log(
-    `[KnowledgeCompiler] enabled\n[KnowledgeCompiler] output: ${compiler.outputDir}\n[KnowledgeCompiler] interval: ${interval}s`
+    `[KnowledgeCompiler] enabled\n[KnowledgeCompiler] output: ${compiler.outputDir}\n[KnowledgeCompiler] interval: ${scan.enabled ? interval + 's' : 'off'}`
   )
   if (docmostSyncEnabled()) {
     console.log('[DocmostSync] enabled (compile → Docmost personal/team spaces)')
@@ -361,13 +364,29 @@ async function start(options) {
   } else {
     console.log('[WikiMindmapSync] auto-sync disabled (WIKI_MINDMAP_AUTO_SYNC=false)')
   }
+  const pendingEventCompiles = new Map()
+  const compileNotifiedRoom = roomId => {
+    const key = String(roomId || '')
+    if (!key || scan.enabled) return
+    if (pendingEventCompiles.has(key)) return
+    const timer = setTimeout(() => {
+      pendingEventCompiles.delete(key)
+      compiler.compile(key).catch(err => {
+        console.error('[KnowledgeCompiler] event compile failed:', err.message)
+      })
+    }, 500)
+    timer.unref?.()
+    pendingEventCompiles.set(key, timer)
+  }
   const notify = event => {
     try {
+      const roomId = event.roomKey || event.mapId || event.roomId
       compiler.tracker.mark(
-        event.roomKey || event.mapId,
+        roomId,
         event.version,
         affectedUids(event.operation || event.event || event)
       )
+      compileNotifiedRoom(roomId)
     } catch (err) {
       console.error('[KnowledgeCompiler] notification failed:', err.message)
     }
@@ -389,6 +408,7 @@ async function start(options) {
           if (message.channel !== 'knowledge_events') return
           const event = JSON.parse(message.payload)
           compiler.tracker.markSource(event.roomId, event.revision)
+          compileNotifiedRoom(event.roomId)
         } catch (_) {
           /* durable source log is the fallback */
         }
@@ -404,7 +424,9 @@ async function start(options) {
       if (sourceClient) sourceClient.release(true)
       sourceClient = null
       console.error(
-        '[KnowledgeCompiler] source notifications unavailable; polling continues:',
+        scan.enabled
+          ? '[KnowledgeCompiler] source notifications unavailable; polling continues:'
+          : '[KnowledgeCompiler] source notifications unavailable; event-driven compile continues:',
         err.message
       )
     }
@@ -425,7 +447,7 @@ async function start(options) {
     }
     return result
   }
-  scheduler = startScheduler(compiler, { interval })
+  scheduler = startScheduler(compiler, { interval, scan })
 }
 
 async function handleApi(req, res, pathname) {

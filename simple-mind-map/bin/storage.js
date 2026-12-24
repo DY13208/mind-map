@@ -563,15 +563,26 @@ function isDeletedRoom(roomKey) {
   return deletedRooms.has(key) || trashedRooms.has(key)
 }
 
+function notifyCompilerRoom(roomKey) {
+  const key = String(roomKey || '')
+  if (!key) return
+  pool.query(
+    "select pg_notify('knowledge_events', json_build_object('roomId', $1::text)::text)",
+    [key]
+  ).catch(() => {})
+}
+
 function noteRoomTrashed(roomKey) {
   const key = String(roomKey || '')
   if (key) trashedRooms.add(key)
   if (key) setImmediate(() => operationEvents.emit('roomDeleted', { roomKey: key }))
+  notifyCompilerRoom(key)
 }
 
 function noteRoomRestored(roomKey) {
   const key = String(roomKey || '')
   trashedRooms.delete(key)
+  notifyCompilerRoom(key)
 }
 
 function noteRoomPurged(roomKey) {
@@ -3063,6 +3074,7 @@ async function removeRoom(roomKey) {
     [roomKey]
   )
   setImmediate(() => operationEvents.emit('roomDeleted', { roomKey }))
+  notifyCompilerRoom(roomKey)
   const timer = saveTimers.get(roomKey)
   if (timer) {
     clearTimeout(timer)
