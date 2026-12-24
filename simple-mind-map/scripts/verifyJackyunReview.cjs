@@ -135,7 +135,7 @@ test('resume keywords, application fields and unrelated branches cannot enable E
   const call = t.mock.fn()
   const hiring = { uid: 'hire', text: '录用', note: '具备 ERP 和吉客云使用经验' }
   const submission = { fields: { 岗位: 'ERP实施' }, attachments: [{ text: 'ERP、吉客云、核对销售单' }] }
-  for (const source of [[hiring], [...rules, hiring], { title: 'ERP', step: '核实工作经历' }]) {
+  for (const source of [[hiring], [{ ...hiring, text: '检查学历' }], [...rules, hiring], { title: 'ERP', step: '核实工作经历' }]) {
     assert.equal(await collect({ rules: source, branchUid: 'hire', submission, call }), null)
   }
   assert.equal(call.mock.callCount(), 0)
@@ -149,6 +149,18 @@ test('an unbound planner cannot opt an unrelated branch into a real lookup', asy
     call: async () => modelMessage({ required: true, branchUid: 'hire', queries: [lookup] }) })
   assert.equal(result.status, 'not_required')
   assert.equal(fetch.mock.callCount(), 0)
+})
+
+test('ERP checks in a rule note or explicitly worded as 核实 still require evidence', async t => {
+  env(t)
+  for (const rule of [
+    { text: '吉客云', note: '查库存' },
+    { text: '核实吉客云销售订单金额' }
+  ]) {
+    const result = await collect({ rules: [{ uid: branch, ...rule }], branchUid: branch,
+      call: async () => modelMessage({ required: false, queries: [] }) })
+    assert.equal(result?.status, 'manual')
+  }
 })
 
 test('invoice and warehouse SOPs still require evidence even if the planner declines', async t => {

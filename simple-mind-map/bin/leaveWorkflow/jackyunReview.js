@@ -2,7 +2,7 @@ const skill = require('./jackyunSkill')
 
 const SYSTEM = /吉客云|jack\s*yun|\berp\b/i
 const LOOKUP = /核对|核验|查询|检查|联查|查单|查库存|比对|一致|相符|存在|库存不足|无库存/
-const DOCUMENT = /(?:核对|核验|查询|检查).{0,25}(?:销售单|出库单|入库单|调拨单)|(?:销售单|出库单|入库单|调拨单).{0,25}(?:核对|核验|查询|检查|一致|存在)/
+const DOCUMENT = /(?:核对|核实|核验|查询|检查).{0,25}(?:销售(?:订)?单|出库单|入库单|调拨单)|(?:销售(?:订)?单|出库单|入库单|调拨单).{0,25}(?:核对|核实|核验|查询|检查|一致|存在)/
 const MAX_QUERIES = 50
 const PLAN_RULES = [
   '你是审批预审内置的吉客云查询 skill，只规划本次申请核验所需的只读查单。',
@@ -52,7 +52,11 @@ function scopedRules(rules, branchUid) {
 }
 
 function requiresLookup(rules) {
-  if (Array.isArray(rules)) return rules.some(node => requiresLookup(node.text) || requiresLookup(node.note))
+  if (Array.isArray(rules)) return rules.some(node => {
+    if (requiresLookup(node.text) || requiresLookup(node.note)) return true
+    // A system heading can qualify its own note, never another rule or branch.
+    return /^(?:吉客云|jack\s*yun|erp)$/i.test((node.text || '').trim()) && LOOKUP.test(node.note || '')
+  })
   const text = typeof rules === 'string' ? rules : rules?.step
   return typeof text === 'string' && (DOCUMENT.test(text) || (SYSTEM.test(text) && LOOKUP.test(text)))
 }
