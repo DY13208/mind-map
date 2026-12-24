@@ -131,6 +131,36 @@ test('ordinary approvals do not trigger ERP calls', async () => {
     call: async () => { throw Error('unnecessary model call') } }), null)
 })
 
+test('resume keywords, application fields and unrelated branches cannot enable ERP lookup', async t => {
+  const call = t.mock.fn()
+  const hiring = { uid: 'hire', text: '录用', note: '具备 ERP 和吉客云使用经验' }
+  const submission = { fields: { 岗位: 'ERP实施' }, attachments: [{ text: 'ERP、吉客云、核对销售单' }] }
+  for (const source of [[hiring], [...rules, hiring], { title: 'ERP', step: '核实工作经历' }]) {
+    assert.equal(await collect({ rules: source, branchUid: 'hire', submission, call }), null)
+  }
+  assert.equal(call.mock.callCount(), 0)
+})
+
+test('an unbound planner cannot opt an unrelated branch into a real lookup', async t => {
+  env(t)
+  const fetch = t.mock.method(globalThis, 'fetch', () => { throw Error('unexpected lookup') })
+  const result = await collect({ rules: [...rules, { uid: 'hire', text: '录用' }],
+    branchUids: [branch, 'hire'],
+    call: async () => modelMessage({ required: true, branchUid: 'hire', queries: [lookup] }) })
+  assert.equal(result.status, 'not_required')
+  assert.equal(fetch.mock.callCount(), 0)
+})
+
+test('invoice and warehouse SOPs still require evidence even if the planner declines', async t => {
+  env(t)
+  for (const text of ['根据订单明细中吉客云单号在吉客云销售订单模块联查金额不相符的情况',
+    '根据吉客云存货仓库名称去查库存有库存的情况', '核对出库单是否一致']) {
+    const result = await collect({ rules: [{ uid: branch, text }], branchUid: branch,
+      call: async () => modelMessage({ required: false, queries: [] }) })
+    assert.equal(result.status, 'manual')
+  }
+})
+
 test('the query planner cannot skip required lookup, use example IDs, query other IDs or call writes', async t => {
   env(t)
   const fetch = t.mock.method(globalThis, 'fetch', () => { throw Error('must not call') })
