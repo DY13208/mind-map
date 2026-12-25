@@ -206,6 +206,10 @@ const teamService = {
       return unwrapList(data, ['members', 'contacts']).map(normalizeMember)
     }),
 
+  contactCount: () => request(async () => {
+    const { total } = await productRequest('/api/wecom/contacts?countOnly=1')
+    return Number.isInteger(total) && total >= 0 ? total : null
+  }),
   listContacts: filters =>
     request(async () => {
       const data = await productRequest(`/api/wecom/contacts${queryString(filters)}`)

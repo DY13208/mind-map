@@ -29,6 +29,61 @@ function engineWith(history) {
   return { fs, store, historyCalls: calls }
 }
 
+function relatedFixture() {
+  const rooms = [
+    { room_key: 'title', title: '张三的计划', folder_id: 'nested' },
+    { room_key: 'team', title: '例会', team_id: 't', nodes: {
+      a: { data: { text: '负责人张三' } }, b: { data: { text: '张三' } }
+    } },
+    { room_key: 'note', title: '备忘', nodes: { a: { data: { note: '请张三跟进' } } } },
+    { room_key: 'other', title: '李四', folder_id: 'empty' },
+    { room_key: 'trash', title: '张三', deleted_at: new Date().toISOString() },
+    { room_key: 'private', title: '张三' }
+  ]
+  const members = rooms.slice(0, -1).map(r => ({
+    room_key: r.room_key, user_id: 'me', role: r.room_key === 'title' ? 'owner' : 'viewer'
+  }))
+  return createFileSystem({ store: createMemoryFileStore({ rooms, members, folders: [
+    { id: 'parent', name: '依然' },
+    { id: 'nested', parent_id: 'parent', name: '分销组' },
+    { id: 'empty', parent_id: 'parent', name: '品牌部' }
+  ] }) })
+}
+
+async function checkRelatedRooms() {
+  const res = mockRes()
+  await handleFileSystemApi({
+    method: 'GET', url: '/api/files?scope=related&name=李四',
+    authUser: { id: 'me', name: ' 张三 ' }
+  }, res, { engine: relatedFixture() })
+  assert.equal(res.code, 200)
+  assert.deepEqual(res.body.list.map(r => r.roomKey).sort(), ['note', 'team', 'title'])
+  const nickname = mockRes()
+  await handleFileSystemApi({
+    method: 'GET', url: '/api/files?scope=related&relatedFolder=related-f-nested',
+    authUser: { id: 'me', name: '张三Shadow🏹' }
+  }, nickname, { engine: relatedFixture() })
+  assert.deepEqual(nickname.body.list.map(r => r.roomKey), ['title'],
+    'An English suffix and emoji should not prevent a Chinese name match')
+  const fs = relatedFixture()
+  const opts = { userId: 'me', relatedName: '张三', includeTeams: true }
+  const tree = await fs.listRooms({ ...opts, relatedFolder: 'related', limit: 1 })
+  assert.equal(tree.total, 2)
+  assert.deepEqual(tree.relatedFolders.map(f => f.name).sort(), ['依然', '分销组'])
+  assert.equal(tree.relatedFolders.find(f => f.name === '依然').itemCount, 1)
+  const parent = await fs.listRooms({ ...opts, relatedFolder: 'related-f-parent' })
+  assert.equal(parent.total, 0)
+  const leaf = await fs.listRooms({ ...opts, relatedFolder: 'related-f-nested' })
+  assert.deepEqual(leaf.list.map(r => r.roomKey), ['title'])
+  assert.equal(leaf.relatedFolders.find(f => f.name === '分销组').parentId, 'related-f-parent')
+  const page = await fs.listRooms({ ...opts, limit: 1, offset: 1 })
+  assert.equal(page.total, 3)
+  assert.equal(page.list.length, 1)
+  assert.equal((await fs.listRooms({ ...opts, q: '例会' })).total, 1)
+  assert.equal((await fs.listRooms({ ...opts, relatedName: '' })).total, 0)
+  assert.equal((await fs.listRooms({ userId: 'me' })).total, 3)
+}
+
 function mockRes() {
   return {
     code: 0,
@@ -878,6 +933,7 @@ function mockRes() {
   assert.strictEqual(other.canEdit, true)
   assert.strictEqual(adminList.list.filter(row => row.role === 'owner').length, 1)
 
+  await checkRelatedRooms()
   console.log('fileSystem.test.js ok')
 })().catch(err => {
   console.error(err)

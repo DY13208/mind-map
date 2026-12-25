@@ -29,6 +29,7 @@ function room(key, revision = 1) {
 }
 
 function createDirectoryRuntime({ overrides = {} } = {}) {
+  overrides = Object.fromEntries(Object.entries(overrides).map(([file, value]) => [path.normalize(file), value]))
   const modules = new Map()
   const storageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
   const storageValues = new Map()

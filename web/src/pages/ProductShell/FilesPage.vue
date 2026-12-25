@@ -23,12 +23,12 @@
       :is-mobile-viewport="isMobileViewport"
       :show-favorites="!isTeamView && ['files', 'folder', 'favorites'].includes(mode)"
       :favorites-active="mode === 'favorites'"
-      :show-create="!isMobileViewport && (mode === 'files' || mode === 'folder')"
+      :show-create="!isRelated && !isMobileViewport && (mode === 'files' || mode === 'folder')"
       :show-create-folder="
-        !isMobileViewport && (mode === 'files' || mode === 'folder') &&
+        !isRelated && !isMobileViewport && (mode === 'files' || mode === 'folder') &&
           (!isTeamView || canManageTeam)
       "
-      :show-import="mode === 'files' || mode === 'folder'"
+      :show-import="!isRelated && (mode === 'files' || mode === 'folder')"
       @create-room="createRoom"
       @create-folder="createFolder"
       @import="openImport"
@@ -97,8 +97,8 @@
             :key="item.id"
             :folder="item"
             :editable="!selectMode && (isTeamView ? canManageTeam : item.canManage !== false)"
-            :allow-share="!isTeamView"
-            :selectable="selectMode"
+            :allow-share="!isTeamView && !item.virtual"
+            :selectable="selectMode && !item.virtual"
             :selected="isFolderSelected(item)"
             :can-select="canSelectFolder(item)"
             @open="openFolder"
@@ -278,6 +278,12 @@ import {
   mobileViewTarget,
   shouldNavigateMobile
 } from './components/mobileFilesNavigation'
+const relatedFolder = Object.freeze({
+  id: 'related',
+  name: '与我有关',
+  virtual: true,
+  canManage: false
+})
 const copy = {
   files: ['脑图', '管理你的文件夹与脑图'],
   recent: ['最近', '快速回到最近打开的脑图'],
@@ -329,6 +335,7 @@ export default {
       error: '',
       rooms: [],
       folders: [],
+      relatedFolders: [],
       search: '',
       roleFilter: '',
       sort: 'updatedAt',
@@ -508,7 +515,12 @@ export default {
     observeRoomListEnd() {
       return this.canLoadMoreRooms && !this.loadMoreError
     },
+    isRelated() {
+      return this.mode === 'folder' && !this.isTeamView &&
+        /^related(?:-[ft]-[\w-]+)?$/.test(this.$route.params.id)
+    },
     folder() {
+      if (this.isRelated) return this.folderMap[this.$route.params.id] || relatedFolder
       return this.mode === 'folder'
         ? this.folders.find(item => item.id === this.$route.params.id)
         : null
@@ -542,7 +554,8 @@ export default {
       return this.mode === 'files' || this.mode === 'folder'
     },
     folderMap() {
-      return Object.fromEntries(this.folders.map(folder => [folder.id, folder]))
+      const folders = this.isRelated ? [relatedFolder, ...this.relatedFolders] : this.folders
+      return Object.fromEntries(folders.map(folder => [folder.id, folder]))
     },
     folderPath() {
       const path = []
@@ -559,13 +572,19 @@ export default {
       return this.folder ? this.folder.id : null
     },
     childFolders() {
+      if (this.isRelated) {
+        return this.relatedFolders.filter(folder => folder.parentId === this.$route.params.id)
+      }
       const counts = new Map()
       this.folders.forEach(folder => counts.set(folder.parentId, (counts.get(folder.parentId) || 0) + 1))
-      return this.folders.filter(folder => (folder.parentId || null) === this.currentParentId)
+      const children = this.folders.filter(folder => (folder.parentId || null) === this.currentParentId)
         .map(folder => ({ ...folder, itemCount: Number(folder.roomCount || 0) + (counts.get(folder.id) || 0) }))
+      if (this.mode === 'files' && !this.isTeamView) children.unshift(relatedFolder)
+      return children
     },
     filteredFolders() {
       if (this.isMobileViewport && this.mobileKind === 'rooms') return []
+      if (this.isRelated) return this.childFolders
       const q = this.search.trim().toLowerCase()
       return this.showFolders && !this.roleFilter
         ? this.childFolders.filter(
@@ -603,6 +622,7 @@ export default {
       )
     },
     emptyDescription() {
+      if (this.isRelated) return '你有权查看的脑图中，标题、节点正文或备注包含你姓名的脑图会自动显示在这里。'
       return (
         {
           favorites: '点击脑图上的星标即可收藏',
@@ -619,7 +639,10 @@ export default {
   watch: {
     mobileCreateOpen(open) { this.$bus.$emit('mobile-create-state', open) },
     '$route'(to, from) {
-      if (to.path !== from.path) this.mobileCreateOpen = false
+      if (to.path !== from.path) {
+        this.mobileCreateOpen = false
+        if (this.isRelated) this.mobileKind = 'all'
+      }
       if (isShellOnlyRouteChange(to, from)) return
       this.restoreNavigationState()
     },
@@ -699,7 +722,10 @@ export default {
       if (this.canLoadMoreRooms) return this.load({ append: true })
     },
     renameFolderFromMenu(folder) { this.activeItem = { ...folder, title: folder.name }; this.renameKind = 'folder'; this.renameVisible = true },
-    openMobileCreate() { this.mobileCreateOpen = !this.mobileCreateOpen },
+    openMobileCreate() {
+      if (this.isRelated) return this.$message.info('与我有关会自动收集脑图，请返回个人空间新建')
+      this.mobileCreateOpen = !this.mobileCreateOpen
+    },
     selectMobileCreate(action) {
       this.mobileCreateOpen = false
       if (action === 'room') return this.createRoom()
@@ -1075,7 +1101,7 @@ export default {
           this.metadataAt = Date.now()
         }
         if (
-          mode === 'folder' &&
+          mode === 'folder' && !this.isRelated &&
           !this.folders.some(folder => String(folder.id) === String(folderId))
         ) {
           await this.returnToEntryRoot()
@@ -1088,7 +1114,9 @@ export default {
           recent: mode === 'recent',
           foldersById: this.folderMap
         }
-        if (mode === 'folder') {
+        if (this.isRelated) {
+          filters.related = folderId
+        } else if (mode === 'folder') {
           filters.folderId = folderId
         } else if (mode === 'files' && !this.search.trim()) {
           // Root of 我的脑图: only rooms not in a folder (folder contents stay inside).
@@ -1110,11 +1138,27 @@ export default {
             ? await teamService.listRoomsPage(this.selectedTeamId, filters)
             : await roomService.listRooms(filters)
           if (request !== this.requestId) return
+          if (this.isRelated) {
+            const folders = rooms.relatedFolders || []
+            if (folderId !== relatedFolder.id && !folders.some(item => item.id === folderId)) {
+              if (!filters.q) {
+                await this.$router.replace(withShell({ path: this.filesBasePath + '/folder/related' }, this.$route))
+                return
+              }
+              this.relatedFolders = this.folderPath.filter(item => item.id !== relatedFolder.id)
+            } else {
+              this.relatedFolders = folders
+            }
+          }
           const list = rooms.list || rooms
           total = Number(rooms.total != null ? rooms.total : list.length)
           list.forEach(room => {
             const key = this.roomKey(room)
             if (rows.has(key)) return
+            if (this.isRelated) {
+              rows.set(key, { ...room, folderName: this.folder.name })
+              return
+            }
             if (!this.isTeamView || room.folderName) {
               rows.set(key, room)
               return
@@ -1472,7 +1516,7 @@ export default {
         if (!source || source.truncated || !source.tree) {
           throw new Error('脑图内容过大，暂不支持创建完整副本')
         }
-        const folderId = this.folder ? this.folder.id : null
+        const folderId = this.folder && !this.isRelated ? this.folder.id : null
         const created = this.isTeamView
           ? await teamService.createRoom(this.selectedTeamId, title, folderId)
           : await roomService.createRoom(title, folderId)
@@ -1489,7 +1533,9 @@ export default {
         }
         this.metadataAt = 0
         await this.load({ keepPage: true })
-        this.$message.success(`已创建副本「${title}」`)
+        this.$message.success(this.isRelated
+          ? `已在个人空间根目录创建副本「${title}」`
+          : `已创建副本「${title}」`)
       } catch (error) {
         this.$message.error(userMessageFromError(error))
       } finally {

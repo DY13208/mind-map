@@ -49,17 +49,61 @@ function viewUser(row, overrides, isSuperAdminUser) {
   }
 }
 
+// Keep the directory's pinyin boundaries and paging in the same database order.
+const PINYIN_BOUNDS = [
+  ['A', '阿'], ['B', '八'], ['C', '嚓'], ['D', '哒'], ['E', '妸'], ['F', '发'],
+  ['G', '旮'], ['H', '哈'], ['J', '讥'], ['K', '咔'], ['L', '垃'], ['M', '妈'],
+  ['N', '拿'], ['O', '噢'], ['P', '趴'], ['Q', '七'], ['R', '呥'], ['S', '仨'],
+  ['T', '他'], ['W', '哇'], ['X', '夕'], ['Y', '丫'], ['Z', '匝']
+]
+const initialSql = `case
+  when first_char ~ '^[A-Za-z]$' then upper(first_char)
+  when first_char !~ '^[一-鿿]$' then '~'
+  ${PINYIN_BOUNDS.slice().reverse().map(([letter, start]) =>
+    `when first_char collate "zh-x-icu" >= '${start}' then '${letter}'`).join('\n  ')}
+  else '~' end`
+
+async function directoryPage(db, params) {
+  const firstPage = params[3] === 0
+  const result = await db.query(`
+    with directory as (
+      select user_id, wecom_userid, name, position, ${initialSql} as initial
+      from (
+        select user_id, wecom_userid, name, position,
+          left(trim(coalesce(nullif(name, ''), user_id)), 1) collate "C" as first_char
+        from wecom_users
+        where ($1::text = '' or name ilike $2 or wecom_userid ilike $2 or user_id ilike $2)
+      ) users
+    ), paged as (
+      select * from directory
+      order by initial collate "C", name collate "zh-x-icu" nulls last, user_id
+      limit $3 offset $4
+    )
+    select (select json_agg(paged) from paged) as items
+    ${firstPage ? `, (select json_agg(counts order by initial collate "C") from (
+      select initial, count(*)::int as count from directory group by initial
+    ) counts) as initials` : ''}
+  `, params)
+  const { items, initials } = result.rows[0]
+  return {
+    rows: items || [],
+    initials: firstPage ? (initials || []).map(({ initial, count }) =>
+      ({ letter: initial === '~' ? '#' : initial, count })) : undefined
+  }
+}
+
 async function listMatrix(db, searchParams, isSuperAdminUser) {
   const q = String(searchParams.get('q') || '').trim().slice(0, 100)
   const pageSize = Math.min(Math.max(Number(searchParams.get('pageSize')) || 20, 1), 100)
   const page = Math.max(Number(searchParams.get('page')) || 1, 1)
   const like = `%${q.replace(/[%_\\]/g, m => '\\' + m)}%`
-  const result = await db.query(
+  const params = [q, like, pageSize + 1, (page - 1) * pageSize]
+  const result = searchParams.get('directory') === '1' ? await directoryPage(db, params) : await db.query(
     `select user_id, wecom_userid, name, position from wecom_users
       where ($1::text = '' or name ilike $2 or wecom_userid ilike $2 or user_id ilike $2)
       order by name nulls last, user_id
       limit $3 offset $4`,
-    [q, like, pageSize + 1, (page - 1) * pageSize]
+    params
   )
   const rows = result.rows.slice(0, pageSize)
   const overrides = await readOverrides(db, rows.map(row => row.user_id))
@@ -68,6 +112,7 @@ async function listMatrix(db, searchParams, isSuperAdminUser) {
     page,
     pageSize,
     hasMore: result.rows.length > pageSize,
+    initials: result.initials,
     groups: MENU_GROUPS,
     menuKeys: USER_MENU_KEYS
   }

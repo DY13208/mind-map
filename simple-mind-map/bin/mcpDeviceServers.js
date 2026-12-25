@@ -12,6 +12,10 @@ async function mcpDeviceServers(userId, origin, { pool, env = process.env, fileK
     if (!access.token) throw new Error('file_kb_config_unavailable')
     servers[names.fileKb] = server('/file-kb-mcp/mcp', access.token)
   }
+  // WeDrive MCP shares the mmcp_v1 user token secret (MCP_TOKEN) and verifies Bearer itself.
+  if (/^(1|true|on)$/i.test(String(env.WEDRIVE_ENABLED || '').trim())) {
+    servers[names.wedrive] = server('/wedrive-mcp/mcp', issueMcpUserToken(userId, env.MCP_TOKEN))
+  }
   return servers
 }
 

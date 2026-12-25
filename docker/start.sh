@@ -63,9 +63,16 @@ case "$(printf '%s' "${KNOWLEDGE_MCP_ENABLED:-true}" | tr '[:upper:]' '[:lower:]
   *) KNOWLEDGE_MCP_NGINX_FLAG=1 ;;
 esac
 
+# WeDrive MCP: nginx serves /wedrive-mcp/ only when WEDRIVE_ENABLED is true.
+case "$(printf '%s' "${WEDRIVE_ENABLED:-false}" | tr '[:upper:]' '[:lower:]')" in
+  1|true|yes|on) WEDRIVE_NGINX_FLAG=1 ;;
+  *) WEDRIVE_NGINX_FLAG=0 ;;
+esac
+
 sed -e "s|__YIRAN_UPSTREAM__|$YIRAN_UPSTREAM|g" \
     -e "s|__FILE_KB_ENABLED__|$FILE_KB_NGINX_FLAG|g" \
     -e "s|__KNOWLEDGE_MCP_ENABLED__|$KNOWLEDGE_MCP_NGINX_FLAG|g" \
+    -e "s|__WEDRIVE_ENABLED__|$WEDRIVE_NGINX_FLAG|g" \
     -e "s|__COGNEE_UPSTREAM__|$COGNEE_UPSTREAM|g" \
     -e "s|__COGNEE_API_KEY__|$COGNEE_API_KEY|g" \
     -e "s|__JOBHUB_UPSTREAM__|$JOBHUB_UPSTREAM|g" \

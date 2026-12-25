@@ -558,6 +558,9 @@ async function contacts(db, who, options = {}, fetchRemote, upsertContact) {
       const query = String(options.q || options.search || '').trim().toLowerCase()
       if (query) remote = remote.filter(item => `${item.userId} ${item.name}`.toLowerCase().includes(query))
       if (options.departmentId) remote = remote.filter(item => (item.departments || []).map(String).includes(String(options.departmentId)))
+      if (options.countOnly === '1') {
+        return { total: new Set(remote.map(item => item.userId)).size }
+      }
       for (const item of remote) {
         if (typeof upsertContact === 'function') {
           await upsertContact({ ...item, corpId: who.corpId, wecomUserId: item.userId, id: item.userId })
@@ -593,6 +596,7 @@ async function contacts(db, who, options = {}, fetchRemote, upsertContact) {
     )`)
   }
   const count = await db.query(`select count(*)::int as total from wecom_users where ${where.join(' and ')}`, params)
+  if (options.countOnly === '1') return { total: Number(count.rows[0].total) }
   const page = params.concat([limit + 1, offset])
   const result = await db.query(`select user_id, wecom_userid, name, avatar, position, departments from wecom_users where ${where.join(' and ')} order by name, user_id limit $${page.length - 1} offset $${page.length}`, page)
   const rows = result.rows.slice(0, limit).map(row => ({ id: row.user_id, wecomUserId: row.wecom_userid || row.user_id, name: row.name || row.user_id, avatar: row.avatar || '', position: row.position || '', departments: Array.isArray(row.departments) ? row.departments : [] }))

@@ -1497,7 +1497,7 @@ class Render {
 
   //  全选
   selectAll() {
-    if (this.mindMap.opt.readonly) return
+    if (this.mindMap.opt.readonly && !this.mindMap.opt.allowReadonlySelection) return
     walk(
       this.root,
       null,
