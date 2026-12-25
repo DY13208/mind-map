@@ -5,7 +5,7 @@ const compiler = require('vue-template-compiler')
 const source = compiler.parseComponent(fs.readFileSync(require('node:path').join(__dirname, '../src/pages/Edit/components/KnowledgeFilePicker.vue'), 'utf8'))
 function picker(api) {
   const body = source.script.content.replace(/^import .*$/gm, '').replace('export default', 'return')
-  const component = new Function('kbApi', 'formatSize', 'MAX_KNOWLEDGE_FILES', 'KnowledgeFileDetails', body)(api, String, 20, {})
+  const component = new Function('kbApi', 'formatSize', 'MAX_KNOWLEDGE_FILES', 'KnowledgeFileBrowser', body)(api, String, 20, {})
   const vm = { ...component.data(), moreSequence: 0 }
   Object.entries(component.methods).forEach(([key, fn]) => { vm[key] = fn.bind(vm) })
   Object.entries(component.computed).forEach(([key, fn]) => Object.defineProperty(vm, key, {get: () => fn.call(vm)}))
@@ -19,39 +19,67 @@ test('folder checkboxes save, restore and remove folder references without selec
   vm.$delete = (obj, key) => { delete obj[key] }
   vm.$message = {warning: () => {}}
   const folder = {id: 'same', kind: 'folder', name: '资料'}
-  vm.checkFile(folder, true)
-  vm.checkFile({id: 'same', kind: 'file', name: '文件'}, true)
+  vm.checkFile(folder, { checkedKeys: ['folder:same'] })
+  vm.checkFile({id: 'same', kind: 'file', name: '文件'}, { checkedKeys: ['file:same'] })
   assert.deepEqual(vm.selectedKeys, ['folder:same', 'file:same'])
-  assert.equal(vm.treeProps.disabled(folder), undefined)
-  assert.equal(vm.treeProps.disabled({kind:'more'}), true)
+  assert.equal(!!vm.treeProps.disabled(folder), false)
+  assert.equal(vm.treeProps.disabled({kind:'more'}), false)
   vm.remove(folder)
   assert.deepEqual(vm.selectedKeys, ['file:same'])
   assert.deepEqual(checked, [['folder:same', false]])
   vm.readonly = true
-  vm.checkFile(folder, true)
+  vm.checkFile(folder, { checkedKeys: ['folder:same'] })
   assert.deepEqual(vm.selectedKeys, ['file:same'])
 })
-test('search returns matching folders and files, including folder pagination', async () => {
+test('one request displays folders; a single cursor advances to files and stops on repeated cursors', async () => {
   const calls = []
-  const vm = picker({
-    listFolders: async args => { calls.push(args); return { items: [{ id: 'folder', name: '经营报表' }], nextCursor: 'next-folder' } },
-    listFiles: async () => ({ items: [{ id: 'file', name: '报表.csv' }] })
-  })
-  vm.query = ' 报表 '
+  const vm = picker({ listBrowser: async args => {
+    calls.push(args)
+    return { items: [args.cursor
+      ? { kind: 'file', resource: { id: 'f', name: '直接共享.txt', folderId: 'hidden' } }
+      : { kind: 'folder', resource: { id: 'd', name: '资料' } }], nextCursor: 'next' }
+  } })
   const rows = await vm.fetchChildren('')
   assert.equal(calls.length, 1)
-  assert.equal(calls[0].q, '报表')
-  assert.deepEqual(rows.map(row => row.kind), ['folder', 'file', 'more'])
-  assert.equal(rows[2].folderCursor, 'next-folder')
+  assert.equal(calls[0].folderId, undefined)
+  assert.equal(calls[0].q, '')
+  assert.deepEqual(rows.map(row => row.kind), ['folder', 'more'])
+  const next = await vm.fetchChildren('', rows[1].cursor)
+  assert.equal(calls[1].cursor, 'next')
+  assert.deepEqual(next.map(row => row.key), ['file:f'])
 })
-test('expanding a matched folder lists its contents without filtering by folder name', async () => {
+test('search and expansion use separate scopes; reload aborts stale requests', async () => {
   const calls = []
-  const vm = picker({ listFolders: async args => { calls.push(args); return { items: [] } }, listFiles: async args => { calls.push(args); return { items: [{ id: 'child', name: '十月.csv' }] } } })
-  vm.query = '经营报表'
-  const rows = await vm.fetchChildren('folder')
-  assert.equal(rows[0].name, '十月.csv')
-  assert.ok(calls.every(args => !args.q))
+  const vm = picker({ listBrowser: async args => { calls.push(args); return { items: [] } } })
+  vm.query = ' 报表 '
+  vm.reload()
+  await vm.fetchChildren('')
+  await vm.fetchChildren('folder')
+  assert.equal(calls[0].q, '报表')
+  assert.equal(calls[1].q, '')
   assert.equal(calls[1].folderId, 'folder')
+  vm.search()
+  assert.ok(calls.every(c => c.signal.aborted))
+  vm.reload()
+  await vm.fetchChildren('')
+  assert.equal(calls[2].signal.aborted, false)
+  vm.cancelRequests()
+  assert.equal(calls[2].signal.aborted, true)
+})
+test('a slow file page does not block or clear the first folder page', async () => {
+  const vm = picker({ listBrowser: async ({ cursor }) => {
+    if (cursor) throw Error('请求超时')
+    return { items: [{ kind: 'folder', resource: { id: 'd' } }], nextCursor: 'files' }
+  } })
+  vm.$set = (obj, key, value) => { obj[key] = value }
+  vm.checkViewportFill = () => {}
+  let rows
+  await vm.loadNode({ level: 0 }, data => { rows = data })
+  assert.equal(vm.loading, false)
+  await vm.clickNode(rows[1], { parent: { level: 0 } })
+  assert.equal(vm.error, '请求超时')
+  assert.equal(rows[0].key, 'folder:d')
+  assert.equal(rows[1].loading, false)
 })
 test('picker template compiles', () => assert.deepEqual(compiler.compile(source.template.content).errors, []))
 

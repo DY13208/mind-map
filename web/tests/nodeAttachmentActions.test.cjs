@@ -952,7 +952,7 @@ async function run() {
   knowledgeVm.mindMap.opt.readonly = false
   knowledgeVm.onSelectKnowledgeFile([knowledgeNode])
   const readsBeforeLimit = referenceReads
-  await knowledgeVm.onKnowledgeFilePicked(Array.from({ length: 21 }, (_, id) => ({ id })))
+  await knowledgeVm.onKnowledgeFilePicked(Array.from({ length: 21 }, (_, id) => ({ id: 'file-' + id })))
   assert.equal(referenceReads, readsBeforeLimit, 'too many files rejected before fetching')
   const delayedRaw = deferred()
   referenceResult = () => delayedRaw.promise
@@ -967,18 +967,23 @@ async function run() {
   const picker = loadVue(path.join(__dirname, '../src/pages/Edit/components/KnowledgeFilePicker.vue'), {
     '@/utils/knowledgeFiles': { MAX_KNOWLEDGE_FILES: 20 },
     '@/features/knowledge-base/services/kbApi': {
-      listFolders: async ({ parentId }) => ({ items: parentId ? [] : [{ id: 'folder-a', name: '制度' }] }),
-      listFiles: async ({ folderId }) => ({ items: folderId ? [{ id: 'child', name: '制度.pdf', folderId }] : [{ id: 'root', name: '说明.txt' }, { id: 'child', folderId: 'folder-a' }] })
+      listBrowser: async ({ folderId, cursor }) => ({ items: folderId
+        ? [{ kind: 'file', resource: { id: 'child', name: '制度.pdf', folderId } }]
+        : cursor ? [{ kind: 'file', resource: { id: 'root', name: '说明.txt' } }]
+          : [{ kind: 'folder', resource: { id: 'folder-a', name: '制度' } }],
+        nextCursor: folderId || cursor ? null : 'files' })
     }
   })
   const pickerVm = { ...picker.data(), ...picker.methods, busy: false, readonly: false,
     $set(obj, key, value) { obj[key] = value }, $delete(obj, key) { delete obj[key] } }
   Object.defineProperty(pickerVm, 'selectedFiles', { get() { return Object.values(this.selected) } })
   const roots = await pickerVm.fetchChildren('')
-  assert.deepEqual(roots.map(item => item.kind), ['folder', 'file'])
+  assert.deepEqual(roots.map(item => item.kind), ['folder', 'more'])
+  const files = await pickerVm.fetchChildren('', roots[1].cursor)
   const children = await pickerVm.fetchChildren('folder-a')
   assert.equal(children[0].id, 'child')
-  pickerVm.checkFile(roots[1], true); pickerVm.checkFile(children[0], true)
+  pickerVm.checkFile(files[0], { checkedKeys: ['file:root'] })
+  pickerVm.checkFile(children[0], { checkedKeys: ['file:root', 'file:child'] })
   assert.equal(pickerVm.selectedFiles.length, 2, 'selection persists across folders')
   assert.equal(pickerVm.selectedFiles[0].id, 'root')
   console.log('Node attachment delete/replace and knowledge file concurrency tests passed')

@@ -1650,6 +1650,10 @@ export default {
 }
 .contentArea {
   min-height: 320px;
+
+  ::v-deep > .el-loading-mask {
+    border-radius: 12px;
+  }
 }
 .itemGrid {
   display: grid;

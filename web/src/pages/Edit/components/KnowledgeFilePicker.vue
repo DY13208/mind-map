@@ -51,8 +51,6 @@ import kbApi from '@/features/knowledge-base/services/kbApi'
 import { formatSize } from '@/features/knowledge-base/utils/format'
 import { MAX_KNOWLEDGE_FILES } from '@/utils/knowledgeFiles'
 import KnowledgeFileBrowser from './KnowledgeFileBrowser.vue'
-// 根目录列表只显示不属于任何文件夹的文件，但接口按全库分页返回；整页都被过滤掉时最多再翻几页，避免「加载更多」空转。
-const MAX_ROOT_FILE_PAGES = 5
 // 滚动自动加载：距底部 64px 内触发；200ms 内只触发一次；内容不足一屏时最多连续补齐 3 次。
 const AUTO_LOAD_THRESHOLD = 64
 const AUTO_LOAD_THROTTLE_MS = 200
@@ -88,8 +86,16 @@ export default {
       }
     }
   },
-  watch: { visible(value) { clearTimeout(this.timer); this.request++; this.previewVisible = false; if (value) { this.query = ''; this.selected = Object.fromEntries(this.attachedFiles.map(file => [this.selectionKey(file), file])); this.reload() } } },
-  beforeDestroy() { clearTimeout(this.timer); this.request++ },
+  watch: {
+    visible(value) {
+      this.previewVisible = false
+      if (!value) return this.cancelRequests()
+      this.query = ''
+      this.selected = Object.fromEntries(this.attachedFiles.map(file => [this.selectionKey(file), file]))
+      this.reload()
+    }
+  },
+  beforeDestroy() { this.cancelRequests() },
   methods: {
     preview(file) { this.previewEntries = [file]; this.previewVisible = true },
     selectionKey(file) { return `${file.kind === 'folder' ? 'folder' : 'file'}:${file.id}` },
@@ -97,34 +103,37 @@ export default {
       return item.kind === 'folder' ? 'el-icon-folder' : item.kind === 'more' ? 'el-icon-more' : 'el-icon-document'
     },
     size: formatSize,
-    search() { clearTimeout(this.timer); this.request++; this.timer = setTimeout(this.reload, 300) },
-    reload() { this.request++; this.error = ''; this.treeKey++; },
-    async fetchChildren(folderId, folderCursor, fileCursor, foldersDone = false, filesDone = false) {
-      // 搜索根结果同时匹配文件夹和文件；展开命中的文件夹时展示其完整内容。
-      const search = folderId ? '' : this.query.trim()
-      const [folders, files] = await Promise.all([
-        foldersDone ? { items: [] } : kbApi.listFolders({ parentId: folderId, q: search, cursor: folderCursor, limit: 100 }),
-        filesDone ? { items: [] } : kbApi.listFiles({ folderId: folderId || undefined, q: search, cursor: fileCursor, limit: 50 })
-      ])
-      const rootOnly = !folderId && !search
-      const isRootFile = file => !file.folderId && !file.folder_id
-      let page = files
-      let visibleFiles = rootOnly ? page.items.filter(isRootFile) : page.items
-      // 根目录这一页如果全是文件夹内的文件，用户点「加载更多」将看不到任何新增内容，先替它把空页翻过去。
-      let scanned = 1
-      let stalled = false
-      const usedCursors = new Set([fileCursor])
-      while (rootOnly && !visibleFiles.length && page.nextCursor && scanned < MAX_ROOT_FILE_PAGES) {
-        // 服务端若把同一个游标原样返回，继续翻只会无限重复同一页，直接判定到底。
-        if (usedCursors.has(page.nextCursor)) { stalled = true; break }
-        usedCursors.add(page.nextCursor)
-        page = await kbApi.listFiles({ folderId: undefined, q: search, cursor: page.nextCursor, limit: 50 })
-        visibleFiles = page.items.filter(isRootFile)
-        scanned += 1
+    cancelRequests() {
+      clearTimeout(this.timer)
+      this.request++
+      if (this.controller) this.controller.abort()
+      this.loading = false
+    },
+    search() {
+      this.cancelRequests()
+      this.timer = setTimeout(this.reload, 300)
+    },
+    reload() {
+      this.cancelRequests()
+      this.controller = new AbortController()
+      this.error = ''
+      this.treeKey++
+    },
+    async fetchChildren(folderId, cursor) {
+      // 与知识库目录共用权限过滤和游标。先展示文件夹，后续页再读取文件。
+      const page = await kbApi.listBrowser({
+        folderId: folderId || undefined,
+        q: folderId ? '' : this.query.trim(),
+        cursor,
+        limit: 50,
+        signal: this.controller && this.controller.signal
+      })
+      const children = page.items.map(({ kind, resource }) => ({
+        ...resource, kind, key: kind + ':' + resource.id
+      }))
+      if (page.nextCursor && page.nextCursor !== cursor) {
+        children.push({ key: 'more:' + (++this.moreSequence), name: '加载更多…', kind: 'more', folderId, cursor: page.nextCursor })
       }
-      if (stalled) page = { ...page, nextCursor: null }
-      const children = folders.items.map(folder => ({ ...folder, key: 'folder:' + folder.id, kind: 'folder' })).concat(visibleFiles.map(file => ({ ...file, name: file.name || file.fileName, key: 'file:' + file.id, kind: 'file' })))
-      if (folders.nextCursor || page.nextCursor) children.push({ key: 'more:' + (++this.moreSequence), name: '加载更多…', kind: 'more', folderId, folderCursor: folders.nextCursor, fileCursor: page.nextCursor, foldersDone: !folders.nextCursor, filesDone: !page.nextCursor })
       return children
     },
     async loadNode(node, resolve) {
@@ -137,7 +146,7 @@ export default {
       } catch (error) { if (request === this.request) this.error = error.message || '读取文件夹失败'; resolve([]) }
       finally {
         if (request === this.request) {
-          this.loading = false
+          if (!node.level) this.loading = false
           // 首屏/展开后如果内容撑不满一屏，主动补齐一次。
           const fill = () => { if (request === this.request) this.checkViewportFill(0) }
           if (this.$nextTick) this.$nextTick(fill); else fill()
@@ -150,7 +159,7 @@ export default {
       this.$set(data, 'loading', true)
       this.error = ''
       try {
-        const children = await this.fetchChildren(data.folderId, data.folderCursor, data.fileCursor, data.foldersDone, data.filesDone)
+        const children = await this.fetchChildren(data.folderId, data.cursor)
         if (request !== this.request) return
         children.forEach(child => this.$refs.tree.append(child, node.parent.level ? node.parent : null)); this.$refs.tree.remove(data)
       } catch (error) { if (request === this.request) this.error = error.message || '加载更多文件失败' }
