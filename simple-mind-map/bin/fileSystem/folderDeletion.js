@@ -110,7 +110,7 @@ function createFolderDeletion(store, notifyStorage) {
       return { ...state.preview, action: input.action, targetFolderId: targetId,
         deletedFolderIds: input.action === 'move' ? [id] : state.preview.excludedFolderIds,
         trashedRoomKeys: input.action === 'trash' ? contents.rooms.map(r => r.room_key) : [] }
-    })
+    }, input.userId)
     result.trashedRoomKeys.forEach(key => notifyStorage(key, 'trash'))
     delete result.trashedRoomKeys
     return result

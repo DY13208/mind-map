@@ -17,7 +17,7 @@ async function capture(fn) {
 async function main() {
   const endpoint = docker(['context', 'inspect', '--format', '{{.Endpoints.docker.Host}}'])
   assert.match(endpoint, /^(npipe:|unix:)/, 'Refusing a remote Docker engine')
-  docker(['run', '-d', '--rm', '--network', 'none', '--name', container, '-e', 'POSTGRES_HOST_AUTH_METHOD=trust', 'postgres:16-alpine'])
+  docker(['run', '-d', '--rm', '--network', 'none', '--name', container, '-e', 'POSTGRES_HOST_AUTH_METHOD=trust', process.env.ACL_TEST_PG_IMAGE || 'postgres:16-alpine'])
   try {
     for (let i = 0; ; i++) {
       try { docker(['exec', container, 'pg_isready', '-U', 'postgres']); break } catch (e) {
@@ -72,7 +72,24 @@ async function main() {
     const listed = await acl.listMembers({ query: async () => ({ rows: staleRows }) }, 'room')
     assert.deepEqual(listed.map(row => row.role).sort(), ['manager','viewer'], 'list reads through previously corrupted summaries')
     assert.equal(staleRows[0].role, initial.find(row => row.user_id === staleRows[0].user_id).role, 'list does not mutate stored grants')
-    console.log('PASS: real PostgreSQL startup, repeat startup, folder changes, owner/legacy roles, V2 grant preservation, stale-summary reads')
+    sql(`begin;
+      select set_config('mindmap.acl_actor','owner',true);
+      insert into room_members(room_key,user_id,role,override_role,acl_v2,source)
+        values('room','target','editor','viewer',true,'override');
+      update room_members set override_role='editor' where user_id='target';
+      update room_members set updated_at=now() where user_id='target';
+      commit;
+      begin;
+      delete from room_members where user_id='target';
+      rollback;
+      update room_members set updated_at=now() where user_id='target';
+      delete from room_members where user_id='target';`)
+    assert.deepEqual(sql(`select operation,actor_id,before_acl->>'effective',after_acl->>'effective'
+      from room_acl_audit where room_key='room' and user_id='target' order by id`).split('\n'), [
+      'INSERT|owner||viewer', 'UPDATE|owner|viewer|editor',
+      'UPDATE|owner|editor|editor', 'DELETE||editor|'
+    ], 'preserve actual overrides, explicit re-saves and rollback without leaking actors')
+    console.log('PASS: PostgreSQL startup, folder changes, owner/legacy roles, V2 grants, stale summaries and ACL audit')
   } finally {
     docker(['rm', '-f', container])
   }

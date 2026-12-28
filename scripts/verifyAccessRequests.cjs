@@ -205,6 +205,13 @@ async function main() {
       null,
       'Grant rolls back with decision failure'
     )
+    const audit = await pool.query(`select actor_id, operation, before_acl->>'effective' as old_role,
+      after_acl->>'effective' as new_role from room_acl_audit
+      where room_key='room' and user_id='applicant' order by id`)
+    assert.deepEqual(audit.rows, [
+      { actor_id: 'owner', operation: 'INSERT', old_role: null, new_role: 'manager' },
+      { actor_id: 'owner', operation: 'DELETE', old_role: 'manager', new_role: null }
+    ], 'approval and removal are attributed, rolled-back grants leave no audit record')
     assert.equal(
       (await requests.mine(pool, actor('applicant'), 'room')).status,
       'pending'
@@ -284,6 +291,9 @@ async function main() {
       role: 'viewer'
     })
     await acl.transferOwnership(pool, 'room', 'second', 'owner', 'corp')
+    assert.equal((await pool.query(`select actor_id from room_acl_audit where room_key='room'
+      and user_id='owner' and before_acl->>'effective'='owner' and after_acl->>'effective'='editor'
+      order by id desc limit 1`)).rows[0].actor_id, 'owner')
     await assert.rejects(
       requests.decide(pool, actor('owner'), transferRequest.id, 'approve'),
       e => e.statusCode === 404

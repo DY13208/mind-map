@@ -13,21 +13,21 @@ async function main() {
     const schema = 'permission_check_' + process.pid
     await db.query(`create schema ${schema}`)
     await db.query(`set local search_path to ${schema}`)
-    await db.query(`create table rooms(room_key text primary key, owner_id text, folder_id text, deleted_at timestamptz, updated_at timestamptz default now());
+    await db.query(`create table rooms(room_key text primary key, owner_id text, team_id uuid, folder_id uuid, deleted_at timestamptz, updated_at timestamptz default now());
       create table room_tombstones(room_key text primary key);
-      create table folder_members(folder_id text, user_id text, role text, created_at timestamptz default now(), updated_at timestamptz default now(), primary key(folder_id,user_id));
+      create table folder_members(folder_id uuid, user_id text, role text, created_at timestamptz default now(), updated_at timestamptz default now(), primary key(folder_id,user_id));
       create table wecom_users(user_id text, wecom_userid text, corp_id text, name text, avatar text, departments jsonb default '[]');
       create table room_members(room_key text references rooms(room_key), user_id text, role text not null,
         created_at timestamptz default now(), updated_at timestamptz default now(), primary key(room_key,user_id),
         constraint room_members_role_chk check(role in ('owner','editor','viewer')));
-      insert into rooms(room_key,owner_id,folder_id) values('test-room','owner','folder');
+      insert into rooms(room_key,owner_id,folder_id) values('test-room','owner','3bc65a38-f88b-4119-b64b-64d6c4692987');
       insert into room_members(room_key,user_id,role) values('test-room','owner','owner');`)
     await acl.initSchema(db)
     await acl.initSchema(db) // Existing deployments and repeated startup.
     await acl.setMember(db,'test-room','manager','manager','owner')
     await acl.setMember(db,'test-room','editor','editor','owner')
     await acl.setMember(db,'test-room','viewer','viewer','owner')
-    await db.query("insert into folder_members(folder_id,user_id,role) values('folder','manager','manager')")
+    await db.query("insert into folder_members(folder_id,user_id,role) values('3bc65a38-f88b-4119-b64b-64d6c4692987','manager','manager')")
     await acl.initSchema(db)
     assert.equal((await acl.getAccess(db,'test-room','manager')).role,'manager','Restart migration must preserve a direct manager grant')
     for (const id of ['manager','editor','viewer']) {
@@ -45,23 +45,24 @@ async function main() {
     await assert.rejects(acl.removeMember(db,'test-room','owner','','manager'),e=>e.code==='OWNER_REQUIRED')
     await assert.rejects(acl.transferOwnership({query:db.query.bind(db)},'test-room','guest','manager'),e=>e.statusCode===403)
     await acl.removeMember(db,'test-room','guest','','manager')
-    await acl.setFolderRole(db,'test-room','inherited','manager','folder')
+    await acl.setFolderRole(db,'test-room','inherited','manager','3bc65a38-f88b-4119-b64b-64d6c4692987')
     assert.equal((await acl.getAccess(db,'test-room','inherited')).role,'editor','Folder manager must retain inherited editor semantics')
-    await acl.setFolderRole(db,'test-room','manager','viewer','folder')
+    await acl.setFolderRole(db,'test-room','manager','viewer','3bc65a38-f88b-4119-b64b-64d6c4692987')
     assert.equal((await acl.getAccess(db,'test-room','manager')).role,'manager','Inherited access cannot demote direct manager')
     await acl.removeMember(db,'test-room','manager','','owner')
     assert.equal((await acl.getAccess(db,'test-room','manager')).role,'viewer','Removing direct access preserves inherited viewer')
     // Per-file viewer/editor settings win in both directions and survive
     // folder permission changes until inheritance is restored.
-    await acl.setFolderRole(db,'test-room','viewer','editor','folder')
+    await acl.setFolderRole(db,'test-room','viewer','editor','3bc65a38-f88b-4119-b64b-64d6c4692987')
     assert.equal((await acl.getAccess(db,'test-room','viewer')).role,'viewer','Per-file viewer must cap a folder editor grant')
-    await acl.setMember(db,'test-room','viewer','inherit','owner')
+    await assert.rejects(acl.setMember(db,'test-room','viewer','inherit','owner'), e=>e.code==='BAD_REQUEST')
+    await acl.removeMember(db,'test-room','viewer','','owner')
     assert.equal((await acl.getAccess(db,'test-room','viewer')).role,'editor','Restoring inherit adopts the current folder grant')
-    await acl.setFolderRole(db,'test-room','viewer','viewer','folder')
+    await acl.setFolderRole(db,'test-room','viewer','viewer','3bc65a38-f88b-4119-b64b-64d6c4692987')
     assert.equal((await acl.getAccess(db,'test-room','viewer')).role,'viewer','Inherit follows later folder changes')
     await acl.setMember(db,'test-room','viewer','editor','owner')
     assert.equal((await acl.getAccess(db,'test-room','viewer')).role,'editor','Per-file editor must raise a folder viewer grant')
-    await acl.setFolderRole(db,'test-room','viewer','editor','folder')
+    await acl.setFolderRole(db,'test-room','viewer','editor','3bc65a38-f88b-4119-b64b-64d6c4692987')
     assert.equal((await acl.getAccess(db,'test-room','viewer')).role,'editor','Folder updates must not clear the per-file setting')
     // SQL/JS parity for the override-aware resolver.
     for(const override of [null,'viewer','editor','manager']) for(const team of [null,'viewer','editor']) for(const folder of [null,'viewer','editor','manager']) {
@@ -75,18 +76,21 @@ async function main() {
       const sql=`select ${acl.sqlEffectiveRole('$1::text','$2::text','$3::text')} as role`
       assert.equal((await db.query(sql,[direct,team,folder])).rows[0].role,acl.effectiveRole(direct,team,folder)||null)
     }
-    await db.query(`insert into rooms(room_key,owner_id,folder_id) values('bulk-room','owner','bulk-folder');
-      insert into folder_members(folder_id,user_id,role,updated_at) values('bulk-folder','manager','manager','2020-01-01'),('bulk-folder','editor','viewer','2020-01-01');
+    await db.query(`create table folders(id uuid primary key,parent_id uuid,team_id uuid,inherit_acl boolean,deleted_at timestamptz);
+      insert into folders(id) values('62e90c76-0312-4c02-8804-f1cb105d4089');
+      insert into rooms(room_key,owner_id,folder_id) values('bulk-room','owner','62e90c76-0312-4c02-8804-f1cb105d4089');
+      insert into folder_members(folder_id,user_id,role,updated_at) values('62e90c76-0312-4c02-8804-f1cb105d4089','manager','manager','2020-01-01'),('62e90c76-0312-4c02-8804-f1cb105d4089','editor','viewer','2020-01-01');
       insert into wecom_users(user_id,wecom_userid,corp_id,name) values('owner','wx-owner','corp','Owner'),('manager','wx-manager','corp','Manager'),('editor','wx-editor','corp','Editor'),('new','wx-new','corp','New');`)
     await acl.ensureOwner(db,'bulk-room','owner')
-    const store = {kind:'pg',query:db.query.bind(db),withTx:fn=>fn(db),getFolder:async()=>({id:'bulk-folder',created_by:'owner'}),listFolderMembers:async id=>(await db.query('select * from folder_members where folder_id=$1',[id])).rows}
-    const req={url:'/api/folders/bulk-folder/members/bulk',method:'POST',authUser:{id:'owner',corpId:'corp'}}
+    const store = {kind:'pg',query:db.query.bind(db),withTx:fn=>fn(db),setFolderInheritance:(id,flag)=>db.query('update folders set inherit_acl=$2 where id=$1',[id,flag]),getFolder:async()=>({id:'62e90c76-0312-4c02-8804-f1cb105d4089',created_by:'owner'}),listFolderMembers:async id=>(await db.query('select * from folder_members where folder_id=$1',[id])).rows}
+    const req={url:'/api/folders/62e90c76-0312-4c02-8804-f1cb105d4089/members/bulk',method:'POST',authUser:{id:'owner',corpId:'corp'}}
     const body={userIds:['wx-owner','wx-manager','wx-editor','wx-new','wx-new'],role:'manager',onlyChanges:true}
     const call=async()=>{const res={writeHead(code){this.code=code},end(data){this.body=JSON.parse(data)}};await handleFileSystemApi(req,res,{engine:{store},body});assert.equal(res.code,200,JSON.stringify(res.body));return res.body}
     const first=await call();assert.equal(first.changed,2);assert.equal(first.unchanged,1)
     assert.equal((await acl.getAccess(db,'bulk-room','new')).role,'editor')
+    assert.equal((await db.query("select actor_id from room_acl_audit where room_key='bulk-room' and user_id='new'")).rows[0].actor_id,'owner')
     const repeat=await call();assert.equal(repeat.changed,0);assert.equal(repeat.unchanged,3)
-    assert.equal((await db.query("select extract(year from updated_at)::int as year from folder_members where folder_id='bulk-folder' and user_id='manager'")).rows[0].year,2020)
+    assert.equal((await db.query("select extract(year from updated_at)::int as year from folder_members where folder_id='62e90c76-0312-4c02-8804-f1cb105d4089' and user_id='manager'")).rows[0].year,2020)
     assert.equal((await acl.getAccess(db,'bulk-room','owner')).role,'owner')
     await acl.transferOwnership({query:db.query.bind(db)},'test-room','editor','owner')
     assert.equal((await acl.getAccess(db,'test-room','editor')).role,'owner')

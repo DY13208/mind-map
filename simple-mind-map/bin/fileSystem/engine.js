@@ -168,7 +168,7 @@ function createFileSystem(options = {}) {
       }
       if (folderId) await refresh({ roomKey })
       return row
-    })
+    }, input.userId)
     let historyBaseline = null
     if (history && typeof history.ensureHistoryBaseline === 'function') {
       historyBaseline = await history.ensureHistoryBaseline(roomKey, {
@@ -619,7 +619,7 @@ function createFileSystem(options = {}) {
       const result = await store.updateFolder(roomKey, folderId, db)
       await refresh({ roomKey })
       return result
-    })
+    }, input.userId)
     if (!moved || !moved.row) throw fsError('ROOM_NOT_FOUND', 'room not found', 404)
     return {
       file: publicFile(
@@ -1079,7 +1079,7 @@ function createFileSystem(options = {}) {
       const restored = await store.restoreRoom(roomKey, folderId, db)
       await refresh({ roomKey })
       return restored
-    })
+    }, input.userId)
     if (!row) throw fsError('ROOM_NOT_FOUND', 'room not found', 404)
     notifyStorage(roomKey, 'restore')
     return publicFile(

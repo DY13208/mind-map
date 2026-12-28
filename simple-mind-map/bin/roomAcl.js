@@ -1,3 +1,4 @@
+const audit = require('./roomAclAudit')
 const crypto = require('crypto')
 const { EventEmitter } = require('events')
 const { isAuthEnabled } = require('./auth')
@@ -431,6 +432,7 @@ async function initSchema(db) {
   await db.query(`alter table room_members add column if not exists override_role text`)
   await db.query(`alter table room_members add column if not exists acl_v2 boolean not null default false`)
   await db.query(`alter table room_members add column if not exists direct_role_archive text`)
+  await audit.initSchema(db, sqlResolveMemberRole)
   await db.query(`
     update room_members
     set direct_role = role
@@ -1104,30 +1106,22 @@ async function transferOwnership(
       )
     }
 
-    notifyAclChanged(key)
     return listMembers(conn, key)
   }
 
-  if (typeof db.connect === 'function') {
-    const client = await db.connect()
-    try {
-      await client.query('begin')
-      const list = await run(client)
-      await client.query('commit')
-      return list
-    } catch (err) {
-      try {
-        await client.query('rollback')
-      } catch (_) {}
-      throw err
-    } finally {
-      client.release()
-    }
-  }
-  return run(db)
+  const list = await audit.withActor(db, actor, run)
+  notifyAclChanged(key)
+  return list
 }
 
 async function setMember(db, roomKey, targetUserId, role, actorUserId, corpId = '', options = {}) {
+  const result = await audit.withActor(db, normalizeUserId(actorUserId), client =>
+    setMemberInTransaction(client, roomKey, targetUserId, role, actorUserId, corpId, options))
+  notifyAclChanged(roomKey)
+  return result
+}
+
+async function setMemberInTransaction(db, roomKey, targetUserId, role, actorUserId, corpId, options) {
   const uid = await resolveUserId(db, targetUserId, corpId)
   const rawRole = String(role || '').trim().toLowerCase()
   const nextRole = normalizeRole(rawRole)
@@ -1174,7 +1168,6 @@ async function setMember(db, roomKey, targetUserId, role, actorUserId, corpId = 
       [roomKey, uid]
     )
     if (!res.rows.length) throw aclError(403, 'OWNER_REQUIRED', '只有所有者可以修改所有者权限')
-    notifyAclChanged(roomKey)
     return res.rows[0]
   }
 
@@ -1204,11 +1197,17 @@ async function setMember(db, roomKey, targetUserId, role, actorUserId, corpId = 
     [roomKey, uid, overrideRole, managerActor]
   )
   if (!res.rows.length) throw aclError(403, 'OWNER_REQUIRED', '只有所有者可以修改所有者权限')
-  notifyAclChanged(roomKey)
   return res.rows[0]
 }
 
 async function removeMember(db, roomKey, targetUserId, corpId = '', actorUserId = '', options = {}) {
+  const result = await audit.withActor(db, normalizeUserId(actorUserId), client =>
+    removeMemberInTransaction(client, roomKey, targetUserId, corpId, actorUserId, options))
+  notifyAclChanged(roomKey)
+  return result
+}
+
+async function removeMemberInTransaction(db, roomKey, targetUserId, corpId, actorUserId, options) {
   const uid = await resolveUserId(db, targetUserId, corpId)
   if (!uid) throw aclError(400, 'BAD_REQUEST', '缺少用户')
   const current = await db.query(
@@ -1253,7 +1252,6 @@ async function removeMember(db, roomKey, targetUserId, corpId = '', actorUserId 
         source = ${sqlPrimarySource('null::text', 'team_role', 'folder_role')}, updated_at = now()
         where room_key = $1 and user_id = $2`, [roomKey, uid])
     }
-    notifyAclChanged(roomKey)
     return { ok: true, user_id: uid, inherited: true }
   }
   const result = await db.query(
@@ -1261,7 +1259,6 @@ async function removeMember(db, roomKey, targetUserId, corpId = '', actorUserId 
     [roomKey, uid, managerActor]
   )
   if (managerActor && result.rowCount === 0) throw aclError(403, 'OWNER_REQUIRED', '成员权限已变化，请刷新后重试')
-  notifyAclChanged(roomKey)
   return { ok: true, user_id: uid }
 }
 

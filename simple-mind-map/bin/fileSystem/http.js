@@ -263,7 +263,7 @@ async function handleFileSystemApi(req, res, options = {}) {
           }
         }
         await refresh({ folderId: transferFolderId })
-      })
+      }, userId)
       const list = await listFolderMembersWithOwner(fs.store, transferFolderId)
       sendJson(res, 200, { ok: true, list, ownerId: targetId })
       return true
@@ -350,7 +350,7 @@ async function handleFileSystemApi(req, res, options = {}) {
             [bulkFolderId, userIds, role]
           )
           await refresh({ folderId: bulkFolderId })
-        })
+        }, userId)
       }
       sendJson(res, 200, {
         ok: true,
@@ -416,7 +416,7 @@ async function handleFileSystemApi(req, res, options = {}) {
           await fs.store.setFolderInheritance(folderAcl.id, false, db)
           await fs.store.setFolderMember(folderAcl.id, targetId, role, db)
           await refresh({ folderId: folderAcl.id })
-        })
+        }, userId)
         const list = await listFolderMembersWithOwner(fs.store, folderAcl.id)
         sendJson(res, 200, { ok: true, list })
         return true
@@ -431,7 +431,7 @@ async function handleFileSystemApi(req, res, options = {}) {
           await fs.store.setFolderInheritance(folderAcl.id, false, db)
           await fs.store.removeFolderMember(folderAcl.id, targetId, db)
           await refresh({ folderId: folderAcl.id })
-        })
+        }, userId)
         sendJson(res, 200, { ok: true })
         return true
       }

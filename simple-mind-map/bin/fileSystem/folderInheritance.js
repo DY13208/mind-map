@@ -101,11 +101,14 @@ async function refreshFolderFileRoles(store, db, { roomKey = null, folderId = nu
   return [...new Set([...(affected.rows || []), ...(result.rows || [])].map(row => row.room_key))]
 }
 
-async function withInheritanceTransaction(store, fn) {
+async function withInheritanceTransaction(store, fn, actorId) {
   const affected = []
   const result = await store.withTx(async conn => {
     const db = conn || store
     await lockInheritance(db)
+    if (actorId && store.kind === 'pg') {
+      await db.query("select set_config('mindmap.acl_actor', $1, true)", [acl.normalizeUserId(actorId)])
+    }
     return fn(db, async scope => {
       affected.push(...(await refreshFolderFileRoles(store, db, scope) || []))
     })
