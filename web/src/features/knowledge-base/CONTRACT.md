@@ -16,7 +16,9 @@
 | 401 | `unauthorized` | 请先登录 |
 | 403 `forbidden` / `origin_denied` | `forbidden` | 无权限 / 请求来源被拒绝 |
 | 501 `not_implemented` | `not_implemented` | 该能力尚未实现（语义检索）。服务本身是通的 |
-| 409 `FOLDER_NOT_EMPTY` / `OWNER_ANCHOR` / `job_in_progress` | `conflict` | 文件夹非空 / 不能改所有者锚点 / 已有解析任务 |
+| 409 `OWNER_ANCHOR` / `job_in_progress` | `conflict` | 不能改所有者锚点 / 已有解析任务 |
+| 403 `folder_delete_denied` | `forbidden` | 文件夹中有你无权删除的内容 |
+| 413 `folder_delete_too_large` | `invalid` | 文件夹太大，无法一次删除 |
 | 400 `OWNER_SINGLE` | `invalid` | 不能把 ACL 角色设为 owner，要走所有权转移 |
 | 502 / 503 / 504，`auth_unavailable` | `unavailable` | 服务暂不可用。health 的 503 仍带 `{ok,db,docling,queue}` |
 | 无响应 / 超时 | `network` / `timeout` | 网络异常 / 请求超时 |
@@ -42,7 +44,7 @@
 | POST | /folders | createFolder | `{name,parentId?,reuse?}` | 201 folder。父级需要 editor。`reuse:true`（文件夹上传用）：同一父级下已有同名且当前用户可编辑的文件夹时返回它（200，`reused:true`），按（父级, 名称）串行，并发也只建一个；根目录只沿用自己的文件夹 |
 | PATCH | /folders/:id | renameFolder / moveFolder | `{name,parentId?,updatedAt?}` | folder。改父级需要 manager，拒绝成环，并重写该文件夹及子文件夹的 path。时间戳不一致 409 `stale_update` |
 | POST | /folders/:id/copy | copyFolder | `{parentId?}` | 201 `{id,folders,files}`。查看源目录、在目标父级有 editor。复制可见的子文件夹和文件，文件仍指向同一存储对象；文档类副本会重新解析。不能复制到自身或子孙目录。同级重名时名称加「副本」。最多 200 个文件夹、1000 个文件 |
-| DELETE | /folders/:id | deleteFolder | – | `{id,deleted:true}`。非空 409 `FOLDER_NOT_EMPTY`。需要 manager |
+| DELETE | /folders/:id | deleteFolder | – | `{id,deleted:true,folders,files}`。删除该文件夹及其全部子文件夹和文件（软删除，并取消进行中的解析任务）。需要对该文件夹及其中每一项都有 manager。任一项无权则 403 `folder_delete_denied`。超过 2000 个文件夹或 5000 个文件、或深度超过 64 层为 413 `folder_delete_too_large` |
 | GET | /files | listFiles | `folder_id&q&status&limit&cursor`；轮询 `ids` 最多 50 个 | `{items:[{id,folderId,name,ext,mime,size,status,statusDetail,error,parseVersion,updatedAt}],next_cursor,total?}` |
 | POST | /files | uploadFile | multipart 字段 `file`；`folder_id` 同时放在查询串和表单字段（令牌限定文件夹时后端在读正文前就要查询串里的 folder_id）；可选查询 `batch_id`、`client_key`（批次上传时传，见下文「批次任务」） | 单文件：文件对象本身，另带 `duplicate`、`files`、`rejected`；201 新建，200 去重命中（返回已有文件，可能在其他文件夹）。全部被拒：400/413，正文 `{files:[],rejected:[{name,code}],code}`。详见下文「上传」 |
 | GET | /files/:id | getFile | – | file，另含 `runs`、`jobs`、`counts` |

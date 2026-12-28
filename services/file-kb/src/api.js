@@ -14,6 +14,7 @@ const { instrumentPool, measureUpload, scope } = require('./metrics')
 const { retryAfterMsFor } = require('./errors')
 const { smartQuery } = require('./geekcloud/smart')
 const { FORBIDDEN_REASONS } = require('./geekcloud/policy')
+const { deleteFolderTree } = require('./folderDelete')
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const STATUSES = new Set(['stored', 'pending', 'parsing', 'structuring', 'done', 'partial', 'failed'])
@@ -798,14 +799,11 @@ function createApi({ pool, storage, queue, config, limiter, geekcloud = null }) 
   }
 
   async function deleteFolder(res, user, id) {
-    await withTx(pool, async c => {
+    const out = await withTx(pool, async c => {
       await getFolder(c, user, id, 'manager')
-      const busy = await c.query(
-        `select (select count(*) from kb.folders where parent_id = $1 and deleted_at is null) + (select count(*) from kb.files where folder_id = $1 and deleted_at is null) n`, [id])
-      if (Number(busy.rows[0].n) > 0) throw new HttpError(409, 'FOLDER_NOT_EMPTY', 'folder not empty')
-      await c.query(`update kb.folders set deleted_at = now(), updated_at = now() where id = $1`, [id])
+      return deleteFolderTree(c, user, id)
     })
-    send(res, 200, { id, deleted: true })
+    send(res, 200, out)
   }
 
   function route(req, res, user, pathname, method, url) {

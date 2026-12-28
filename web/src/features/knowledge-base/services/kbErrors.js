@@ -14,6 +14,8 @@ const CODE_MESSAGES = {
   INVALID_SUBJECT: '授权对象无效',
   UNKNOWN_TEAM: '团队不存在',
   FOLDER_NOT_EMPTY: '文件夹不为空',
+  folder_delete_denied: '文件夹中有你无权删除的内容',
+  folder_delete_too_large: '文件夹太大，一次最多删除 2000 个文件夹、5000 个文件',
   file_exists: '目标位置已有相同内容的同名文件',
   folder_cycle: '不能把文件夹放进它自己或它的子文件夹',
   folder_required: '请移动到一个文件夹里',

@@ -64,19 +64,23 @@
         </template>
       </span>
     </el-tree>
+    <KbDeleteDialog :visible.sync="deleteVisible" kind="folder" :name="deleteName" :folder-id="deleteTarget ? deleteTarget.id : ''" :busy="deleteBusy" :error="deleteError" @confirm="confirmDelete" />
   </div>
 </template>
 <script>
 import kbApi from '../services/kbApi'
+import KbDeleteDialog from './KbDeleteDialog.vue'
 // 懒加载：展开节点时才按 parent_id 请求直接子级；子级过多时分页，末尾出现「加载更多」伪节点
 const PAGE = 100
 let moreSeq = 0
 export default {
   name: 'KbFolderTree',
+  components: { KbDeleteDialog },
   props: { value: { type: String, default: '' }, searchQuery: { type: String, default: '' } },
   data() {
     return {
       treeKey: 1,
+      deleteVisible: false, deleteName: '', deleteBusy: false, deleteError: '', deleteTarget: null, deleteNode: null,
       searchOpen: false,
       error: null,
       checkedFolders: [],
@@ -195,15 +199,33 @@ export default {
           await kbApi.renameFolder(folder.id, value.trim())
           this.$set(folder, 'name', value.trim())
         } else if (cmd === 'delete') {
-          await this.$confirm(`确定删除文件夹「${folder.name}」？`, '删除文件夹', { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' })
-          await kbApi.deleteFolder(folder.id)
-          if (this.value === folder.id) this.select('')
-          this.$refs.tree.remove(node)
-          this.onCheckedChange()
+          this.deleteTarget = folder
+          this.deleteNode = node
+          this.deleteName = folder.name || ''
+          this.deleteError = ''
+          this.deleteVisible = true
+          return
         }
         this.$message.success('操作成功')
       } catch (e) {
         if (e && e.__kb) this.$message.error(e.message)
+      }
+    },
+    async confirmDelete() {
+      if (this.deleteBusy || !this.deleteTarget) return
+      this.deleteBusy = true
+      this.deleteError = ''
+      try {
+        await kbApi.deleteFolder(this.deleteTarget.id)
+        if (this.value === this.deleteTarget.id) this.select('')
+        if (this.deleteNode) this.$refs.tree.remove(this.deleteNode)
+        this.onCheckedChange()
+        this.deleteVisible = false
+        this.$message.success('已删除')
+      } catch (e) {
+        this.deleteError = (e && e.message) || '删除失败，请重试'
+      } finally {
+        this.deleteBusy = false
       }
     }
   }

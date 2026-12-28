@@ -100,6 +100,7 @@
       <p class="kb-upload-footnote"><i class="el-icon-info" />关闭弹窗后上传仍会继续，请保持当前页面打开。</p>
     </el-dialog>
     <KbFolderNameDialog :visible.sync="nameVisible" :target="nameTarget" :parent-id="nameParentId != null ? nameParentId : folderId" @saved="onLibraryChanged" />
+    <KbDeleteDialog :visible.sync="deleteVisible" :kind="deleteKind" :name="deleteName" :count="deleteCount" :folder-id="deleteFolderTarget ? deleteFolderTarget.id : ''" :busy="deleteBusy" :error="deleteError" @confirm="confirmDelete" />
     <KbMoveDialog :visible.sync="moveVisible" :files="moveFiles" @moved="onMoved" />
     <KbQuickLook :visible.sync="previewVisible" :file="previewFile" :files="previewFiles" @select="selectPreview" @parse="f => { previewVisible = false; go('parse', f) }" />
     <KbPackageDialog :visible.sync="packageVisible" :target="packageTarget" @expanded="load" />
@@ -138,6 +139,7 @@ import mobileViewport from '@/utils/mobileViewport'
 import KbPackageDialog from '../components/KbPackageDialog.vue'
 import KbQuickLook from '../components/KbQuickLook.vue'
 import KbFolderNameDialog from '../components/KbFolderNameDialog.vue'
+import KbDeleteDialog from '../components/KbDeleteDialog.vue'
 import KbMoveDialog from '../components/KbMoveDialog.vue'
 import KnowledgeSourcePreview from '@/pages/Edit/components/KnowledgeSourcePreview.vue'
 // 文件夹和文件共用游标，每次追加 50 项；预取一批，滚动时再展示。
@@ -145,7 +147,7 @@ import KnowledgeSourcePreview from '@/pages/Edit/components/KnowledgeSourcePrevi
 export default {
   name: 'KbFilesTab',
   mixins: [mobileViewport],
-  components: { KbMoveDialog, KbFolderNameDialog, KbQuickLook, KbPackageDialog, KbUploadPanel, KbFinderBrowser, KbStateBlock, KbPermissionDialog, KbBatchPermissionDialog, KbBatchDrawer, KbDirectLinkDialog, KbShareDialog, BatchActionBar, KnowledgeSourcePreview },
+  components: { KbMoveDialog, KbFolderNameDialog, KbDeleteDialog, KbQuickLook, KbPackageDialog, KbUploadPanel, KbFinderBrowser, KbStateBlock, KbPermissionDialog, KbBatchPermissionDialog, KbBatchDrawer, KbDirectLinkDialog, KbShareDialog, BatchActionBar, KnowledgeSourcePreview },
   data() {
     const folderId = typeof this.$route.query.folder === 'string' ? this.$route.query.folder : ''
     return {
@@ -157,6 +159,7 @@ export default {
       linkVisible: false, linkFile: null, shareVisible: false, shareTarget: null,
       packageVisible: false, packageTarget: null,
       previewVisible: false, previewFile: null, previewFiles: [], nameVisible: false, nameTarget: null, nameParentId: null,
+      deleteVisible: false, deleteKind: 'folder', deleteName: '', deleteCount: 1, deleteBusy: false, deleteError: '', deleteFolderTarget: null, deleteFiles: [],
       uploadFolderId: null, uploadFolderLabel: '', libraryParentId: '',
       moveVisible: false, moveFiles: [], downloadingFolder: '', clip: null, transferring: false,
       navStack: [{ id: folderId, path: [] }], navIndex: 0, historyLock: false
@@ -186,7 +189,7 @@ export default {
       return `${label} ${this.clip.items.length} 项，Ctrl+V 粘贴`
     },
     shortcutBlocked() {
-      return this.previewVisible || this.aclVisible || this.nameVisible || this.packageVisible || this.batchAclVisible || this.linkVisible || this.shareVisible || this.moveVisible || this.showUpload || this.batchesVisible
+      return this.previewVisible || this.aclVisible || this.nameVisible || this.deleteVisible || this.packageVisible || this.batchAclVisible || this.linkVisible || this.shareVisible || this.moveVisible || this.showUpload || this.batchesVisible
     }
   },
   watch: {
@@ -382,14 +385,38 @@ export default {
         this.downloadingFolder = ''
       }
     },
-    async deleteFolder(folder) {
+    deleteFolder(folder) {
+      this.deleteKind = 'folder'
+      this.deleteName = folder.name || ''
+      this.deleteCount = 1
+      this.deleteFolderTarget = folder
+      this.deleteFiles = []
+      this.deleteError = ''
+      this.deleteVisible = true
+    },
+    async confirmDelete() {
+      if (this.deleteBusy) return
+      this.deleteBusy = true
+      this.deleteError = ''
       try {
-        await this.$confirm(`确定删除文件夹「${folder.name}」？`, '删除文件夹', { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' })
-        await kbApi.deleteFolder(folder.id)
-        this.$message.success('已删除')
+        if (this.deleteKind === 'folder') {
+          await kbApi.deleteFolder(this.deleteFolderTarget.id)
+          this.$message.success('已删除')
+        } else {
+          const results = await Promise.allSettled(this.deleteFiles.map(file => kbApi.deleteFile(file.id)))
+          this.report(results, '已删除')
+          if (results.some(item => item.status === 'rejected')) {
+            this.deleteError = results.find(item => item.status === 'rejected').reason.message || '删除失败'
+            this.load()
+            return
+          }
+        }
+        this.deleteVisible = false
         this.load()
       } catch (e) {
-        if (e && e.__kb) this.$message.error(e.message)
+        this.deleteError = (e && e.message) || '删除失败，请重试'
+      } finally {
+        this.deleteBusy = false
       }
     },
     onFinderQuery(value) {
@@ -654,15 +681,16 @@ export default {
       this.report(results, '已提交重新解析')
       this.load()
     },
-    async remove(list) {
-      try {
-        await this.$confirm(`确定删除选中的 ${list.length} 个文件？`, '删除文件', { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' })
-      } catch (_) {
-        return
-      }
-      const results = await Promise.allSettled(list.map(f => kbApi.deleteFile(f.id)))
-      this.report(results, '已删除')
-      this.load()
+    remove(list) {
+      const files = (list || []).filter(file => file && file.id)
+      if (!files.length) return
+      this.deleteKind = 'file'
+      this.deleteName = files[0].name || files[0].fileName || ''
+      this.deleteCount = files.length
+      this.deleteFiles = files
+      this.deleteFolderTarget = null
+      this.deleteError = ''
+      this.deleteVisible = true
     },
     report(results, okText) {
       const failed = results.filter(r => r.status === 'rejected')
