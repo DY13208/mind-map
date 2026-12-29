@@ -112,6 +112,22 @@
             :is-dark="isDark"
             @select="onFileToolbarAction"
           />
+          <div v-if="!isReadonly" class="cliActions">
+            <button
+              type="button"
+              data-testid="run-node-cli"
+              :disabled="!cliSelectedNode || cliPreparing"
+              :title="cliSelectedNode ? '在本机用 WorkBuddy CLI 运行当前节点' : '请先选中一个节点'"
+              @click="onFileToolbarAction('run')"
+            ><i :class="cliPreparing ? 'el-icon-loading' : 'el-icon-video-play'" aria-hidden="true"></i><span>运行</span></button>
+            <button
+              type="button"
+              data-testid="cli-tasks"
+              :title="cliApprovals ? '查看等待你回答或审批的任务' : '本机 CLI 任务与配对'"
+              :aria-label="cliApprovals ? cliApprovals + ' 个本机任务待处理' : '本机 CLI 任务与配对'"
+              @click="$refs.cliPanel.open()"
+            ><span v-if="cliApprovals">{{ cliApprovals }} 待处理</span><span v-else-if="cliCount">{{ cliCount }}</span><i v-else class="el-icon-arrow-down" aria-hidden="true"></i></button>
+          </div>
           <button
             v-if="!isReadonly"
             type="button"
@@ -555,6 +571,16 @@
         </section>
       </div>
     </el-dialog>
+    <WorkbuddyCliPanel
+      ref="cliPanel"
+      :key="cliRoomKey"
+      :room="cliRoomKey"
+      :readonly="isReadonly"
+      :dark="isDark"
+      :publish="publishCliResult"
+      @count="cliCount = $event"
+      @approvals="cliApprovals = $event"
+    />
     <Export></Export>
     <Import ref="ImportRef"></Import>
     <CPDCheckPanel
@@ -572,6 +598,7 @@
 import Export from './Export.vue'
 import Import from './Import.vue'
 import CPDCheckPanel from './CPDCheckPanel.vue'
+import WorkbuddyCliPanel from './WorkbuddyCliPanel.vue'
 import { mapState } from 'vuex'
 import { Notification } from 'element-ui'
 import MarkdownIt from 'markdown-it'
@@ -587,6 +614,7 @@ import { stringifyJsonOffMainThread } from '@/utils/importTree'
 import roomService from '@/services/roomService'
 import { returnFromEditor } from '@/utils/editorFileReturn'
 import { getReturnLabel } from '@/utils/fileNavigation'
+import { roomFromLocation } from '@/utils/roomLocation'
 import { inspectMapRef } from '@/utils/mapRefNav'
 import {
   buildParentEntryNav,
@@ -615,7 +643,9 @@ import {
 } from '@/utils/workbuddyJobBridge'
 import {
   buildNodeRunPrompt,
+  prepareCliDInputs,
   buildFollowUpPrompt,
+  isDNode,
   withCpdAdvisor
 } from '@/utils/mindmapRunPrompt'
 import { appendKnowledgeFullText } from '@/utils/knowledgeFiles'
@@ -899,6 +929,7 @@ export default {
     Export,
     Import,
     CPDCheckPanel,
+    WorkbuddyCliPanel,
     ToolbarNodeBtnList,
     ToolbarFileBtnList,
     MapFileTree
@@ -945,6 +976,9 @@ export default {
       // 等「我这次插的节点」被服务端确认的上限（单测里调 0，免得干等）
       writeAckWaitMs: WRITE_ACK_WAIT_MS,
       jobDispatching: false,
+      cliPreparing: false,
+      cliCount: 0,
+      cliApprovals: 0,
       // 运行通道（用哪条路执行）**不在这里选**了 —— 见右侧栏「设置 → AI 执行引擎」，
       // 点运行直接读设置（utils/runChannel.js 落盘）。
       // 这次运行实际用的通道
@@ -1286,6 +1320,15 @@ export default {
       return node && !node.isGeneralization ? node : null
     },
 
+    cliSelectedNode() {
+      if (this.activeNodes.length !== 1) return null
+      const node = this.activeNodes[0]
+      return node.isGeneralization ? this.generalizationOwner(node) : node
+    },
+    cliRoomKey() {
+      return roomFromLocation(this.$route) || ''
+    },
+
     cpdRoomKey() {
       return String((this.$route.query && this.$route.query.room) || '').trim()
     },
@@ -1463,6 +1506,7 @@ export default {
       this.nodeToolsOpen = true
     }
     this.$bus.$on('open_workbuddy_job_history', this.openJobHistory)
+    this.$bus.$on('run_node_workbuddy_cli', this.runNodeCli)
     this.$bus.$on('open_local_directory', this.openDirectory)
     this.$bus.$on('open_local_file', this.openLocalFile)
     this.$bus.$on('map_nav_context_change', this.refreshMapNavContext)
@@ -1518,6 +1562,7 @@ export default {
     this.$bus.$off('node_active', this.onNodeActive)
     this.$bus.$off('collab_history', this.onCollabHistory)
     this.$bus.$off('open_workbuddy_job_history', this.openJobHistory)
+    this.$bus.$off('run_node_workbuddy_cli', this.runNodeCli)
     this.$bus.$off('open_local_directory', this.openDirectory)
     this.$bus.$off('open_local_file', this.openLocalFile)
     this.$bus.$off('map_nav_context_change', this.refreshMapNavContext)
@@ -2041,9 +2086,9 @@ export default {
      * 按当前节点派发的任务内容：只做这一步，并把前面几步跑出来的结果当输入继续往下做
      * （不是把整张脑图当 SOP 从头再跑一遍）。组装逻辑在 utils/mindmapRunPrompt.js
      */
-    async withKnowledgeFullText(prompt, node) {
+    async withKnowledgeFullText(prompt, node, includeAncestors = true) {
       const room = this.$route.query && this.$route.query.room
-      const result = await appendKnowledgeFullText(prompt, node, { includeDescendants: true })
+      const result = await appendKnowledgeFullText(prompt, node, { includeDescendants: true, includeAncestors })
       if (room !== (this.$route.query && this.$route.query.room)) throw new Error('已切换脑图，本次任务未发送，请重新运行')
       return result
     },
@@ -3706,6 +3751,89 @@ export default {
       })
     },
 
+    // 节点的运行入口只派给本机 CLI，不走旧通道的主机探测、转派或自动回写。
+    async runNodeCli(node = this.cliSelectedNode) {
+      if (this.isReadonly || this.cliPreparing || !this.$refs.cliPanel) return
+      const uid = String((node && node.getData && node.getData('uid')) || '')
+      if (!uid || this.activeNodes.length > 1) {
+        this.$message.warning('请先选中一个可运行的节点')
+        return
+      }
+      const room = this.cliRoomKey
+      const panel = this.$refs.cliPanel
+      const autoAttach = isDNode(node)
+      // 普通点击 D 时不能复用此前点过的概要。只有当前选中的那一条可以触发续做。
+      const selected = this.activeNodes[0]
+      const gen = !autoAttach ? this.jobGeneralization
+        : selected && selected.isGeneralization && this.generalizationOwner(selected) === node
+          ? { ownerUid: uid, genUid: String(selected.getData('uid') || '') } : null
+      this.cliPreparing = true
+      try {
+        await panel.run({
+          nodeUid: uid,
+          autoAttach,
+          title: this.nodePlainTitle(node) || '未命名节点',
+          prepare: async ({ workbuddy = false, reportFile = false, reportFormat, reportRequirements } = {}) => {
+            const text = gen && gen.ownerUid === uid ? await this.readGeneralizationText(gen) : ''
+            const dInputs = autoAttach ? await prepareCliDInputs(node, this.mindMap && this.mindMap.cooperate) : null
+            if (this.isReadonly || panel !== this.$refs.cliPanel || room !== this.cliRoomKey) {
+              throw new Error('脑图或编辑权限已变化，任务未提交')
+            }
+            if (isDNode(node) !== autoAttach) throw new Error('节点类型已变化，请重新运行')
+            const prompt = buildNodeRunPrompt({
+              node, room, cliPreview: true, workbuddy, reportFile, reportFormat, reportRequirements, dInputs,
+              instruction: text && !isFollowUpPlaceholder(text) ? text : ''
+            })
+            return this.withKnowledgeFullText(prompt, dInputs || node, !autoAttach)
+          }
+        })
+      } catch (err) {
+        this.$message.error(err.message || '无法准备节点任务')
+      } finally {
+        this.cliPreparing = false
+      }
+    },
+
+    publishCliResult(task, markdown, file) {
+      // 复用写回队列。严格按原房间、原 UID 写入，不按标题或当前选区回退。
+      const write = async () => {
+        const check = () => {
+          if (!task.nodeUid || this.isReadonly || this._isDestroyed ||
+              task.room !== this.cliRoomKey || !this.$refs.cliPanel ||
+              !this.$refs.cliPanel.owns(task)) {
+            throw new Error('账号、脑图或编辑权限已变化，已停止写入')
+          }
+        }
+        check()
+        if (!task.autoAttach && !task.containerUid) {
+          const result = {}
+          this.$bus.$emit('create_job_container', {
+            result, nodeUid: task.nodeUid, prompt: task.title
+          })
+          const out = await result.promise
+          if (!out || !out.ok || !out.uid) throw new Error((out && out.error) || '找不到原节点，未写入结果')
+          task.containerUid = out.uid
+        }
+        check()
+        const response = await this.pushJobResultWithRetry({
+          roomKey: task.room, nodeUid: task.autoAttach ? task.nodeUid : task.containerUid, markdown,
+          // 重查、重试沿用同一 UID。附件只属于发起本次运行的节点。
+          directAttachment: task.autoAttach ? {
+            uid: 'jobres-' + task.key, fileName: task.attachmentName, file, check
+          } : undefined,
+          prompt: task.title, artifacts: []
+        }, { retries: 0 })
+        check()
+        if (response.error || !response.out) throw response.error || new Error('写入导图失败')
+        if (!response.verify.ok) throw new Error('已写到本地，服务器尚未确认，请检查导图同步状态')
+        if (task.autoAttach) task.attachmentId = response.out.attachmentId || ''
+        return (response.out.warnings || []).join('；')
+      }
+      const next = (this.jobWriteChain || Promise.resolve()).then(write)
+      this.jobWriteChain = next.catch(() => {})
+      return next
+    },
+
     async runWorkbuddyJob(options = {}) {
       if (this.jobDispatching || this.isReadonly) return
       this.jobDispatching = true
@@ -5019,7 +5147,7 @@ export default {
         case 'home': return this.goHome()
         case 'refresh': return this.refreshPage()
         case 'check': return this.openCpdCheck()
-        case 'run': return this.runWorkbuddyJob()
+        case 'run': return this.runNodeCli()
         case 'export': return this.$bus.$emit('showExport')
         case 'mapNavBack': return this.returnToParentMap()
       }
@@ -6303,6 +6431,35 @@ export default {
 // ===== 刘海（Dynamic Island）样式层：左上 / 右上刘海 + 左侧悬浮胶囊 =====
 // 统一挂在 .dockShell 下，选择器比上面浅色/深色旧规则多一层类，保证覆盖。
 .toolbarContainer .toolbar.dockShell {
+  .cliActions {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    border-radius: 7px;
+    background: rgba(49, 124, 234, 0.1);
+    color: var(--mm-notch-text);
+    button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      height: 28px;
+      padding: 0 8px;
+      color: inherit;
+      font: inherit;
+      font-size: 13px;
+      background: transparent;
+      border: 0;
+      cursor: pointer;
+      border-radius: 6px;
+      & + button { border-left: 1px solid rgba(100, 125, 160, .2); }
+      &:last-child { min-width: 24px; padding: 0 5px; }
+      &:disabled { opacity: .48; cursor: default; }
+      &:not(:disabled):hover { background: rgba(49, 124, 234, .15); }
+      &:focus-visible { outline: 2px solid #409eff; }
+    }
+    .el-icon-video-play { font-size: 17px; color: #3278d5; }
+  }
   .fileDock,
   .collabDock {
     top: calc(@mm-frame-width + @mm-notch-inset);

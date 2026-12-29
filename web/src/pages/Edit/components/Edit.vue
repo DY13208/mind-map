@@ -2149,6 +2149,7 @@ export default {
             markdown: data.markdown,
             prompt: data.prompt,
             roomKey,
+            directAttachment: data.directAttachment,
             artifacts: data.artifacts,
             artifactSkips: data.artifactSkips,
             // 「产物为什么没扫到」的诊断（扫了哪个目录、各命中几个）—— 透传给写回，

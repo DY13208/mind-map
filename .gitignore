@@ -224,3 +224,16 @@ output/*.py
 /dist-build/
 /dist-docker/
 /mobile-*.log
+
+# WorkBuddy CLI 节点运行
+!/scripts/
+/scripts/*
+!/scripts/wcpd-local-cli.cjs
+!/web/scripts/testWorkbuddyCli.browser.cjs
+!/web/tests/contextmenu-workbuddy-cli.test.cjs
+!/web/tests/job-result-direct-attachment.test.cjs
+!/web/tests/wcpd-local-cli.test.cjs
+!/web/tests/wcpd-cli-device.test.cjs
+!/web/tests/wcpd-cli-install.test.cjs
+!/web/tests/workbuddy-cli-node.test.cjs
+!/docs/workbuddy-cli.md

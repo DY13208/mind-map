@@ -86,6 +86,9 @@ prepareBrowserEnv(ROOT)
 function fileKbEnabled() {
   return /^(1|true|yes|on)$/i.test(String(process.env.FILE_KB_ENABLED || '').trim())
 }
+function libreChatEnabled() {
+  return /^(1|true|yes|on)$/i.test(String(process.env.LIBRECHAT_ENABLED || '').trim())
+}
 function wikiCompilerEnabled() {
   return !/^(false|0|off|no)$/i.test(String(process.env.WIKI_COMPILER_ENABLED ?? 'true'))
 }
@@ -751,18 +754,21 @@ async function up() {
   )
   child.on('exit', async code => {
     if (code) process.exit(code)
-    // The AI workspace is a separate Compose project and must start after the
-    // main application has created its shared network and become healthy.
-    console.log('  正在创建并启动 AI 工作台（LibreChat、单点登录、MongoDB）...')
-    try {
-      execFileSync(process.execPath, [path.join(ROOT, 'integrations/librechat/manage.cjs'), 'up'], {
-        cwd: ROOT, env: process.env, stdio: 'inherit', windowsHide: true
-      })
-    } catch (_) {
-      console.error('  AI 工作台启动失败，请检查上方错误。主站已启动，但 AI 工具尚未就绪。')
-      console.error('  修复后重试：node integrations/librechat/manage.cjs up')
-      process.exitCode = 1
-      return
+    // LibreChat 使用主站创建的共享网络，仅在明确启用时启动。
+    if (libreChatEnabled()) {
+      console.log('  正在创建并启动 AI 工作台（LibreChat、单点登录、MongoDB）...')
+      try {
+        execFileSync(process.execPath, [path.join(ROOT, 'integrations/librechat/manage.cjs'), 'up'], {
+          cwd: ROOT, env: process.env, stdio: 'inherit', windowsHide: true
+        })
+      } catch (_) {
+        console.error('  AI 工作台启动失败，请检查上方错误。主站已启动，但 AI 工具尚未就绪。')
+        console.error('  修复后重试：node integrations/librechat/manage.cjs up')
+        process.exitCode = 1
+        return
+      }
+    } else {
+      console.log('  已跳过 LibreChat。需要随主站启动时，在 .env 中设置 LIBRECHAT_ENABLED=true。')
     }
     const runtimeBuild = compose(['build', 'openwiki-runtime'])
     runtimeBuild.on('exit', runtimeCode => {

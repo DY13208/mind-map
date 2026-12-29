@@ -394,6 +394,21 @@ async function main() {
   vm.onJobNodeClick(GEN_WRITTEN)
   check('只读态点概要无反应', vm.jobGeneralization === null && vm.messages.length === 0)
 
+  // CLI 中点回 D 本身必须清除早先的概要影响，选中概要本身时仍然支持续做。
+  let cliPrompt = ''
+  genStore.text = '只用于明确续做的内容'
+  vm = makeVm({ activeNodes: [OWNER], $refs: { cliPanel: {
+    run: async request => {
+      cliPrompt = await request.prepare({ workbuddy: true, reportFile: true, reportFormat: 'html' })
+    }
+  } } })
+  vm.onJobNodeClick(GEN_WRITTEN)
+  await vm.runNodeCli(OWNER)
+  check('CLI 普通点 D 不使用早先的概要', cliPrompt.includes('只做选中 D 节点') && !cliPrompt.includes(genStore.text))
+  vm.activeNodes = [GEN_WRITTEN]
+  await vm.runNodeCli(OWNER)
+  check('CLI 显式选中概要时允许续做', cliPrompt.includes(genStore.text))
+
   const failed = results.filter(r => !r.ok)
   console.log(`\n共 ${results.length} 项，通过 ${results.length - failed.length}，失败 ${failed.length}`)
   if (failed.length) {

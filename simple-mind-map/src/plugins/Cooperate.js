@@ -7555,7 +7555,14 @@ class Cooperate {
       })
     }
     if (INSERT_COMMANDS[name] && this.collabV2Adapter) {
-      this.snapshotV2InsertCollect()
+      // 后台任务可向非选中分支插入子节点。与 Render.insertMultiChildNode 一致，
+      // 显式指定了父节点时只采集这些分支，不改变用户的选区。
+      const parents = name === 'INSERT_MULTI_CHILD_NODE' && args[0]
+      if (parents && (!Array.isArray(parents) || parents.length)) {
+        this.snapshotV2InsertRoots([].concat(parents))
+      } else {
+        this.snapshotV2InsertCollect()
+      }
     }
     if (name === 'BACK' || name === 'FORWARD') {
       this.httpHistorySyncing = true
@@ -8937,6 +8944,10 @@ class Cooperate {
       add(node)
       if (node && node.parent) add(node.parent)
     })
+    this.snapshotV2InsertRoots(collectNodes)
+  }
+
+  snapshotV2InsertRoots(collectNodes) {
     this._insertCollectNodes = collectNodes
     this._insertKnownUids = collabInsertCollect.snapshotNodeDataUids(
       collectNodes.map(node => node && node.nodeData).filter(Boolean)
