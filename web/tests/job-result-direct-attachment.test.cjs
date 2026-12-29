@@ -79,6 +79,96 @@ function fixture() {
   return { d, other, previous, map, nodes, write, rows, uploads }
 }
 
+function partialMap() {
+  const f = fixture()
+  const { d, other, map, nodes } = f
+  nodes.delete('d')
+  const branch = { data: { uid: 'branch', expand: false }, children: [] }
+  map.renderer.renderTree = {
+    data: { uid: 'root', expand: true }, children: [branch, other.nodeData]
+  }
+  map.cooperate.httpRoomKey = 'room'
+  map.cooperate.httpFetchLocate = async (uid, options) => {
+    assert.equal(uid, 'd')
+    assert.equal(options.priority, 'low')
+    return { ancestors: ['root', 'branch', 'd'] }
+  }
+  map.cooperate.hydrateNodeData = async tree => {
+    if (tree === branch) branch.children.push(d.nodeData)
+  }
+  map.emit = (name, event) => {
+    assert.equal(name, 'personal_expand_change')
+    assert.deepEqual(event, { source: 'reveal' })
+  }
+  map.renderer.waitForRender = async () => {
+    assert.equal(branch.data.expand, true)
+    nodes.set('d', d)
+  }
+  return { ...f, branch, restore: (overrides = {}) => f.write('已生成', { restored: true, ...overrides }) }
+}
+
+test('恢复任务只加载原 D 路径，临时展开祖先，保留选区并按相同 UID 去重', async () => {
+  const { d, other, map, branch, rows, uploads, restore, write } = partialMap()
+  await assert.rejects(write(), /原 D 节点/)
+  assert.equal(branch.children.length, 0)
+  const file = new File(['<html></html>'], '原件.html', { type: 'text/html' })
+  const first = await restore({ file })
+  assert.equal(first.attachmentId, 'att-job-1')
+  assert.equal((await restore({ file })).attachmentId, first.attachmentId)
+  assert.equal(uploads.length, 1)
+  assert.equal(uploads[0].file, file)
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].parent, 'd')
+  assert.equal(d.getData('expand'), false)
+  assert.equal(other.getData('expand'), false)
+  assert.deepEqual(map.renderer.activeNodeList, [other])
+})
+
+test('已挂载的附件藏在折叠分支时直接确认，未重新展开或上传', async () => {
+  const { d, branch, rows, uploads, restore } = partialMap()
+  d.nodeData.children.push({ data: { uid: 'job-1', attachmentId: 'saved', attachmentName: '报告.html' } })
+  const out = await restore()
+  assert.equal(out.attachmentId, 'saved')
+  assert.equal(out.nodes, 0)
+  assert.equal(branch.data.expand, false)
+  assert.equal(uploads.length, 0)
+  assert.equal(rows.length, 0)
+})
+
+test('恢复中切图、账号切换、权限撤销以及节点已删除时终止挂载', async () => {
+  const { map, branch, restore, rows, uploads } = partialMap()
+  map.cooperate.httpRoomKey = 'other'
+  await assert.rejects(restore(), /原导图/)
+  assert.equal(branch.children.length, 0)
+  map.cooperate.httpRoomKey = 'room'
+  await assert.rejects(restore({ check() {
+    if (branch.children.length) throw new Error('账号已切换')
+  } }), /账号已切换/)
+  assert.equal(branch.data.expand, false)
+  map.cooperate.isTombstonedUid = uid => uid === 'job-1'
+  await assert.rejects(restore(), /已删除/)
+  map.cooperate.isTombstonedUid = () => false
+  map.renderer.waitForRender = async () => { map.opt.readonly = true }
+  await assert.rejects(restore(), /只读/)
+  assert.equal(uploads.length, 0)
+  assert.equal(rows.length, 0)
+})
+
+test('恢复时遇到类型变化、附件已移到其他隐藏分支或查无原节点，不重建结果', async () => {
+  const { d, other, map, restore, branch, uploads, rows } = partialMap()
+  d.setData({ text: 'P：已改计划' })
+  await assert.rejects(restore(), /原 D 节点/)
+  d.setData({ text: 'D：已改名' })
+  other.nodeData.children.push({ data: { uid: 'job-1', attachmentId: 'moved' } })
+  await assert.rejects(restore(), /已移动/)
+  branch.children = []
+  map.cooperate.httpFetchLocate = async () => null
+  await assert.rejects(restore(), /原 D 节点/)
+  assert.equal(branch.data.expand, false)
+  assert.equal(uploads.length, 0)
+  assert.equal(rows.length, 0)
+})
+
 test('D 节点自动挂载完整 Markdown，选区在另一个同名分支时 V2 仍提交正确父级和附件', async () => {
   const { d, other, previous, map, write, rows, uploads } = fixture()
   const markdown = '# 报告\n' + '中文'.repeat(7000) + '\n结尾'

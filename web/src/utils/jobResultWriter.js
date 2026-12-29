@@ -850,10 +850,23 @@ async function writeDirectAttachment(mindMap, roomKey, targetUid, markdown, dire
   if (!roomKey || !targetUid || !uid || uid === targetUid || typeof check !== 'function') {
     throw new Error('缺少原导图或附件节点信息，无法挂载文件')
   }
-  const parentNow = () => {
+  const cooperate = mindMap.cooperate
+  const checkAccess = () => {
     check()
     if (mindMap.opt && mindMap.opt.readonly) throw new Error('当前导图只读，无法挂载附件')
+    if (!direct.restored) return
+    if (!cooperate || cooperate !== mindMap.cooperate || cooperate._disposed ||
+        mindMap._destroyed || cooperate.httpRoomKey !== roomKey) {
+      throw new Error('原导图未就绪或已切换，请返回原导图重试挂载')
+    }
+    if (cooperate.isTombstonedUid(targetUid) || cooperate.isTombstonedUid(uid)) {
+      throw new Error('原 D 节点或附件已删除，未重复写入')
+    }
+  }
+  const parentNow = (allowUnrendered = false) => {
+    checkAccess()
     const parent = resolveTargetNode(mindMap, targetUid)
+    if (!parent && allowUnrendered) return null
     if (!parent || parent.isGeneralization || parent.getData('uid') !== targetUid || !isDNode(parent)) {
       throw new Error('原 D 节点已删除或类型已变化，未挂载附件')
     }
@@ -866,7 +879,10 @@ async function writeDirectAttachment(mindMap, roomKey, targetUid, markdown, dire
     if (child) return child.data
     const live = (parent.children || []).find(item => item.getData('uid') === uid)
     if (!children && live) return live.nodeData.data
-    if (mindMap.renderer.findNodeByUid(uid)) throw new Error('附件节点已移动，未重复写入')
+    if (mindMap.renderer.findNodeByUid(uid) ||
+        (direct.restored && cooperate.findTreeNode(mindMap.renderer.renderTree, uid))) {
+      throw new Error('附件节点已移动，未重复写入')
+    }
     return null
   }
   const result = (data, expectedId) => {
@@ -883,8 +899,25 @@ async function writeDirectAttachment(mindMap, roomKey, targetUid, markdown, dire
       ensuredUids: [targetUid, uid], insertedUids: [uid]
     }
   }
-  let parent = parentNow()
-  const cooperate = mindMap.cooperate
+  let parent = parentNow(direct.restored)
+  if (!parent) {
+    // 重进大图时只拿到了预览层。先按原 UID 补齐路径，已挂载的附件不必展开画布。
+    const renderer = mindMap.renderer
+    await cooperate.ensureHttpNodePath(targetUid, undefined, { expand: false })
+    checkAccess()
+    const tree = cooperate.findTreeNode(renderer.renderTree, targetUid)
+    if (!tree || !isDNode({ getData: key => tree.data[key] })) {
+      throw new Error('未加载到原 D 节点，或节点类型已变化，请核实后重试挂载')
+    }
+    const previous = childData({ nodeData: tree })
+    if (previous) return result(previous)
+    if (!renderer.findNodeByUid(targetUid)) {
+      // 只临时展开通往目标的祖先。即便祖先原本都已展开，新加载的数据也需要渲染。
+      renderer.expandToNodeUid(targetUid)
+      await renderer.waitForRender()
+    }
+    parent = parentNow()
+  }
   if (cooperate && typeof cooperate.ensurePlacementParent === 'function') {
     await cooperate.ensurePlacementParent(parent)
     parent = parentNow()
@@ -1260,7 +1293,7 @@ export function inspectJobResult({ mindMap, nodeUid: targetUid, nodeTitle = '' }
  *                                          —— 只在「一个产物都没扫到」时用来解释原因
  * @param {Function} payload.bridgeAttach 经桥接 MCP 挂附件的通道（可选；给了就优先用它）
  * @param {Function} payload.onProgress 进度文字回调
- * @param {Object}   payload.directAttachment 本机 D 节点输出 { uid, fileName, check, file? }
+ * @param {Object}   payload.directAttachment 本机 D 节点输出 { uid, fileName, check, file?, restored? }
  */
 export async function writeJobResultToMap({
   mindMap,
