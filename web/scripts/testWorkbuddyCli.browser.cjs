@@ -24,7 +24,7 @@ async function loadModules() {
   const modules = []
   for (const name of [
     '@/utils/editorViewport', '@/utils/menuPlacement', '@/utils/runChannel', '@/utils/runLog',
-    '@/utils/mindmapRunPrompt', '@/utils/workbuddyCliClient',
+    '@/utils/mindmapRunPrompt', '@/utils/workbuddyCliClient', '@/utils/workbuddyCliTasks',
     './ContextmenuIcon.vue', './Contextmenu.vue', './ToolbarFileBtnList.vue',
     './WorkbuddyCliPanel.vue', './Toolbar.vue'
   ]) {
@@ -288,6 +288,7 @@ async function main() {
     const streamRequests = []
     const statusRequests = []
     let waitingModel
+    let resumeSnapshot
     const reportRequests = []
     const xlsx = { name: '复盘报告.xlsx', type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', size: 4 }
     const xlsxBytes = [0x50, 0x4b, 0x03, 0x04]
@@ -369,8 +370,8 @@ async function main() {
           const features = currentToken === legacyToken ? {} : {
             streaming: true, workbuddy: true, wecom: true, interactions: currentToken === token ? undefined : true,
             wecomQr: currentToken === token ? undefined : true,
-            reportFile: ['report-user', 'text-user', 'html-user'].includes(currentUser) ? true : undefined,
-            htmlReport: currentUser === 'html-user' ? true : undefined
+            reportFile: ['report-user', 'text-user', 'html-user', 'resume-user'].includes(currentUser) ? true : undefined,
+            htmlReport: ['html-user', 'resume-user'].includes(currentUser) ? true : undefined
           }
           if (currentUser === 'text-user') features.workbuddy = false
           if (currentUser === device.owner) {
@@ -413,7 +414,8 @@ async function main() {
           reportRequests.push(url.pathname)
           return route.fulfill({ headers, contentType: xlsx.type, body: Buffer.from(xlsxBytes) })
         }
-        if (req.method() === 'GET' && url.pathname === '/jobs/' + jobId(18) + '/report') {
+        if (req.method() === 'GET' && (url.pathname === '/jobs/' + jobId(18) + '/report' ||
+            (resumeSnapshot && url.pathname === '/jobs/' + resumeSnapshot.id + '/report'))) {
           reportRequests.push(url.pathname)
           return route.fulfill({ headers, contentType: html.type, body: htmlBytes })
         }
@@ -427,7 +429,9 @@ async function main() {
           const id = jobId(streamIndex + 1)
           streamRequests.push(id)
           const event = { id, state: 'running' }
-          if (streamIndex === 3) {
+          if (resumeSnapshot?.id === id) {
+            Object.assign(event, resumeSnapshot)
+          } else if (streamIndex === 3) {
             event.state = 'failed'
             event.error = '本机 CLI 只返回了工具调用。'
           } else {
@@ -439,6 +443,7 @@ async function main() {
         if (req.method() === 'GET' && index !== -1) {
           const id = jobId(index + 1)
           statusRequests.push(id)
+          if (resumeSnapshot?.id === id) return respond(resumeSnapshot)
           if (id === jobId(9) && waitingModel) return respond({ id, state: 'running', activity: waitingModel })
           return respond({ id, state: 'done', text: id === jobId(6) ? toolCall : '旧版服务结果' })
         }
@@ -447,9 +452,9 @@ async function main() {
       return route.abort()
     })
     try {
-      const openEditor = async (reload = false) => {
+      const openEditor = async (reload = false, { clearSession = true } = {}) => {
         if (reload) {
-          await page.evaluate(() => sessionStorage.clear())
+          if (clearSession) await page.evaluate(() => sessionStorage.clear())
           await page.reload()
         } else {
           await page.goto(origin)
@@ -651,7 +656,7 @@ async function main() {
       await stop.click()
       await panel.getByText('已停止', { exact: true }).waitFor()
       assert.deepEqual(stopped, [jobId(2)])
-      assert.equal((await byId('cli-tasks').textContent()).trim(), '')
+      assert.equal((await byId('cli-tasks').textContent()).trim(), '任务')
       assert.equal(await draft.count(), 0)
       assert.equal(await byId('cli-publish').count(), 0)
       assert.equal((await page.evaluate(() => window.writes)).length, 2, '停止任务不能写回')
@@ -1337,8 +1342,65 @@ async function main() {
       assert.equal(authStarts, priorScans)
       assert.deepEqual(expiredRequests, ['/health', '/health'])
       assert.equal(device.refused, 1)
+
+      // 独立账号使用临时配对。真实重载销毁所有组件与流，仅保留同一标签页的浏览器存储。
+      currentUser = 'resume-user'
+      currentToken = 'test-local-cli-pairing-only-1348'
+      await openEditor(true)
+      const resumeNumber = calls.length + 1
+      const resumeId = jobId(resumeNumber)
+      const priorReports = reportRequests.length
+      const priorStreams = streamRequests.length
+      await reportNode.click()
+      await run.click()
+      await pairingCode.fill(currentToken)
+      await byId('cli-pair-submit').click()
+      await stream.filter({ hasText: '正在整理节点资料' }).waitFor()
+      const originalRequest = calls.at(-1).body
+      assert.equal(originalRequest.reportFormat, 'html')
+      await push(resumeNumber, 'running', '离开页面前的临时正文')
+      await stream.filter({ hasText: '离开页面前的临时正文' }).waitFor()
+      const stored = await page.evaluate(() => JSON.stringify(localStorage))
+      assert.ok(stored.includes(resumeId))
+      assert.ok(!stored.includes(currentToken) && !stored.includes('离开页面前的临时正文') && !stored.includes('仅本地的备注'))
+      assert.deepEqual(await attempts(), [])
+
+      // CLI 在页面关闭期间继续推进。回来时要重新订阅原任务，不能只显示缓存，也不能重新派发。
+      resumeSnapshot = { id: resumeId, state: 'running', text: '页面离开期间已读取到第六场直播' }
+      await openEditor(true, { clearSession: false })
+      await restore.waitFor()
+      assert.equal(await stream.count(), 0)
+      await capture('task-restored-compact')
+      await restore.click()
+      await stream.filter({ hasText: resumeSnapshot.text }).waitFor()
+      assert.deepEqual(streamRequests.slice(priorStreams), [resumeId, resumeId])
+      assert.equal(calls.length, resumeNumber)
+      assert.equal((await byId('cli-tasks').textContent()).trim(), '1')
+      assert.match(await panel.innerText(), /生成复盘报告/)
+      await push(resumeNumber, 'running', '恢复后继续生成 HTML')
+      await stream.filter({ hasText: '恢复后继续生成 HTML' }).waitFor()
+      await capture('task-restored-running')
+      await page.locator('#other').click()
+      resumeSnapshot = { id: resumeId, state: 'done', text: htmlSummary, report: html }
+      await page.evaluate(snapshot => window.pushCliSnapshot(snapshot), resumeSnapshot)
+      await download.waitFor()
+      const resumedAttempts = await attempts()
+      assert.equal(resumedAttempts.length, 1)
+      assert.equal(resumedAttempts[0].nodeUid, 'daily-report', '返回后选区变化不得更换原 D 节点')
+      assert.equal(resumedAttempts[0].uid, 'jobres-' + originalRequest.requestId, '恢复后须沿用原附件 UID')
+      assert.deepEqual(resumedAttempts[0].file, htmlWrite.file)
+      assert.deepEqual(await page.evaluate(() => window.writes), resumedAttempts)
+
+      // 第二次刷新后，已挂载的原件仍能从工具栏找回，不应再次下载本机文件或写入节点。
+      await openEditor(true, { clearSession: false })
+      await byId('cli-tasks').filter({ hasText: '任务' }).click()
+      await download.waitFor()
+      assert.equal(await download.evaluate(link => link.href), origin + '/api/files/room-test/attachments/att-html/content?download=1')
+      assert.deepEqual(await attempts(), [])
+      assert.deepEqual(reportRequests.slice(priorReports), ['/jobs/' + resumeId + '/report'])
+      assert.equal(calls.length, resumeNumber, '找回任务和查看结果均不得重复提交 POST /jobs')
       assert.deepEqual(errors, [])
-      console.log('PASS: 右下角非模态面板、配对、流式正文、收起续传、确认发布、并行与停止、DSML 拦截、旧版回退、重新配对、工具审批、单选多选与自填、跳过、运行记录、停滞提醒、文档扫码登录入口、机器人扫码授权与取消、旧响应隔离、D 节点附件自动挂载与重试、报告原件、默认 HTML 与输出选项、设备信任及恢复、机器人授权状态')
+      console.log('PASS: 右下角非模态面板、配对、流式正文、收起续传、确认发布、并行与停止、DSML 拦截、旧版回退、重新配对、工具审批、单选多选与自填、跳过、运行记录、停滞提醒、文档扫码登录入口、机器人扫码授权与取消、旧响应隔离、D 节点附件自动挂载与重试、报告原件、默认 HTML 与输出选项、设备信任及恢复、机器人授权状态、页面重载后找回任务、原 D 附件只挂一次')
     } catch (err) {
       console.error(errors, await page.locator('body').innerText({ timeout: 1000 }))
       throw err

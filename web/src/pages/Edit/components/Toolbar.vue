@@ -123,10 +123,10 @@
             <button
               type="button"
               data-testid="cli-tasks"
-              :title="cliApprovals ? '查看等待你回答或审批的任务' : '本机 CLI 任务与配对'"
+              :title="cliApprovals ? '查看等待你回答或审批的任务' : '查看当前导图的运行任务和本机 CLI 配对'"
               :aria-label="cliApprovals ? cliApprovals + ' 个本机任务待处理' : '本机 CLI 任务与配对'"
               @click="$refs.cliPanel.open()"
-            ><span v-if="cliApprovals">{{ cliApprovals }} 待处理</span><span v-else-if="cliCount">{{ cliCount }}</span><i v-else class="el-icon-arrow-down" aria-hidden="true"></i></button>
+            ><span v-if="cliApprovals">{{ cliApprovals }} 待处理</span><span v-else-if="cliCount">{{ cliCount }}</span><span v-else>任务</span><i class="el-icon-arrow-down" aria-hidden="true"></i></button>
           </div>
           <button
             v-if="!isReadonly"
@@ -575,6 +575,7 @@
       ref="cliPanel"
       :key="cliRoomKey"
       :room="cliRoomKey"
+      :map-ready="collabLive"
       :readonly="isReadonly"
       :dark="isDark"
       :publish="publishCliResult"
@@ -3819,7 +3820,7 @@ export default {
           roomKey: task.room, nodeUid: task.autoAttach ? task.nodeUid : task.containerUid, markdown,
           // 重查、重试沿用同一 UID。附件只属于发起本次运行的节点。
           directAttachment: task.autoAttach ? {
-            uid: 'jobres-' + task.key, fileName: task.attachmentName, file, check
+            uid: 'jobres-' + task.key, fileName: task.attachmentName, file, check, restored: !!task.restored
           } : undefined,
           prompt: task.title, artifacts: []
         }, { retries: 0 })

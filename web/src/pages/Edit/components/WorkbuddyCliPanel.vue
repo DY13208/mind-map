@@ -8,7 +8,8 @@
       :aria-label="approvalCount ? '展开运行面板，' + waitingSummary : '展开运行面板'" @click="open">
       <i :class="approvalCount ? 'el-icon-warning-outline' : count ? 'el-icon-loading' : 'el-icon-monitor'" aria-hidden="true"></i>
       <span v-if="approvalCount" role="status">{{ waitingSummary }}</span>
-      <span v-else>{{ count ? count + ' 个任务运行中' : active ? stateLabel(active) : 'WorkBuddy CLI' }}</span>
+      <span v-else>{{ busy && !count ? '正在找回任务' : count ? count + ' 个任务运行中' : active ? stateLabel(active) : 'WorkBuddy CLI' }}</span>
+      <span v-if="active && !approvalCount" class="cliCompactTitle">{{ active.title }}</span>
       <i class="el-icon-arrow-up" aria-hidden="true"></i>
     </button>
     <div v-else class="cliPanel">
@@ -87,6 +88,7 @@
           <p>配对后，运行节点可读写文件、执行命令、发送企业微信消息和修改文档。沿用本机 WorkBuddy 的权限设置，部分操作会直接执行。需要确认时会在这里显示详情。</p>
           <p v-if="pending && pending.autoAttach">本次 D 节点完成后会自动挂载一个附件，导图成员可见。</p>
           <p v-if="error" role="alert">{{ error }}</p>
+          <p v-if="taskStorageError" role="status">浏览器未能保存任务编号，刷新前请保留此页面。</p>
           <footer>
             <button v-if="tasks.length" type="button" @click="closePanel">返回任务</button>
             <button class="primary" type="submit" data-testid="cli-pair-submit" :disabled="!token || busy">
@@ -132,6 +134,7 @@
                 {{ stateLabel(active) }}</span>
             </div>
             <p v-if="active.error" role="alert">{{ active.error }}</p>
+            <p v-else-if="active.pendingMount" role="status">等待原导图同步完成后挂载附件。</p>
             <section v-if="joinLinks.length" class="cliJoin" aria-label="企业微信文档访问">
               <strong><i class="el-icon-lock" aria-hidden="true"></i> 需要加入企业微信文档</strong>
               <p>请用机器人创建者的企业微信账号打开文档。未登录时，文档页会显示官方二维码，请扫码登录。已登录可直接加入或申请访问。</p>
@@ -216,7 +219,7 @@
                   下载 HTML
                 </a>
               </section>
-              <textarea v-else :key="active.key" v-model="active.text" data-testid="cli-draft" aria-label="结果预览"
+              <textarea v-else-if="!active.published || active.text" :key="active.key" v-model="active.text" data-testid="cli-draft" aria-label="结果预览"
                 :readonly="active.autoAttach || active.publishing || active.published" spellcheck="false"></textarea>
               <p v-if="active.autoAttach && active.reportFormat !== 'html'" role="status" class="cliAttachment">
                 <i class="el-icon-paperclip" aria-hidden="true"></i>
@@ -237,11 +240,11 @@
               <p v-else-if="!active.interactions">请<a :href="downloadUrl" download="wcpd-local-cli.cjs">更新本机脚本</a>并重启，以查看执行记录和回答 CLI 提问。</p>
             </template>
             <footer>
-              <button v-if="active.state === 'interrupted'" type="button" @click="watchTask(active)">重新查询</button>
+              <button v-if="active.state === 'interrupted' && !retryConnect" type="button" :disabled="busy" @click="recheckTask(active)">重新查询</button>
               <button v-if="active.id && (running(active) || active.state === 'interrupted')"
                 type="button" data-testid="cli-stop" :disabled="active.stopping" @click="stop(active)">停止任务</button>
               <button v-if="active.state === 'done' && active.text && active.reportFormat !== 'html'" type="button" @click="copy(active.text)">复制结果</button>
-              <button v-if="active.state === 'done' && !active.published" type="button" class="primary"
+              <button v-if="active.state === 'done' && !active.published && !active.pendingMount" type="button" class="primary"
                 data-testid="cli-publish" :disabled="readonly || active.publishing || !active.text.trim()"
                 @click="write(active)">{{ active.autoAttach ? (active.publishing ? '挂载中…' : '重试挂载附件') : (active.publishing ? '写入中…' : '确认写入导图') }}</button>
             </footer>
@@ -290,6 +293,7 @@ import {
   buildCliSetupPrompt, cliLanOrigin, cliSetupSystems, detectCliPlatform, createCliClient, isCliToolOutput, loadPairing, savePairing,
   canRememberCli, rememberCliDevice, restoreCliDevice, forgetCliDevice
 } from '@/utils/workbuddyCliClient'
+import { recentCliTasks, saveCliTask, forgetCliTasks, withCliAttachmentLock } from '@/utils/workbuddyCliTasks'
 
 function currentId() {
   const user = getCurrentUser()
@@ -298,6 +302,7 @@ function currentId() {
 }
 
 const OUTPUT_KEY = 'wcpd:cli-d-output:'
+const LATE_RECEIPT = 'wcpd:cli-late-receipt'
 const SILENCE_MS = 45000
 
 function preferCurrentSite() {
@@ -309,6 +314,8 @@ function resultFileName(title) {
   const pad = value => String(value).padStart(2, '0')
   const stamp = now.getFullYear() + pad(now.getMonth() + 1) + pad(now.getDate()) + '-' +
     pad(now.getHours()) + pad(now.getMinutes()) + pad(now.getSeconds())
+  // Windows 文件名必须过滤全部 ASCII 控制字符。
+  // eslint-disable-next-line no-control-regex
   const name = String(title || 'D').replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').trim()
   return Array.from(name).slice(0, 42).join('') + '_运行结果_' + stamp + '.md'
 }
@@ -335,6 +342,7 @@ function questionDrafts(request) {
 export default {
   props: {
     room: String,
+    mapReady: { type: Boolean, default: true },
     readonly: Boolean,
     dark: Boolean,
     publish: { type: Function, required: true }
@@ -348,9 +356,9 @@ export default {
       canCheckWecom: false, wecomState: '',
       wecomQr: false, qrState: '', qrImage: '', reportFile: false,
       htmlReport: false, outputFormat: 'html', outputRequirements: '', storageError: false,
-      tasks: [], selected: '', pending: null, now: Date.now(),
+      tasks: [], selected: '', pending: null, now: Date.now(), taskStorageError: false,
       labels: { preparing: '准备中', queued: '已排队', running: '运行中', done: '已完成',
-        interrupted: '连接中断', failed: '执行失败', stopped: '已停止' }
+        interrupted: '连接中断', failed: '执行失败', stopped: '已停止', expired: '已过期' }
     }
   },
   computed: {
@@ -454,6 +462,8 @@ export default {
     count() { return this.tasks.filter(this.running).length }
   },
   watch: {
+    mapReady() { this.mountPending() },
+    readonly() { this.mountPending() },
     ticking(value) {
       clearInterval(this._clock)
       if (value) {
@@ -478,14 +488,65 @@ export default {
       this.reset()
       this._owner = currentId()
       this.loadOutputSettings()
+      this.restoreTasks()
     })
   },
+  mounted() {
+    window.addEventListener(LATE_RECEIPT, this.restoreTasks)
+    this.restoreTasks()
+  },
   beforeDestroy() {
+    window.removeEventListener(LATE_RECEIPT, this.restoreTasks)
     clearInterval(this._clock)
     this._unsubscribe()
     this.reset()
   },
   methods: {
+    // 离开导图仅断开监听。回来按账号和导图找回原编号，绝不重放 prompt。
+    restoreTasks() {
+      const records = recentCliTasks(this._owner, this.room)
+        .filter(item => !this.tasks.some(task => task.key === item.key || task.id === item.id))
+      if (!records.length) return
+      const restored = records.map(item => ({
+        ...this.newTask(item), key: item.key, id: item.id, createdAt: item.createdAt,
+        restored: true, legacy: item.legacy, workbuddy: item.workbuddy, interactions: item.interactions,
+        reportFile: item.reportFile, reportFormat: item.reportFormat, containerUid: item.containerUid,
+        state: item.published ? 'done' : 'interrupted', published: item.published,
+        attachmentId: item.attachmentId, attachmentName: item.attachmentName
+      }))
+      this.tasks.unshift(...restored)
+      const pending = restored.find(task => !task.published)
+      if (!this.selected) this.selected = (pending || this.tasks[0]).key
+      if (!pending) return
+      if (!this.visible) this.visible = this.minimized = true
+      if (this._client) {
+        for (const task of restored) {
+          if (!task.published) this.recheckTask(task)
+        }
+      } else if (!this.pairing) {
+        this.connect('', null, true)
+      }
+    },
+    rememberTask(task) {
+      if (this._owner && task.id && task.room && this.owns(task)) {
+        this.taskStorageError = !saveCliTask(this._owner, task)
+      }
+    },
+    recheckTask(task) {
+      if (!this._client) return this.connect('', null)
+      task.error = ''
+      return this.watchTask(task)
+    },
+    mountPending() {
+      if (!this.mapReady) return
+      for (const task of this.tasks) {
+        if (task.pendingMount && this.owns(task)) {
+          task.pendingMount = false
+          if (this.readonly) task.error = '已失去编辑权限，恢复后可重试挂载附件。'
+          else this.write(task)
+        }
+      }
+    },
     loadOutputSettings() {
       this.outputFormat = 'html'
       this.outputRequirements = ''
@@ -532,6 +593,8 @@ export default {
       this._readers.clear()
       this._client = null
       this.tasks = []
+      this.selected = ''
+      this.taskStorageError = false
       this.useCurrent = preferCurrentSite()
       this.remember = this.deviceAvailable
       this.deviceTrusted = this.canCheckWecom = false
@@ -581,9 +644,11 @@ export default {
     },
     open() {
       if (!this._owner) return this.$message.warning('请先登录 WCPD 再配对本机 CLI')
+      this.restoreTasks()
       if (this.approvalCount && !this.waiting(this.active)) this.selected = this.tasks.find(this.waiting).key
       this.expand()
-      if (!this.pairing && !this.count && !this.qrPending && (!this.tasks.length || this.deviceTrusted)) {
+      if (!this.pairing && !this.count && !this.qrPending && (!this.tasks.length ||
+          this.tasks.some(item => item.state === 'interrupted' && !this._readers.has(item.key)) || this.deviceTrusted)) {
         return this.connect('', null)
       }
     },
@@ -615,6 +680,7 @@ export default {
       try {
         await forgetCliDevice(this._owner, this._client)
         if (!this.valid(epoch)) return
+        forgetCliTasks(this._owner)
         this.reset()
         this.beginPairing()
       } catch (err) {
@@ -699,6 +765,12 @@ export default {
     },
     async run(request) {
       if (!this._owner) return this.$message.warning('请先登录 WCPD 再运行')
+      const existing = this.tasks.find(item => item.nodeUid === request.nodeUid &&
+        (this.running(item) || item.publishing || item.pendingMount || item.state === 'interrupted'))
+      if (existing) {
+        this.selected = existing.key
+        return this.open()
+      }
       if (this.busy || this.readonly) return
       this.expand()
       this.closePanel()
@@ -707,11 +779,11 @@ export default {
     retryConnection() {
       return this.connect('', this.pending)
     },
-    async connect(token, request) {
+    async connect(token, request, restoring = false) {
       if (this.busy || !this._owner) return
       const epoch = this._epoch
       const owner = this._owner
-      const current = () => this.valid(epoch) && this.visible
+      const current = () => this.valid(epoch) && (restoring || this.visible)
       const verify = async () => {
         if (!(await verifyCliAccount(owner))) throw new Error('无法确认当前 WCPD 账号，请检查登录状态后重试。')
       }
@@ -744,7 +816,10 @@ export default {
         if (!client) {
           token = await restoreCliDevice(owner, current, verify)
           if (!current()) return
-          if (!token) return this.beginPairing(request)
+          if (!token) {
+            if (restoring) throw new Error('请连接原来的本机 CLI 找回任务，不会重新运行。')
+            return this.beginPairing(request)
+          }
           client = createCliClient(owner, token)
           health = await client.health()
           trusted = true
@@ -777,11 +852,14 @@ export default {
         this.cwd = health.cwd
         if (trusted || token) savePairing(owner, trusted ? '' : token)
         this.closePanel()
+        for (const task of this.tasks) {
+          if (task.state === 'interrupted' && task.id && !this._readers.has(task.key)) this.recheckTask(task)
+        }
         if (!wasConnected || !request || this.wecomState !== 'authorized') this.refreshWecomState()
         if (request && !this.readonly) await this.start(request)
       } catch (err) {
         if (!current()) return
-        if (manual || [401, 403, 404, 409].includes(err.status)) {
+        if (!restoring && (manual || [401, 403, 404, 409].includes(err.status))) {
           if ([401, 403].includes(err.status)) savePairing(owner, '')
           this.beginPairing(request)
         } else {
@@ -793,10 +871,11 @@ export default {
         if (this.valid(epoch)) this.busy = false
       }
     },
-    async start(request) {
-      const task = {
+    newTask(request) {
+      return {
         key: Array.from(window.crypto.getRandomValues(new Uint32Array(4))).join('-'),
         id: '', room: this.room, epoch: this._epoch,
+        createdAt: Date.now(), restored: false, pendingMount: false,
         nodeUid: request.nodeUid, title: request.title, state: 'preparing',
         autoAttach: !!request.autoAttach, reportFile: !!request.autoAttach && this.reportFile,
         reportFormat: request.autoAttach && this.htmlReport ? this.outputFormat : '',
@@ -805,8 +884,12 @@ export default {
         legacy: !this.streaming, workbuddy: this.workbuddy, interactions: this.interactions,
         progress: '', permission: null, activity: null, expanded: false, checkedAt: 0, checkFailed: false
       }
+    },
+    async start(request) {
+      const task = this.newTask(request)
+      const owner = this._owner
       this.tasks.unshift(task)
-      // 只在内存里保留近期草稿，丢弃最早已发布的记录。
+      // 运行中的任务和未发布的草稿优先保留。
       if (this.tasks.length > 30) {
         this.tasks = this.tasks.filter((item, i) => i < 30 || !item.published)
       }
@@ -819,10 +902,19 @@ export default {
         if (!this.owns(task)) return
         if (this.readonly) throw new Error('已失去编辑权限，任务未提交')
         const result = await this._client.submit(task.key, prompt, task.workbuddy, task.interactions, task.reportFile, task.reportFormat)
-        if (!this.owns(task)) return
         if (!result.id) throw new Error('本机服务未返回任务号')
         task.id = result.id
         task.state = result.state === 'queued' ? 'queued' : 'running'
+        // 请求在路由切换后才返回时，仍按发起时的账号、房间留存回执。
+        if (!this.owns(task)) {
+          if (owner === currentId()) {
+            saveCliTask(owner, task)
+            // 离开又快速返回时，新面板可能已经挂载。
+            if (window.dispatchEvent) window.dispatchEvent(new Event(LATE_RECEIPT))
+          }
+          return
+        }
+        this.rememberTask(task)
         this.watchTask(task)
       } catch (err) {
         if (!this.owns(task)) return
@@ -842,6 +934,20 @@ export default {
       const reader = this._readers.get(task.key)
       this._readers.delete(task.key)
       if (reader) reader.abort()
+    },
+    interruptTask(task, err) {
+      if (err.status === 404) {
+        task.state = 'expired'
+        task.error = '本机已找不到此任务，可能已过期或 CLI 已重启。请查看原节点或本机工作目录，未重新运行。'
+        if (this._owner) forgetCliTasks(this._owner, task.key)
+      } else {
+        task.state = 'interrupted'
+        task.error = err.message
+        if ([401, 403].includes(err.status)) {
+          this._client = null
+          savePairing(this._owner, '')
+        }
+      }
     },
     async watchTask(task, polling = false) {
       if (!this.owns(task) || !task.id || task.stopping) return
@@ -868,8 +974,7 @@ export default {
             probe = null
             if ([401, 403, 404].includes(err.status)) {
               this.cancelWatch(task)
-              task.state = 'interrupted'
-              task.error = err.message
+              this.interruptTask(task, err)
               return
             }
             task.checkFailed = true
@@ -907,8 +1012,7 @@ export default {
         if (!current()) return
         // 只查询已提交的任务，禁止流中断时自动重复运行节点。
         if (live) return this.watchTask(task, true)
-        task.state = 'interrupted'
-        task.error = err.message
+        this.interruptTask(task, err)
       } finally {
         if (current()) this._readers.delete(task.key)
       }
@@ -932,12 +1036,15 @@ export default {
         }
       }
       const html = task.reportFormat === 'html' && result.state === 'done'
+      // 本机返回的原件名称同样不能包含控制字符，拒收而不改名。
       if (html && (!result.report || result.report.type !== 'text/html' ||
+          // eslint-disable-next-line no-control-regex
           !/^[^\\/:*?"<>|\x00-\x1f]+\.html$/i.test(result.report.name) || !Number.isSafeInteger(result.report.size) ||
           result.report.size <= 0 || result.report.size > 32 * 1024 * 1024)) {
         task.state = 'failed'
         task.text = ''
         task.error = '本机没有交付有效的 HTML 原文件，未挂载附件。'
+        this.rememberTask(task)
         return
       }
       const text = html ? result.report.name : typeof result.text === 'string' ? result.text : ''
@@ -952,17 +1059,20 @@ export default {
         task.error = invalid
           ? '模型返回了工具调用，未生成可用正文。请先核实操作是否已完成，避免重复执行。'
           : '本机 CLI 没有返回正文。请核实操作是否已完成。'
+        this.rememberTask(task)
         return
       }
       task.state = result.state
       task.error = result.error || ''
       task.progress = typeof result.progress === 'string' ? result.progress : ''
       task.text = !invalid && ['running', 'done'].includes(task.state) ? text : ''
+      if (!this.running(task)) this.rememberTask(task)
       if (task.autoAttach && task.state === 'done') {
         task.report = task.reportFile && result.report || null
         task.reportWarning = result.reportWarning || ''
         task.attachmentName = task.report ? task.report.name : resultFileName(task.title)
-        if (this.readonly) task.error = '已失去编辑权限，恢复后可重试挂载附件。'
+        if (task.restored && !this.mapReady) task.pendingMount = true
+        else if (this.readonly) task.error = '已失去编辑权限，恢复后可重试挂载附件。'
         else this.write(task)
       }
       if (task === this.active && this.visible && !this.minimized && this.running(task)) this.scrollToLatest()
@@ -1024,28 +1134,47 @@ export default {
       task.publishing = true
       task.error = ''
       try {
-        // 挂载失败后保留已取回的原件，重试只重新写入附件，不重新执行 CLI。
-        if (task.report && !task._file) {
-          try {
-            task._file = await this._client.report(task.id, task.report)
-          } catch (err) {
-            if (err.status !== 404) throw err
-            if (task.reportFormat === 'html') throw new Error('HTML 原件已变更或过期，未挂载。请检查本机工作目录中的原文件。')
-            task.report = null
-            task.attachmentName = resultFileName(task.title)
-            task.reportWarning = '本机原件已变更或过期，改为保存运行正文。'
-          }
+        if (task.autoAttach && this._owner && task.key) {
+          await withCliAttachmentLock(task, () => this.publishOnce(task))
+        } else {
+          await this.publishOnce(task)
         }
-        if (!this.owns(task)) return
-        const markdown = task.autoAttach ? sharedResult(task.text.trim()) : task.text.trim()
-        task.error = await this.publish(task, markdown, task._file) || ''
-        task.published = true
-        delete task._file
       } catch (err) {
         task.error = err.message || '写入失败'
       } finally {
         task.publishing = false
       }
+    },
+    async publishOnce(task) {
+      if (!this.owns(task) || this.readonly) return
+      if (task.autoAttach && this._owner && task.key) {
+        const saved = recentCliTasks(this._owner, task.room).find(item =>
+          item.key === task.key && item.id === task.id && item.nodeUid === task.nodeUid && item.published)
+        if (saved) {
+          task.attachmentId = saved.attachmentId
+          task.attachmentName = saved.attachmentName
+          task.published = true
+          return
+        }
+      }
+      // 挂载失败后保留已取回的原件，重试只重新写入附件，不重新执行 CLI。
+      if (task.report && !task._file) {
+        try {
+          task._file = await this._client.report(task.id, task.report)
+        } catch (err) {
+          if (err.status !== 404) throw err
+          if (task.reportFormat === 'html') throw new Error('HTML 原件已变更或过期，未挂载。请检查本机工作目录中的原文件。')
+          task.report = null
+          task.attachmentName = resultFileName(task.title)
+          task.reportWarning = '本机原件已变更或过期，改为保存运行正文。'
+        }
+      }
+      if (!this.owns(task)) return
+      const markdown = task.autoAttach ? sharedResult(task.text.trim()) : task.text.trim()
+      task.error = await this.publish(task, markdown, task._file) || ''
+      task.published = true
+      this.rememberTask(task)
+      delete task._file
     },
     async copySetup() {
       if (!this.setupPrompt) return
@@ -1113,6 +1242,8 @@ export default {
     color: inherit;
     border: 0;
     cursor: pointer;
+    max-width: 100%;
+    .cliCompactTitle { max-width: ~"min(180px, 36vw)"; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     i { color: var(--cli-accent); }
     &:hover { background: var(--cli-field); }
   }
