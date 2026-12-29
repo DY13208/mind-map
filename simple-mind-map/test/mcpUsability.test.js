@@ -251,9 +251,11 @@ async function main() {
     })
     const upgraded = content(await call('query_nodes', { ...queryArgs, projection: 'summary', include_write_hints: true }))
     const batch = content(await call('query_nodes', { room_key: 'test', scope: 'self', uids: ['node-1'] }))
-    check('summary with write hints upgrades to full and top-level uids still read', () => {
+    check('summary with write hints stays compact and top-level uids still read', () => {
+      assert.equal(upgraded.projection, 'summary')
       assert.equal(upgraded.items[0].write_hints.update.text['__fv.text'], 12)
-      assert.ok(upgraded.warnings.some(warning => warning.includes('已改用 full')))
+      assert.equal(upgraded.items[0].data.note, undefined)
+      assert.ok(!upgraded.warnings.some(warning => warning.includes('已改用 full')))
       assert.equal(batch.items[0].uid, 'node-1')
     })
     const searchArgs = { room_key: 'test/folder', query: '计划 + 进度' }
@@ -317,8 +319,9 @@ async function main() {
       assert.deepEqual(Object.keys(summary.items[0].data), ['text'])
       assert.ok(!summary.items[0].content_fragment)
       assert.equal(unsafeSummary.isError, undefined)
+      assert.equal(content(unsafeSummary).projection, 'summary')
       assert.equal(content(unsafeSummary).items[0].write_hints.update.text['__fv.text'], 12)
-      assert.ok(content(unsafeSummary).warnings.some(warning => warning.includes('已改用 full')))
+      assert.equal(content(unsafeSummary).items[0].data.note, undefined)
       const fullBytes = Buffer.byteLength(fullQuery.content[0].text)
       const summaryBytes = Buffer.byteLength(summaryQuery.content[0].text)
       assert.ok(summaryBytes < fullBytes / 10)
@@ -381,6 +384,7 @@ async function main() {
     check('partial receipts decorate only failed items without mutating source', () => {
       assert.equal(partial.outcome, 'partial')
       assert.equal(partial.ok, false)
+      assert.ok(partial.warnings.some(warning => warning.includes('部分成功')))
       assert.deepEqual(partial.items[0], receipt.items[0])
       assert.deepEqual(partial.items[2], receipt.items[2])
       assert.equal(partial.items[1].guidance.next_action, 'read_then_resubmit_once')

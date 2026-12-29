@@ -4189,10 +4189,21 @@ async function handleApi(req, res) {
       sendJson(res, 404, { error: 'not found' })
       return true
     }
-    const located = mindDoc.locateNode(
-      loaded.obj,
-      locateRef
-    )
+    let located
+    try {
+      located = mindDoc.locateNode(
+        loaded.obj,
+        locateRef
+      )
+    } catch (err) {
+      sendJson(res, err.statusCode || 500, {
+        error: err.message || 'locate failed',
+        code: err.code || 'LOCATE_ERROR',
+        ...(Array.isArray(err.candidates) ? { candidates: err.candidates } : {}),
+        ...(err.details ? { details: err.details } : {})
+      })
+      return true
+    }
     if (!located) {
       sendJson(res, 404, { error: 'not found' })
       return true

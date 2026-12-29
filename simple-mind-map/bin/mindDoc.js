@@ -50,12 +50,20 @@ function applyNodeText(data, text) {
   data.text = next
 }
 
-function uniqueMatch(uids, label, kind) {
+function uniqueMatch(uids, label, kind, describe) {
   if (uids.length === 1) return uids[0]
   if (uids.length > 1) {
-    throw new Error(
+    const err = new Error(
       `有 ${uids.length} 个${kind}「${label}」，请改用更完整文字或 uid`
     )
+    err.code = 'NODE_AMBIGUOUS'
+    err.statusCode = 409
+    err.candidates = uids.map(uid => ({
+      uid,
+      ...(typeof describe === 'function' ? describe(uid) : {})
+    }))
+    err.details = { candidates: err.candidates }
+    throw err
   }
   return null
 }
@@ -63,11 +71,12 @@ function uniqueMatch(uids, label, kind) {
 function matchLabel(uids, getText, label) {
   const needle = stripHtml(label)
   if (!needle) return null
+  const describe = uid => ({ text: getText(uid) })
   const exact = uids.filter(uid => getText(uid) === needle)
-  const exactHit = uniqueMatch(exact, label, '同名节点')
+  const exactHit = uniqueMatch(exact, label, '同名节点', describe)
   if (exactHit) return exactHit
   const fuzzy = uids.filter(uid => getText(uid).includes(needle))
-  return uniqueMatch(fuzzy, label, '包含该文字的节点')
+  return uniqueMatch(fuzzy, label, '包含该文字的节点', describe)
 }
 
 function createEmptyTree(title) {

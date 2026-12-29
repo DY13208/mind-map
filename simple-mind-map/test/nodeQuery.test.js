@@ -50,8 +50,10 @@ function testRequestRules() {
   const summary = { scope: 'self', selector: { type: 'uid', value: 'n1' }, projection: 'summary' }
   assert.strictEqual(normalizeRequest(summary).attachment_content, 'metadata')
   expectCode(() => normalizeRequest({ ...summary, projection: 'unknown' }), 'INVALID_QUERY')
+  const hintedSummary = normalizeRequest({ ...summary, include_write_hints: true })
+  assert.strictEqual(hintedSummary.projection, 'summary')
+  assert.strictEqual(hintedSummary.projection_upgraded, false)
   for (const options of [
-    { include_write_hints: true },
     { include_subtree_token: true },
     { attachment_content: 'preview' }
   ]) {
@@ -59,6 +61,15 @@ function testRequestRules() {
     assert.strictEqual(upgraded.projection, 'full')
     assert.strictEqual(upgraded.projection_upgraded, true)
   }
+  const noteFuzzy = normalizeRequest({
+    scope: 'self',
+    selector: { type: 'name', value: '统计周期', match: 'fuzzy', search_in: 'note' }
+  })
+  assert.strictEqual(noteFuzzy.selector.search_in, 'note')
+  expectCode(
+    () => normalizeRequest({ scope: 'self', selector: { type: 'name', value: '目标', search_in: 'note' } }),
+    'INVALID_SELECTOR'
+  )
   const batch = normalizeRequest({ scope: 'self', uids: ['n2', 'n1', 'n2'] })
   assert.deepStrictEqual(batch.selector, { type: 'uids', match: 'exact', values: ['n2', 'n1'] })
   const merged = normalizeRequest({
@@ -108,6 +119,23 @@ function testLegacyFallbackScopes() {
   })
   assert.deepStrictEqual(batch.items.map(item => item.uid), ['detail', 'other'])
   assert.deepStrictEqual(batch.missing_uids, ['missing'])
+  assert.strictEqual(batch.returned, 2)
+  assert.strictEqual(batch.requested, 3)
+  assert.deepStrictEqual(batch.pending_uids, [])
+  const noteOnly = queryLegacyNodes({
+    ...obj,
+    detail: { position: 'a0', data: { uid: 'detail', text: '详情', note: '只出现在备注里的统计周期' }, children: [] }
+  }, 'legacy', 3, {
+    selector: { type: 'name', value: '统计周期', match: 'fuzzy' }, scope: 'self'
+  })
+  assert.deepStrictEqual(noteOnly.candidates, [])
+  const noteHit = queryLegacyNodes({
+    ...obj,
+    detail: { position: 'a0', data: { uid: 'detail', text: '详情', note: '只出现在备注里的统计周期' }, children: [] }
+  }, 'legacy', 3, {
+    selector: { type: 'name', value: '统计周期', match: 'fuzzy', search_in: 'note' }, scope: 'self'
+  })
+  assert.deepStrictEqual(noteHit.candidates.map(item => item.uid), ['detail'])
   const compat = queryLegacyNodes(obj, 'legacy', 3, {
     scope: 'self',
     selector: { type: 'uid', value: 'target' },
@@ -273,6 +301,11 @@ function createFakeQueryDb(nodeData) {
       if (statement.includes('select uid, parent_uid, position, data, is_root, node_version')) {
         return { rows: rows.filter(row => params[1].includes(row.uid)) }
       }
+      if (statement.includes("jsonb_build_object('text', data->'text', '__fv', data->'__fv') as data")) {
+        return { rows: rows.filter(row => params[1].includes(row.uid)).map(row => ({
+          ...row, data: { text: row.data.text, __fv: row.data.__fv }
+        })) }
+      }
       if (statement.includes("jsonb_build_object('text', data->'text') as data")) {
         return { rows: rows.filter(row => params[1].includes(row.uid)).map(row => ({
           ...row, data: { text: row.data.text }
@@ -338,6 +371,46 @@ function testLegacySummary() {
   assert.deepStrictEqual(explicitFull, full)
 }
 
+function testLegacyUidBatchPagination() {
+  const obj = { root: { isRoot: true, data: { text: '根' }, children: [] } }
+  const values = []
+  for (let i = 0; i < 50; i++) {
+    const uid = 'batch-' + String(i).padStart(2, '0')
+    values.push(uid)
+    obj.root.children.push(uid)
+    obj[uid] = {
+      position: 'a' + String(i).padStart(2, '0'),
+      data: { uid, text: '节点' + i, note: '长备注'.repeat(80), __fv: { text: 1, note: 1 } },
+      children: []
+    }
+  }
+  const input = {
+    selector: { type: 'uids', values },
+    scope: 'self',
+    include_write_hints: true,
+    byte_limit: 4096
+  }
+  const seen = []
+  let cursor
+  let pages = 0
+  while (pages < 60) {
+    const page = queryLegacyNodes(obj, 'legacy', 3, { ...input, cursor })
+    pages += 1
+    assert.ok(page.items.length > 0, 'uid batch page must not be empty while unread nodes remain')
+    assert.strictEqual(page.returned, page.items.length)
+    assert.strictEqual(page.requested, 50)
+    seen.push(...page.items.map(item => item.uid))
+    if (!page.has_more) {
+      assert.deepStrictEqual(page.pending_uids, [])
+      break
+    }
+    assert.ok(page.pending_uids.length > 0)
+    cursor = page.next_cursor
+  }
+  assert.deepStrictEqual(seen, values)
+  assert.strictEqual(new Set(seen).size, 50)
+}
+
 async function testDatabaseSummary() {
   const { queryRoomNodes } = require('../bin/nodeQuery')
   const db = createFakeQueryDb({ text: '<p>短标题</p>', note: '长备注'.repeat(600), attachmentId: 'sample' })
@@ -366,12 +439,14 @@ async function testDatabaseWriteHintsAndFragments() {
 
   const withHintsDb = createFakeQueryDb(data)
   const withHints = await queryRoomNodes(withHintsDb, 'fake-db-room', { ...input, include_write_hints: true })
-  const upgraded = await queryRoomNodes(createFakeQueryDb(data), 'fake-db-room', {
+  const compactHints = await queryRoomNodes(createFakeQueryDb(data), 'fake-db-room', {
     ...input, projection: 'summary', include_write_hints: true
   })
-  assert.strictEqual(upgraded.projection, undefined)
-  assert.deepStrictEqual(upgraded.items[0].write_hints.update.text, { uid: 'target', '__fv.text': 5 })
-  assert.ok(upgraded.warnings.some(warning => warning.includes('已改用 full')))
+  assert.strictEqual(compactHints.projection, 'summary')
+  assert.deepStrictEqual(compactHints.items[0].data, { text: '目标' })
+  assert.ok(!Object.prototype.hasOwnProperty.call(compactHints.items[0].data, 'note'))
+  assert.deepStrictEqual(compactHints.items[0].write_hints.update.text, { uid: 'target', '__fv.text': 5 })
+  assert.ok(!compactHints.warnings.some(warning => warning.includes('已改用 full')))
   assert.deepStrictEqual(withHints.items[0].write_hints.update, {
     text: { uid: 'target', '__fv.text': 5 },
     note: { uid: 'target', '__fv.note': 6 },
@@ -550,6 +625,7 @@ testLegacyFallbackScopes()
 testLegacyWriteHints()
 testByteBudgetAcrossPages()
 testLegacySummary()
+testLegacyUidBatchPagination()
 testDatabaseWriteHintsAndFragments()
   .then(testAttachmentContentModes)
   .then(testShortFuzzyContains)
