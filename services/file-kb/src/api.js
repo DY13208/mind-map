@@ -3,6 +3,7 @@ const { withTx } = require('./tx')
 const { receiveFiles, cleanup } = require('./upload')
 const { sanitizeName, duplicateCandidates, extOf, EXCEL } = require('./limits')
 const access = require('./access')
+const { rootSourceSql } = require('./rootBrowse')
 const readApi = require('./read')
 const { previewExcel } = require('./structurer/excel')
 const { colLetter } = require('./structurer/header')
@@ -598,26 +599,37 @@ function createApi({ pool, storage, queue, config, limiter, geekcloud = null }) 
 
   async function listFolders(res, user, url) {
     const params = []
-    const where = ['f.deleted_at is null', ownerClause(user, 'f', params, 'folder')]
     const parent = qp(url, 'parentId', 'parent_id')
     const search = String(url.searchParams.get('q') || '').trim().slice(0, 200)
-    if (search) {
-      params.push(`%${search.replace(/[%_\\]/g, value => '\\' + value)}%`)
-      where.push(`f.name ilike $${params.length}`)
-    }
+    const root = (!parent && !search) || parent === 'root'
+    const where = []
+    let fromSql
     // Root = top-level folders plus visible folders whose parent the caller cannot see
     // (e.g. a subfolder shared directly), so shared folders are reachable from the tree.
-    if ((!parent && !search) || parent === 'root') {
-      where.push(`(f.parent_id is null or not exists (select 1 from kb.folders p where p.id = f.parent_id and p.deleted_at is null and ${ownerClause(user, 'p', params, 'folder')}))`)
+    if (root) {
+      const extra = []
+      if (search) {
+        params.push(`%${search.replace(/[%_\\]/g, value => '\\' + value)}%`)
+        extra.push(`f.name ilike $${params.length}`)
+      }
+      fromSql = rootSourceSql(user, 'folder', 'f', params, extra)
+    } else {
+      where.push('f.deleted_at is null', ownerClause(user, 'f', params, 'folder'))
+      if (search) {
+        params.push(`%${search.replace(/[%_\\]/g, value => '\\' + value)}%`)
+        where.push(`f.name ilike $${params.length}`)
+      }
+      if (parent) { if (!UUID.test(parent)) throw new HttpError(400, 'bad_parent_id'); params.push(parent); where.push(`f.parent_id = $${params.length}`) }
+      fromSql = `kb.folders f where ${where.join(' and ')}`
     }
-    else if (parent) { if (!UUID.test(parent)) throw new HttpError(400, 'bad_parent_id'); params.push(parent); where.push(`f.parent_id = $${params.length}`) }
     const cursor = url.searchParams.get('cursor')
     if (cursor) {
       let decoded
       try { decoded = JSON.parse(Buffer.from(cursor, 'base64url').toString()) } catch (_) { throw new HttpError(400, 'bad_cursor') }
       if (!Array.isArray(decoded) || decoded.length !== 2 || typeof decoded[0] !== 'string' || !UUID.test(String(decoded[1]))) throw new HttpError(400, 'bad_cursor')
       params.push(decoded[0], decoded[1])
-      where.push(`(f.name, f.id) > ($${params.length - 1}, $${params.length}::uuid)`)
+      const keyset = `(f.name, f.id) > ($${params.length - 1}, $${params.length}::uuid)`
+      fromSql = root ? `${fromSql} where ${keyset}` : `${fromSql} and ${keyset}`
     }
     const { pageSize } = pageParams(url, 100, 200)
     params.push(user.id)
@@ -626,7 +638,7 @@ function createApi({ pool, storage, queue, config, limiter, geekcloud = null }) 
     const r = await pool.query(
       `select f.*, kb.effective_role('folder', f.id, $${roleParam}) as role,
               exists(select 1 from kb.folders c where c.parent_id = f.id and c.deleted_at is null and kb.effective_role('folder', c.id, $${roleParam}) is not null) as has_children
-         from kb.folders f where ${where.join(' and ')} order by f.name, f.id limit $${params.length}`, params)
+         from ${fromSql} order by f.name, f.id limit $${params.length}`, params)
     const rows = r.rows.slice(0, pageSize)
     const items = rows.map(row => ({ ...folderView(row), hasChildren: row.has_children === true }))
     const next = r.rows.length > pageSize ? Buffer.from(JSON.stringify([rows[rows.length - 1].name, rows[rows.length - 1].id])).toString('base64url') : null

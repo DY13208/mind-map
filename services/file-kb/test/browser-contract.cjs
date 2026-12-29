@@ -35,19 +35,44 @@ test('root file browsing excludes visible-folder descendants but keeps direct sh
   const pool = { query: async (sql, params) => { seen.push({ sql, params }); return { rows: [] } } }
   await listBrowser(pool, { id: 'alice' })
   const root = seen.find(item => item.sql.includes('from kb.files'))
-  assert.ok(root.sql.includes('f.folder_id is null or not exists'))
+  assert.ok(root.sql.includes('f.folder_id is null'))
+  assert.ok(root.sql.includes('f.folder_id is not null'))
   assert.ok(root.sql.includes('p.id = f.folder_id'))
   assert.ok(root.sql.includes("kb.effective_role('folder', p.id"))
+  assert.ok(root.sql.includes('kb.acl'))
   for (const options of [{ q: 'a.py' }, { global: true }]) {
     seen.length = 0
     await listBrowser(pool, { id: 'alice' }, options)
-    assert.ok(!seen.find(item => item.sql.includes('from kb.files')).sql.includes('f.folder_id is null or not exists'))
+    const sql = seen.find(item => item.sql.includes('from kb.files')).sql
+    assert.ok(!sql.includes('f.folder_id is null'))
+    assert.ok(!sql.includes('union all'))
   }
   seen.length = 0
   await listBrowser(pool, { id: 'alice' }, { folderId: id })
   const nested = seen.find(item => item.sql.includes('from kb.files'))
   assert.ok(nested.sql.includes('f.folder_id = $'))
   assert.ok(nested.params.includes(id))
+})
+
+test('a short folder page advances the cursor into files', async () => {
+  const folder = { kind: 0, name: 'alpha', id, resource: {} }
+  const file = { kind: 1, name: 'readme', id: '22222222-2222-4222-8222-222222222222', resource: {} }
+  const seen = []
+  const pool = {
+    query: async sql => {
+      seen.push(sql)
+      if (sql.includes('from kb.files') || sql.includes('kb.files f')) return { rows: [file] }
+      return { rows: [folder] }
+    }
+  }
+  const page = await listBrowser(pool, { id: 'alice' }, { limit: 50 })
+  assert.equal(page.rows.length, 1)
+  assert.equal(page.rows[0].kind, 0)
+  assert.ok(page.nextCursor)
+  const next = await listBrowser(pool, { id: 'alice' }, { limit: 50, cursor: page.nextCursor })
+  assert.equal(next.rows[0].kind, 1)
+  assert.ok(seen.some(sql => sql.includes('kb.files')))
+  assert.equal(seen.filter(sql => sql.includes('from kb.folders d')).length, 1)
 })
 
 test('PostgreSQL: 112 entries scroll without repeats, hidden resources stay hidden', { skip: process.env.KB_TEST_PG !== '1' }, async () => {
@@ -78,6 +103,28 @@ test('PostgreSQL: 112 entries scroll without repeats, hidden resources stay hidd
     const search = await listBrowser(client, { id: owner }, { q: 'file-055', global: true })
     assert.equal(search.rows.length, 1)
     assert.equal(search.rows[0].name, 'file-055')
+
+    const parent = (await client.query(`insert into kb.folders(owner_id, name) values ($1, 'secret-parent') returning id`, [owner])).rows[0]
+    const child = (await client.query(`insert into kb.folders(owner_id, parent_id, name) values ($1, $2, 'shared-child') returning id`, [owner, parent.id])).rows[0]
+    const nestedFile = (await client.query(
+      `insert into kb.files(owner_id, folder_id, name, size, sha256, storage_key, created_by)
+       values ($1, $2, 'shared-nested.txt', 1, $3, 'test-browser-share', $1) returning id`,
+      [owner, parent.id, 'a'.repeat(64)]
+    )).rows[0]
+    const guest = owner + '_guest'
+    await client.query(`insert into kb.acl(folder_id, principal_type, principal_id, role, created_by) values ($1, 'user', $2, 'viewer', $3)`, [child.id, guest, owner])
+    await client.query(`insert into kb.acl(file_id, principal_type, principal_id, role, created_by) values ($1, 'user', $2, 'viewer', $3)`, [nestedFile.id, guest, owner])
+    const guestRoot = await listBrowser(client, { id: guest }, { limit: 50 })
+    const guestNames = guestRoot.rows.map(row => row.name)
+    assert.ok(guestNames.includes('shared-child'))
+    assert.ok(!guestNames.includes('secret-parent'))
+    const guestFiles = await listBrowser(client, { id: guest }, { limit: 50, cursor: guestRoot.nextCursor })
+    assert.ok(guestFiles.rows.some(row => row.name === 'shared-nested.txt'))
+    const ownerRoot = await listBrowser(client, { id: owner }, { limit: 200 })
+    assert.ok(ownerRoot.rows.some(row => row.name === 'secret-parent'))
+    assert.ok(!ownerRoot.rows.some(row => row.name === 'shared-child'))
+    const scopedChild = await listBrowser(client, { id: owner, scopeFolderIds: [child.id] }, { limit: 50 })
+    assert.deepEqual(scopedChild.rows.map(row => row.name), ['shared-child'])
   } finally {
     await client.query('rollback'); client.release(); await pool.end()
   }
