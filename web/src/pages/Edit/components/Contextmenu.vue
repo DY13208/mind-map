@@ -107,6 +107,16 @@
         <span class="name">复制给AI</span>
         <span class="desc">Ctrl + Alt + A</span>
       </div>
+      <button
+        v-if="canRunNodeCli"
+        type="button"
+        class="item runNodeCli"
+        data-testid="run-node-workbuddy-cli"
+        @click.stop="runNodeCli"
+      >
+        <MenuIcon name="spark" />
+        <span class="name">运行 · WorkBuddy CLI</span>
+      </button>
       <div class="item" data-testid="distill-node-skill" @click="distillNodeSkill">
         <MenuIcon name="clipboard" />
         <span class="name">蒸馏skill</span>
@@ -702,6 +712,12 @@ export default {
     isGeneralization() {
       return !!(this.node && this.node.isGeneralization)
     },
+    canRunNodeCli() {
+      // SOP 预览有独立的命令执行器，禅模式不挂载负责接收任务的编辑器工具栏。
+      return this.editable && !this.commandExecutor && !this.isZenMode &&
+        this.type === 'node' && !this.isGeneralization &&
+        this.selectedNodes.length === 1 && !!this.nodeUid(this.node)
+    },
     hasHyperlink() {
       return !!(this.node && this.node.getData && this.node.getData('hyperlink'))
     },
@@ -902,6 +918,18 @@ export default {
         } catch(e) { return this.$message.warning(e.message || '无法核验审批发布状态，请稍后重试') }
       }
       await this.copyAiInstruction(reference, '指令已复制，可粘贴给 AI 使用')
+    },
+
+    runNodeCli() {
+      if (this.submenuClickGate || !this.canRunNodeCli) return
+      // 菜单打开后可能发生协作更新，按右键目标重新取得节点，不能改跑当前选区。
+      const [node] = this.resolveLiveSelectedNodes()
+      this.hide()
+      if (!node || node.isGeneralization) {
+        this.$message.warning('节点已变更，请重新选择后运行')
+        return
+      }
+      this.$bus.$emit('run_node_workbuddy_cli', node)
     },
 
     async distillNodeSkill() {
@@ -1900,6 +1928,14 @@ export default {
   height: 1px;
   background: #eef0f3;
   margin: 4px 8px;
+}
+
+.runNodeCli {
+  width: 100%;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
 }
 
 .item {

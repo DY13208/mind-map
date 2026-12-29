@@ -7,8 +7,9 @@
  *   3. 缺什么数据单独列成「❗待补充数据」分支，一眼看到要补什么；
  *   4. 完整回答另存 .md 附件，运行产出的文件各建一个子节点并挂上附件。
  */
-import { uploadNodeAttachment } from './nodeAttachmentApi'
+import { maxAttachmentBytes, uploadNodeAttachment } from './nodeAttachmentApi'
 import { nodeUid } from './flowExpandPrompt'
+import { isDNode } from './mindmapRunPrompt'
 
 // —— 提炼上限：脑图要能一眼看完，细节留给附件 ——
 const POINT_LIMIT = 6
@@ -831,6 +832,102 @@ function fileFromText(name, text, type) {
   return new File([text], name, { type: type || 'text/markdown' })
 }
 
+function directAttachmentLabel(file) {
+  if (!file) return '运行结果.md'
+  // 节点可能启用了富文本。只展示文件基名，避免路径、标签和双向控制符改变标题。
+  const label = file.name.split(/[\\/]/).pop()
+    .replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '')
+    .replace(/&/g, '＆').replace(/</g, '＜').replace(/>/g, '＞')
+    .replace(/\s+/g, ' ').trim()
+  const chars = Array.from(label || '运行报告')
+  return chars.length > 48 ? chars.slice(0, 35).join('') + '…' + chars.slice(-12).join('') : chars.join('')
+}
+
+// CLI 在原 D 节点下追加一个文件节点。先上传，随后用一次结构命令写齐附件字段，
+// 避免留下空节点，也避免第二条绑定命令误用重绘前的节点实例。
+async function writeDirectAttachment(mindMap, roomKey, targetUid, markdown, direct) {
+  const { uid, check, file } = direct
+  if (!roomKey || !targetUid || !uid || uid === targetUid || typeof check !== 'function') {
+    throw new Error('缺少原导图或附件节点信息，无法挂载文件')
+  }
+  const parentNow = () => {
+    check()
+    if (mindMap.opt && mindMap.opt.readonly) throw new Error('当前导图只读，无法挂载附件')
+    const parent = resolveTargetNode(mindMap, targetUid)
+    if (!parent || parent.isGeneralization || parent.getData('uid') !== targetUid || !isDNode(parent)) {
+      throw new Error('原 D 节点已删除或类型已变化，未挂载附件')
+    }
+    return parent
+  }
+  // 折叠时 children 里可能没有渲染实例，真实数据仍在 nodeData.children 中。
+  const childData = parent => {
+    const children = parent.nodeData && parent.nodeData.children
+    const child = (children || []).find(item => item.data && item.data.uid === uid)
+    if (child) return child.data
+    const live = (parent.children || []).find(item => item.getData('uid') === uid)
+    if (!children && live) return live.nodeData.data
+    if (mindMap.renderer.findNodeByUid(uid)) throw new Error('附件节点已移动，未重复写入')
+    return null
+  }
+  const result = (data, expectedId) => {
+    if (!data || !data.attachmentId || !data.attachmentName ||
+        (expectedId && data.attachmentId !== expectedId)) {
+      throw new Error('附件节点未正确挂载或已被修改，请检查导图同步状态')
+    }
+    return {
+      title: data.text, nodeUid: uid, containerUid: targetUid, attachmentId: data.attachmentId,
+      nodes: expectedId ? 1 : 0, inlineNodes: false, missing: [], dropped: 0,
+      attachments: [{ name: data.attachmentName, kind: file ? 'artifact' : 'text', via: 'collab' }],
+      warnings: [],
+      // 重试可能只缺服务端确认。仍按同一个 uid 核实 ACK，绝不根据同名文件覆盖节点。
+      ensuredUids: [targetUid, uid], insertedUids: [uid]
+    }
+  }
+  let parent = parentNow()
+  const cooperate = mindMap.cooperate
+  if (cooperate && typeof cooperate.ensurePlacementParent === 'function') {
+    await cooperate.ensurePlacementParent(parent)
+    parent = parentNow()
+  }
+  const previous = childData(parent)
+  if (previous) return result(previous)
+
+  const text = String(markdown || '')
+  if (!file && !text.trim()) throw new Error('本次运行没有可挂载的内容')
+  const name = direct.fileName || '运行结果.md'
+  const output = file || fileFromText(name, text, 'text/markdown')
+  if (!(output instanceof File) || !output.size || output.size > maxAttachmentBytes()) {
+    throw new Error('运行文件为空、格式不正确或超出附件大小限制')
+  }
+  const response = await uploadNodeAttachment(roomKey, {
+    file: output, fileName: output.name, mimeType: output.type || 'application/octet-stream',
+    nodeUid: uid, sourceKind: 'attachment'
+  })
+  const saved = response && (response.attachment || (response.data && response.data.attachment))
+  if (!saved || !saved.id || (saved.roomKey && saved.roomKey !== roomKey)) {
+    throw new Error('未取得当前导图的附件 ID，文件未挂载')
+  }
+  parent = parentNow()
+  const existing = childData(parent)
+  if (existing) return result(existing, saved.id)
+  const data = {
+    uid, text: buildResultTitle() + ' · ' + directAttachmentLabel(file),
+    attachmentId: saved.id, attachmentUrl: '',
+    attachmentName: saved.fileName || output.name,
+    attachmentMimeType: saved.mimeType || output.type || 'application/octet-stream',
+    attachmentStatus: saved.status || 'ready', attachmentProgress: 100,
+    attachmentError: saved.errorMessage || '',
+    attachmentExtractedText: (text || saved.extractedText || '').slice(0, 12000).replace(/[\uD800-\uDBFF]$/, '')
+  }
+  mindMap.execCommand('INSERT_MULTI_CHILD_NODE', [parent], [{ data, children: [] }], { preserveView: true })
+  let landed = childData(parentNow())
+  if (!landed) {
+    await waitForInserted(mindMap, parent, [uid])
+    landed = childData(parentNow())
+  }
+  return result(landed, saved.id)
+}
+
 function fileFromBase64(name, base64, type) {
   const raw = atob(String(base64 || ''))
   const bytes = new Uint8Array(raw.length)
@@ -1163,6 +1260,7 @@ export function inspectJobResult({ mindMap, nodeUid: targetUid, nodeTitle = '' }
  *                                          —— 只在「一个产物都没扫到」时用来解释原因
  * @param {Function} payload.bridgeAttach 经桥接 MCP 挂附件的通道（可选；给了就优先用它）
  * @param {Function} payload.onProgress 进度文字回调
+ * @param {Object}   payload.directAttachment 本机 D 节点输出 { uid, fileName, check, file? }
  */
 export async function writeJobResultToMap({
   mindMap,
@@ -1175,12 +1273,16 @@ export async function writeJobResultToMap({
   artifactSkips,
   artifactDiag,
   bridgeAttach,
+  directAttachment,
   onProgress
 } = {}) {
   const say = text => {
     if (onProgress) onProgress(text)
   }
   if (!mindMap) throw new Error('导图还没准备好，稍后再试')
+  if (directAttachment) {
+    return writeDirectAttachment(mindMap, roomKey, targetUid, markdown, directAttachment)
+  }
   const readonly = readonlyReason(mindMap)
   if (readonly) throw new Error(readonly)
   const text = String(markdown || '').trim()

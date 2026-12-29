@@ -114,6 +114,23 @@ export function getCurrentUser() {
   return currentUser
 }
 
+// 长期信任只属于首次配对的账号。另一标签页可能已登出或换人，使用设备前重新确认会话。
+export async function verifyCliAccount(userId) {
+  const user = getCurrentUser()
+  if (!user || user.id == null) return false
+  if (String(user.id) !== userId) return false
+  try {
+    const response = await fetchWithTimeout(getAuthApiUrl('/api/auth/me'), {
+      credentials: 'include', cache: 'no-store', redirect: 'error', headers: { Accept: 'application/json' }
+    }, 8000)
+    if (!response.ok) return false
+    const data = await response.json()
+    return !!(data.authenticated && data.user && String(data.user.id) === userId)
+  } catch (err) {
+    return false
+  }
+}
+
 export function getLoginUrl() {
   const url = new URL(getAuthApiUrl('/api/auth/login'))
   url.searchParams.set('return_to', currentReturnTo())

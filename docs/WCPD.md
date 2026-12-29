@@ -115,7 +115,7 @@ flowchart TB
 | 文件知识库 | 先启动一次主站，按 [File KB 部署说明](file-kb/README.md) 初始化数据库角色和 schema，再配置 `KB_PGPASSWORD`、`FILE_KB_ENABLED=true` 并重新启动 |
 | 文档解析 | `DOCLING_URL` 可指向已有服务。主机名为 `docling-serve` 时启动器会拉起本地解析容器，首次加载模型可能较慢 |
 | 持久化浏览器 | `BROWSER_ENABLED=true` 时需要实际的 HTTPS 来源地址 `BROWSER_PUBLIC_ORIGIN` 或 `AUTH_APP_ORIGIN`。迁移时保留 `.secrets/browser.env`。详见 [浏览器工作区](browser-workspace.md) |
-| AI 工作台 | 主站启动后，脚本另行启动 LibreChat、单点登录及其依赖。用 `node integrations/librechat/manage.cjs status` 单独检查 |
+| AI 工作台 | LibreChat 默认关闭。设置 `LIBRECHAT_ENABLED=true` 后，启动脚本会在主站就绪后启动 LibreChat、单点登录及其依赖。也可在主站运行时用 `node integrations/librechat/manage.cjs up` 单独启动 |
 | MCP | 脑图 MCP、知识 MCP 和文件知识库 MCP 有各自的接口和授权范围。先查看站内接入页和 [MCP 说明](../MCP.md) |
 | 知识 MCP | `KNOWLEDGE_MCP_ENABLED` 默认开启。设为 `false` 后不启动 `knowledge-mcp`，接入配置不再包含 `wcpd-wiki`。直接 `docker compose up` 时同时设 `KNOWLEDGE_MCP_REPLICAS=0` |
 
@@ -139,6 +139,7 @@ docker compose exec -T app node -e "fetch('http://127.0.0.1:1234/api/health').th
 ### 4. 停止服务
 
 ```powershell
+# 仅在已启动 LibreChat 时执行下一行
 node integrations/librechat/manage.cjs stop
 .\Start-Docker.bat down
 ```

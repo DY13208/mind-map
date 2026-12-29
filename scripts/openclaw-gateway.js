@@ -614,6 +614,10 @@ function writeOpenclawRuntimeConfig({
   }
   const cogneeAppUrl = resolveCogneeAppUrl(process.env.COGNEE_APP_URL)
   if (cogneeAppUrl) config.cogneeAppUrl = cogneeAppUrl
+  if (process.env.WCPD_CLI_LAN_ORIGIN) {
+    config.workbuddyCliLanOrigin = process.env.WCPD_CLI_LAN_ORIGIN.trim()
+    config.workbuddyCliTlsHost = String(process.env.WCPD_CLI_TLS_HOST || '').trim()
+  }
   if (resolvedWikiBase) config.wikiBase = resolvedWikiBase
   fs.writeFileSync(
     file,

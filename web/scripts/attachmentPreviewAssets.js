@@ -9,8 +9,13 @@ module.exports = function prepareAttachmentPreviewAssets() {
   const pdf = path.dirname(require.resolve('pdfjs-dist/package.json'))
   fs.mkdirSync(dest, { recursive: true })
   for (const folder of ['cmaps', 'standard_fonts', 'wasm']) {
-    if (fs.existsSync(path.join(pdf, folder))) {
-      fs.cpSync(path.join(pdf, folder), path.join(dest, 'pdf', folder), { recursive: true })
+    const srcDir = path.join(pdf, folder)
+    if (fs.existsSync(srcDir)) {
+      const dstDir = path.join(dest, 'pdf', folder)
+      fs.mkdirSync(dstDir, { recursive: true })
+      for (const file of fs.readdirSync(srcDir)) {
+        fs.copyFileSync(path.join(srcDir, file), path.join(dstDir, file))
+      }
     }
   }
   fs.mkdirSync(path.join(dest, 'pdf'), { recursive: true })

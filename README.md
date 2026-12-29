@@ -52,9 +52,10 @@
 docker compose ps
 ```
 
-关闭终端后容器仍会运行。需要停站时，分别停止 AI 工作台与主站。
+关闭终端后容器仍会运行。LibreChat 默认不随主站启动。如需自动启动，在根目录 `.env` 中设置 `LIBRECHAT_ENABLED=true`。停站时，若已启动 LibreChat，先单独停止它。
 
 ```powershell
+# 仅在已启动 LibreChat 时执行下一行
 node integrations/librechat/manage.cjs stop
 .\Start-Docker.bat down
 ```

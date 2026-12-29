@@ -35,6 +35,10 @@ try {
   process.env.VUE_APP_BUILD_COMMIT = process.env.VUE_APP_BUILD_COMMIT || 'unknown'
 }
 process.env.VUE_APP_BUILD_TIME = new Date().toISOString()
+// 配置指令和随这个前端版本发布的本机脚本必须一致。
+process.env.VUE_APP_WCPD_CLI_SHA256 = require('crypto').createHash('sha256')
+  .update(fs.readFileSync(path.join(__dirname, 'public/tools/wcpd-local-cli.cjs')))
+  .digest('hex')
 const isDev = process.env.NODE_ENV === 'development'
 const isLibrary = process.env.NODE_ENV === 'library'
 const publicPath =
