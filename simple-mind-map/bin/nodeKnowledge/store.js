@@ -1122,7 +1122,9 @@ async function ingestBinaryRequest(db, roomKey, req, actor = {}) {
       createdBy: actor.id || '',
       forceExtract: meta.forceExtract,
       cleanupFile: true,
-      waitExtract: received.byteSize <= EXTRACT_WAIT_MAX_BYTES
+      waitExtract: actor.waitExtract != null
+        ? !!actor.waitExtract
+        : received.byteSize <= EXTRACT_WAIT_MAX_BYTES
     })
   } catch (err) {
     await binary.unlinkQuiet(received.filePath)

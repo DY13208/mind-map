@@ -59,6 +59,10 @@
     <NodeNoteSidebar v-if="mindMap" :mindMap="mindMap"></NodeNoteSidebar>
     <AiCreate v-if="mindMap && enableAi" :mindMap="mindMap"></AiCreate>
     <AiChat v-if="enableAi" :mind-map="mindMap"></AiChat>
+    <ModelingExpertFloat
+      v-if="mindMap && enableAi && showModelingExpert && !isZenMode"
+      :mind-map="mindMap"
+    ></ModelingExpertFloat>
     <NodeAutoExpand v-if="mindMap" :mindMap="mindMap"></NodeAutoExpand>
     <NodeAttachment v-if="mindMap" :mindMap="mindMap"></NodeAttachment>
     <NodeAttachmentPreview v-if="mindMap"></NodeAttachmentPreview>
@@ -176,6 +180,7 @@ import NodeImgPlacementToolbar from './NodeImgPlacementToolbar.vue'
 import NodeNoteSidebar from './NodeNoteSidebar.vue'
 import AiCreate from './AiCreate.vue'
 import AiChat from './AiChat.vue'
+import ModelingExpertFloat from './ModelingExpertFloat.vue'
 import NodeAutoExpand from './NodeAutoExpand.vue'
 import NodeAttachment from './NodeAttachment.vue'
 import NodeAttachmentPreview from './NodeAttachmentPreview.vue'
@@ -269,6 +274,7 @@ export default {
     NodeNoteSidebar,
     AiCreate,
     AiChat,
+    ModelingExpertFloat,
     NodeAutoExpand,
     NodeAttachment,
     NodeAttachmentPreview,
@@ -334,6 +340,7 @@ export default {
       extraTextOnExport: state => state.extraTextOnExport,
       isDragOutlineTreeNode: state => state.isDragOutlineTreeNode,
       enableAi: state => state.localConfig.enableAi,
+      showModelingExpert: state => state.localConfig.showModelingExpert,
       isDark: state => state.localConfig.isDark,
       extendThemeGroupList: state => state.extendThemeGroupList
     }),

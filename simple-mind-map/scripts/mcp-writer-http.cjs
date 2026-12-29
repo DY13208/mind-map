@@ -729,7 +729,9 @@ async function runContract(origin) {
     { op: 'update', node: batchAddedUid, text: 'must depend on prior failed op', depends_on: [3] }
   ]
   result = await call(owner, 'apply_nodes', { room_key: roomKey, operations: batchOps, operation_id: batchId, base_revision: beforeBatch })
-  data = assertToolOk('partial apply_nodes', result)
+  assert(!result.isError, `partial apply_nodes returned isError: ${result.rawText || JSON.stringify(result.data)}`, result.data)
+  data = result.data
+  assert(data && data.ok === false, 'partial apply_nodes must not report ok:true', data)
   assert(data.submissionPath === 'direct', 'eligible apply_nodes did not use Direct path', data)
   assert(data.outcome === 'partial' && data.count === 3 && data.failed === 2, 'batch did not return partial outcome/counts', data)
   assert(data.items && data.items[0].status === 'applied' && data.items[1].status === 'applied' && data.items[2].status === 'applied' && data.items[3].status === 'failed' && data.items[4].status === 'dependency_failed' && data.items[4].code === 'MCP_BATCH_DEPENDENCY_FAILED' && JSON.stringify(data.items[4].depends_on) === JSON.stringify([3]), 'batch per-item explicit dependency contract mismatch', data.items)
@@ -1198,11 +1200,13 @@ async function runFocusedContract() {
       ...bulkChildren
     ]
   }
+  const beforeReplace = await roomNodes(apiContainer.origin, ownerIdentity, ['root'])
   const replace = assertToolOk('replace_tree', await call(owner, 'replace_tree', {
     room_key: roomKey,
     title: 'Isolated full-map import contract',
     tree: importedTree,
-    confirm_sop_change: true
+    confirm_sop_change: true,
+    base_revision: Number(beforeReplace.version)
   }))
   const importedPage = await roomNodes(apiContainer.origin, ownerIdentity, ['root', 'deep-parent', 'legacy-path-target', 'bulk-0000'])
   assert(Number(importedPage.totalNodeCount || importedPage.nodeCount || importedPage.nodes.length) >= 4, 'replace_tree did not persist imported nodes', importedPage)

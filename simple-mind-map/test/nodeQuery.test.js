@@ -22,6 +22,7 @@ function testRequestRules() {
   assert.strictEqual(absolute.level_mode, 'absolute')
   assert.strictEqual(absolute.page_size, 800)
   assert.strictEqual(absolute.byte_limit, DEFAULT_BYTE_LIMIT)
+  assert.strictEqual(DEFAULT_BYTE_LIMIT, 64 * 1024)
 
   const relative = normalizeRequest({
     scope: 'level',
@@ -48,12 +49,26 @@ function testRequestRules() {
   )
   const summary = { scope: 'self', selector: { type: 'uid', value: 'n1' }, projection: 'summary' }
   assert.strictEqual(normalizeRequest(summary).attachment_content, 'metadata')
+  expectCode(() => normalizeRequest({ ...summary, projection: 'unknown' }), 'INVALID_QUERY')
   for (const options of [
-    { projection: 'unknown' },
     { include_write_hints: true },
     { include_subtree_token: true },
     { attachment_content: 'preview' }
-  ]) expectCode(() => normalizeRequest({ ...summary, ...options }), 'INVALID_QUERY')
+  ]) {
+    const upgraded = normalizeRequest({ ...summary, ...options })
+    assert.strictEqual(upgraded.projection, 'full')
+    assert.strictEqual(upgraded.projection_upgraded, true)
+  }
+  const batch = normalizeRequest({ scope: 'self', uids: ['n2', 'n1', 'n2'] })
+  assert.deepStrictEqual(batch.selector, { type: 'uids', match: 'exact', values: ['n2', 'n1'] })
+  const merged = normalizeRequest({
+    scope: 'self',
+    selector: { type: 'uid', value: 'n1' },
+    uids: ['n2', 'n1']
+  })
+  assert.deepStrictEqual(merged.selector.values, ['n1', 'n2'])
+  const alias = normalizeRequest({ scope: 'self', selector: { uids: ['n3'] } })
+  assert.deepStrictEqual(alias.selector.values, ['n3'])
 }
 
 function testCursorRoundtrip() {
@@ -84,6 +99,30 @@ function testLegacyFallbackScopes() {
     scope: 'level', level: 1, level_mode: 'absolute'
   })
   assert.deepStrictEqual(level.items.map(item => item.uid), ['other', 'target'])
+  const siblings = queryLegacyNodes(obj, 'legacy', 3, {
+    selector: { type: 'uid', value: 'target' }, scope: 'siblings'
+  })
+  assert.deepStrictEqual(siblings.items.map(item => item.uid), ['other', 'target'])
+  const batch = queryLegacyNodes(obj, 'legacy', 3, {
+    selector: { type: 'uids', values: ['detail', 'missing', 'other'] }, scope: 'self'
+  })
+  assert.deepStrictEqual(batch.items.map(item => item.uid), ['detail', 'other'])
+  assert.deepStrictEqual(batch.missing_uids, ['missing'])
+  const compat = queryLegacyNodes(obj, 'legacy', 3, {
+    scope: 'self',
+    selector: { type: 'uid', value: 'target' },
+    uids: ['detail', 'other']
+  })
+  assert.deepStrictEqual(compat.items.map(item => item.uid), ['target', 'detail', 'other'])
+  const fuzzy = queryLegacyNodes(obj, 'legacy', 3, {
+    selector: { type: 'name', value: '目', match: 'fuzzy' }, scope: 'self'
+  })
+  assert.strictEqual(fuzzy.match_status, 'candidates')
+  assert.deepStrictEqual(fuzzy.candidates.map(item => item.uid), ['target'])
+  expectCode(
+    () => normalizeRequest({ scope: 'children', selector: { type: 'uids', values: ['target'] } }),
+    'INVALID_QUERY'
+  )
 }
 
 function testLegacyWriteHints() {
@@ -327,6 +366,12 @@ async function testDatabaseWriteHintsAndFragments() {
 
   const withHintsDb = createFakeQueryDb(data)
   const withHints = await queryRoomNodes(withHintsDb, 'fake-db-room', { ...input, include_write_hints: true })
+  const upgraded = await queryRoomNodes(createFakeQueryDb(data), 'fake-db-room', {
+    ...input, projection: 'summary', include_write_hints: true
+  })
+  assert.strictEqual(upgraded.projection, undefined)
+  assert.deepStrictEqual(upgraded.items[0].write_hints.update.text, { uid: 'target', '__fv.text': 5 })
+  assert.ok(upgraded.warnings.some(warning => warning.includes('已改用 full')))
   assert.deepStrictEqual(withHints.items[0].write_hints.update, {
     text: { uid: 'target', '__fv.text': 5 },
     note: { uid: 'target', '__fv.note': 6 },
@@ -350,6 +395,91 @@ async function testDatabaseWriteHintsAndFragments() {
   assert.ok(Buffer.byteLength(JSON.stringify(next), 'utf8') <= next.byte_limit)
   assert.strictEqual(longDb.calls.length - callsBeforeNextFragment, callsBeforeNextFragment,
     'fragment continuation must not issue extra queries for write hints')
+}
+
+function createFakeFuzzyDb() {
+  const rows = [
+    { uid: 'root', parent_uid: null, search_name: '根', text: '根' },
+    { uid: 'jia', parent_uid: 'root', search_name: '甲方计划', text: '甲方计划' },
+    { uid: 'yi', parent_uid: 'root', search_name: '乙方', text: '乙方' }
+  ]
+  return {
+    async query(sql, params = []) {
+      const statement = String(sql).toLowerCase()
+      if (statement.includes('select version from rooms')) return { rows: [{ version: 3 }] }
+      if (statement.includes('search_name %')) return { rows: [] }
+      if (statement.includes('room_nodes_search_name_trgm_idx')) return { rows: [{ ready: true }] }
+      if (statement.includes('search_name like')) {
+        const needle = String(params[1] || '')
+        return {
+          rows: rows
+            .filter(row => row.search_name.includes(needle))
+            .map(row => ({ uid: row.uid, parent_uid: row.parent_uid, text: row.text, score: row.search_name === needle ? 1 : 0.6 }))
+        }
+      }
+      if (statement.includes('with recursive ancestors as')) {
+        return {
+          rows: params[1].map(uid => {
+            const row = rows.find(item => item.uid === uid)
+            return {
+              target_uid: uid,
+              path_parts: row && row.parent_uid ? ['根', row.text] : ['根'],
+              absolute_depth: row && row.parent_uid ? 1 : 0,
+              has_cycle: false
+            }
+          })
+        }
+      }
+      throw new Error(`Unexpected fake fuzzy query: ${statement}`)
+    }
+  }
+}
+
+async function testShortFuzzyContains() {
+  const { queryRoomNodes } = require('../bin/nodeQuery')
+  const page = await queryRoomNodes(createFakeFuzzyDb(), 'fake-fuzzy-room', {
+    selector: { type: 'name', value: '甲', match: 'fuzzy' },
+    scope: 'self'
+  })
+  assert.strictEqual(page.match_status, 'candidates')
+  assert.deepStrictEqual(page.candidates.map(item => item.uid), ['jia'])
+  assert.strictEqual(page.candidates[0].text, '甲方计划')
+}
+
+async function testMapRefSummaryAndOversizedMetadata() {
+  const { queryRoomNodes } = require('../bin/nodeQuery')
+  const input = { selector: { type: 'uid', value: 'target' }, scope: 'self' }
+  const uidMap = {}
+  for (let i = 0; i < 80; i++) uidMap['local-' + i] = 'peer-' + i + '-' + 'x'.repeat(40)
+  const summarized = await queryRoomNodes(
+    createFakeQueryDb({
+      text: '引用节点',
+      mapRef: { mapId: 'other-room', nodeId: 'peer-root', type: 'node', uidMap }
+    }),
+    'fake-db-room',
+    input
+  )
+  assert.deepStrictEqual(summarized.items[0].data.mapRef, {
+    mapId: 'other-room',
+    nodeId: 'peer-root',
+    type: 'node'
+  })
+  assert.ok(summarized.omitted_fields.includes('data.mapRef(summary)'))
+  assert.ok(!JSON.stringify(summarized).includes('peer-0-'))
+
+  const oversized = await queryRoomNodes(
+    createFakeQueryDb({
+      text: '大字段节点',
+      customBlob: 'Z'.repeat(120000)
+    }),
+    'fake-db-room',
+    { ...input, byte_limit: 4096 }
+  )
+  assert.strictEqual(oversized.items[0].uid, 'target')
+  assert.strictEqual(oversized.items[0].data.text, '大字段节点')
+  assert.strictEqual(oversized.items[0].metadata_omitted, true)
+  assert.ok(!Object.hasOwn(oversized.items[0].data, 'customBlob'))
+  assert.ok(oversized.warnings.some(warning => warning.includes('不要用相同参数重试')))
 }
 
 async function testAttachmentContentModes() {
@@ -422,5 +552,7 @@ testByteBudgetAcrossPages()
 testLegacySummary()
 testDatabaseWriteHintsAndFragments()
   .then(testAttachmentContentModes)
+  .then(testShortFuzzyContains)
+  .then(testMapRefSummaryAndOversizedMetadata)
   .then(testDatabaseSummary)
   .then(() => console.log('nodeQuery tests passed'))

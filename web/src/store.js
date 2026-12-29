@@ -28,6 +28,8 @@ const store = new Vuex.Store({
       appearanceMode: shellTheme.mode,
       // 是否开启AI功能
       enableAi: true,
+      // 画布上的可拖拽建模专家
+      showModelingExpert: false,
       // WorkBuddy 模型字段保留兼容旧本地配置；执行已统一走助理（OpenClaw）
       workbuddyModel: 'deepseek-v4-flash',
       aiBackend: 'openclaw',

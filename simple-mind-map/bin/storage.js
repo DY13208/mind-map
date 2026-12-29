@@ -1694,6 +1694,32 @@ async function initSchema() {
   throw lastErr
 }
 
+async function ensureSearchNameIndexes(pool) {
+  const existing = await pool.query(
+    `select indexname, indexdef from pg_indexes
+     where indexname in ('room_nodes_room_search_name_idx', 'room_nodes_parent_search_name_position_idx')`
+  )
+  const defs = new Map(existing.rows.map(row => [row.indexname, String(row.indexdef || '')]))
+  const needsRoom = !String(defs.get('room_nodes_room_search_name_idx') || '').includes('left(search_name')
+  const needsParent = !String(defs.get('room_nodes_parent_search_name_position_idx') || '').includes('left(search_name')
+  if (needsRoom && defs.has('room_nodes_room_search_name_idx')) {
+    await pool.query('drop index if exists room_nodes_room_search_name_idx')
+  }
+  if (needsParent && defs.has('room_nodes_parent_search_name_position_idx')) {
+    await pool.query('drop index if exists room_nodes_parent_search_name_position_idx')
+  }
+  await pool.query(`
+    create index if not exists room_nodes_room_search_name_idx
+    on room_nodes(room_key, left(search_name, 400))
+    where deleted_at is null
+  `)
+  await pool.query(`
+    create index if not exists room_nodes_parent_search_name_position_idx
+    on room_nodes(room_key, parent_uid, left(search_name, 400), position)
+    where deleted_at is null
+  `)
+}
+
 async function initSchemaOnce() {
   await pool.query(`
     create table if not exists rooms (
@@ -1801,16 +1827,7 @@ async function initSchemaOnce() {
     on room_nodes(room_key, parent_uid, position)
     where deleted_at is null
   `)
-  await pool.query(`
-    create index if not exists room_nodes_room_search_name_idx
-    on room_nodes(room_key, search_name)
-    where deleted_at is null
-  `)
-  await pool.query(`
-    create index if not exists room_nodes_parent_search_name_position_idx
-    on room_nodes(room_key, parent_uid, search_name, position)
-    where deleted_at is null
-  `)
+  await ensureSearchNameIndexes(pool)
   if (pgTrgmAvailable) {
     try {
       await pool.query(`

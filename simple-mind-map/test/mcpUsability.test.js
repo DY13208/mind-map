@@ -76,7 +76,7 @@ async function main() {
     const unknownReason = buildWriteGuidance({ code: 'MCP_DIRECT_UNAVAILABLE', details: { fallbackReason: 'secret-string' } })
     assert.ok(!JSON.stringify(unknownReason).includes('secret-string'))
     const shape = buildWriteGuidance({
-      code: 'MCP_DIRECT_UNAVAILABLE',
+      code: 'BAD_BATCH_REQUEST',
       details: {
         fallbackReason: 'direct_policy_unsupported',
         rejection: {
@@ -98,7 +98,7 @@ async function main() {
     assert.equal(channel.reason, 'capability_unavailable')
     assert.equal(channel.next_action, 'report_and_stop')
     const kept = sandbox.serialize(Object.assign(new Error('批量参数不合格：index 要写在操作上'), {
-      code: 'MCP_DIRECT_UNAVAILABLE',
+      code: 'BAD_BATCH_REQUEST',
       statusCode: 400,
       details: {
         fallbackReason: 'direct_policy_unsupported',
@@ -178,8 +178,10 @@ async function main() {
         if (url.pathname.includes('/receipt/')) return json(res, 200, receipt)
         if (url.pathname.includes('/all-failed/')) return json(res, 200, { ...receipt, outcome: 'all_failed', items: receipt.items.slice(1) })
         const fallbackReason = decodeURIComponent(url.pathname.split('/')[3])
-        const error = Object.assign(new Error('MCP Direct 批量写入不可用'), {
-          code: 'MCP_DIRECT_UNAVAILABLE', statusCode: fallbackReason === 'direct_policy_unsupported' ? 400 : 503,
+        const policyRejected = fallbackReason === 'direct_policy_unsupported'
+        const error = Object.assign(new Error(policyRejected ? '批量参数不合格' : 'MCP Direct 批量写入不可用'), {
+          code: policyRejected ? 'BAD_BATCH_REQUEST' : 'MCP_DIRECT_UNAVAILABLE',
+          statusCode: policyRejected ? 400 : 503,
           details: { fallbackReason, sql: 'must-not-leak', token: 'must-not-leak' }
         })
         const serialized = sandbox.serialize(error)
@@ -236,6 +238,8 @@ async function main() {
       assert.ok(update.inputSchema.properties.expected.additionalProperties)
       assert.match(update.inputSchema.properties.expected.description, /"__fv.text":12/)
       assert.match(initialized.instructions, /能力不可用时报告具体原因并停止/)
+      assert.ok(tools.tools.every(tool => !tool.inputSchema.$schema && tool.execution == null))
+      assert.ok(JSON.stringify(tools.tools.map(tool => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema }))).length < 45000)
     })
     const queryArgs = { room_key: 'test', scope: 'self', selector: { type: 'uid', value: 'node-1' } }
     const oldQuery = content(await call('query_nodes', queryArgs))
@@ -244,6 +248,13 @@ async function main() {
       assert.equal(oldQuery.items[0].write_hints, undefined)
       assert.equal(hinted.items[0].write_hints.update.text['__fv.text'], 12)
       assert.equal(requests.findLast(item => item.pathname.endsWith('/nodes/query')).body.include_write_hints, true)
+    })
+    const upgraded = content(await call('query_nodes', { ...queryArgs, projection: 'summary', include_write_hints: true }))
+    const batch = content(await call('query_nodes', { room_key: 'test', scope: 'self', uids: ['node-1'] }))
+    check('summary with write hints upgrades to full and top-level uids still read', () => {
+      assert.equal(upgraded.items[0].write_hints.update.text['__fv.text'], 12)
+      assert.ok(upgraded.warnings.some(warning => warning.includes('已改用 full')))
+      assert.equal(batch.items[0].uid, 'node-1')
     })
     const searchArgs = { room_key: 'test/folder', query: '计划 + 进度' }
     const fullSearch = await call('search_nodes', searchArgs)
@@ -283,7 +294,7 @@ async function main() {
     }
     check('query byte budget bounds each page; matching cursor reconstructs the original text', () => {
       const completeResult = content(fullQuery)
-      assert.equal(completeResult.byte_limit, 20480)
+      assert.equal(completeResult.byte_limit, 65536)
       assert.equal(completeResult.has_more, false)
       assert.equal(completeResult.items[0].data.text, longText)
       assert.equal(first.has_more, true)
@@ -305,8 +316,9 @@ async function main() {
       assert.equal(summary.resolved_target.path_truncated, true)
       assert.deepEqual(Object.keys(summary.items[0].data), ['text'])
       assert.ok(!summary.items[0].content_fragment)
-      assert.equal(unsafeSummary.isError, true)
-      assert.match(unsafeSummary.content[0].text, /projection=full/)
+      assert.equal(unsafeSummary.isError, undefined)
+      assert.equal(content(unsafeSummary).items[0].write_hints.update.text['__fv.text'], 12)
+      assert.ok(content(unsafeSummary).warnings.some(warning => warning.includes('已改用 full')))
       const fullBytes = Buffer.byteLength(fullQuery.content[0].text)
       const summaryBytes = Buffer.byteLength(summaryQuery.content[0].text)
       assert.ok(summaryBytes < fullBytes / 10)
@@ -350,13 +362,13 @@ async function main() {
       const before = requests.length
       const result = await call('apply_nodes', { room_key: reason, operations, base_revision: revision, operation_id: randomUUID() })
       check('HTTP to MCP preserves safe fallback: ' + reason, () => {
-        assert.equal(result.structuredContent.code, 'MCP_DIRECT_UNAVAILABLE')
+        assert.equal(result.structuredContent.code, reason === 'direct_policy_unsupported' ? 'BAD_BATCH_REQUEST' : 'MCP_DIRECT_UNAVAILABLE')
         assert.equal(result.structuredContent.statusCode, reason === 'direct_policy_unsupported' ? 400 : 503)
         assert.deepEqual(result.structuredContent.details, { fallbackReason: reason })
         assert.equal(result.structuredContent.outcome, 'rejected')
         assert.equal(result.structuredContent.outcomeUnknown, false)
         assert.equal(result.structuredContent.writeSubmitted, true)
-        assert.match(result.content[0].text, new RegExp(reason))
+        assert.match(result.content[0].text, reason === 'direct_policy_unsupported' ? /批量参数不合格|direct_policy_unsupported/ : new RegExp(reason))
         assert.equal(result.structuredContent.guidance.auto_retry_allowed, false)
         assert.ok(!JSON.stringify(result).includes('must-not-leak'))
         assert.equal(requests.slice(before).filter(item => item.pathname.endsWith('/operations')).length, 1)
@@ -368,9 +380,10 @@ async function main() {
     const repeated = content(await call('apply_nodes', { ...batchArgs, room_key: 'receipt' }))
     check('partial receipts decorate only failed items without mutating source', () => {
       assert.equal(partial.outcome, 'partial')
+      assert.equal(partial.ok, false)
       assert.deepEqual(partial.items[0], receipt.items[0])
       assert.deepEqual(partial.items[2], receipt.items[2])
-      assert.equal(partial.items[1].guidance.next_action, 'report_and_wait')
+      assert.equal(partial.items[1].guidance.next_action, 'read_then_resubmit_once')
       assert.equal(receipt.items[1].guidance, undefined)
       assert.deepEqual(repeated, partial)
     })
@@ -378,6 +391,7 @@ async function main() {
     check('all_failed stays an error with original outcome', () => {
       assert.equal(allFailed.isError, true)
       assert.equal(allFailed.structuredContent.outcome, 'all_failed')
+      assert.equal(allFailed.structuredContent.code, 'PRECONDITION_REQUIRED')
       assert.equal(allFailed.structuredContent.items[0].guidance.auto_retry_allowed, false)
     })
     const reads = content(await call('query_nodes', queryArgs))

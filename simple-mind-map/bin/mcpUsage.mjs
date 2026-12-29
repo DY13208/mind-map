@@ -31,6 +31,42 @@ function errorMessage(result, thrown) {
   return String(raw || '').slice(0, 1000)
 }
 
+function summarizeArgs(args) {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return undefined
+  const out = {}
+  if (typeof args.scope === 'string') out.scope = args.scope.slice(0, 40)
+  if (typeof args.projection === 'string') out.projection = args.projection.slice(0, 20)
+  if (args.include_write_hints != null) out.include_write_hints = args.include_write_hints === true
+  if (args.include_subtree_token != null) out.include_subtree_token = args.include_subtree_token === true
+  if (Number.isFinite(Number(args.byte_limit))) out.byte_limit = Number(args.byte_limit)
+  if (typeof args.node === 'string') out.node = args.node.slice(0, 80)
+  if (args.selector && typeof args.selector === 'object') {
+    const selector = args.selector
+    if (typeof selector.type === 'string') out.selector_type = selector.type.slice(0, 20)
+    if (typeof selector.match === 'string') out.selector_match = selector.match.slice(0, 20)
+    if (selector.type === 'uid' && typeof selector.value === 'string') out.selector_value = selector.value.slice(0, 80)
+    if (selector.type === 'uids') out.uid_count = Array.isArray(selector.values) ? selector.values.length : 0
+    if (selector.type === 'name' && typeof selector.value === 'string') out.name_length = selector.value.length
+    if (selector.type === 'path') out.path_length = Array.isArray(selector.segments) ? selector.segments.length : 0
+  }
+  if (Array.isArray(args.operations)) {
+    out.op_count = args.operations.length
+    out.ops = args.operations.slice(0, 8).map(item => item && typeof item.op === 'string' ? item.op : '')
+  }
+  if (args.expected && typeof args.expected === 'object' && !Array.isArray(args.expected)) {
+    out.expected_keys = Object.keys(args.expected).slice(0, 12)
+  }
+  if (typeof args.file_path === 'string') {
+    out.file_path_kind = /^[A-Za-z]:[\\/]/.test(args.file_path)
+      ? 'windows'
+      : args.file_path.startsWith('/') ? 'unix' : 'other'
+  }
+  if (args.content_base64) out.has_content_base64 = true
+  if (args.source_url) out.has_source_url = true
+  if (args.upload_id) out.has_upload_id = true
+  return Object.keys(out).length ? out : undefined
+}
+
 export function installMcpUsage(server, send, { clock = Date.now, schedule = setTimeout, onError } = {}) {
   const register = server.tool.bind(server)
   const queue = []
@@ -72,7 +108,8 @@ export function installMcpUsage(server, send, { clock = Date.now, schedule = set
         if (outcome === 'error' && onError) {
           try {
             onError({ tool, code: errorCode, message: errorMessage(result, thrown),
-              roomKey: typeof room === 'string' ? room : '', durationMs: Math.max(0, clock() - start) })
+              roomKey: typeof room === 'string' ? room : '', durationMs: Math.max(0, clock() - start),
+              ...(summarizeArgs(input[0]) ? { args: summarizeArgs(input[0]) } : {}) })
           } catch (_) {}
         }
         if (queue.length < 1000) {

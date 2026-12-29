@@ -182,12 +182,48 @@ export async function checkLibreChatHealth() {
   }
 }
 
+export const LIBRECHAT_MODELS = [
+  { id: 'deepseek-v4-pro', name: 'V4 Pro' },
+  { id: 'deepseek-flash', name: 'Flash' }
+]
+
+export const LIBRECHAT_EFFORTS = [
+  { id: 'low', name: '低' },
+  { id: 'high', name: '高' },
+  { id: 'max', name: '最高' }
+]
+
+function normalizeModelList(payload) {
+  const raw = payload && (payload.DeepSeek || payload.deepseek || payload.models || payload)
+  const ids = Array.isArray(raw)
+    ? raw.map(item => (typeof item === 'string' ? item : item && (item.id || item.name))).filter(Boolean)
+    : []
+  const known = LIBRECHAT_MODELS.filter(item => ids.indexOf(item.id) !== -1)
+  return known.length ? known : LIBRECHAT_MODELS.slice()
+}
+
+export async function listLibreChatModels() {
+  try {
+    const token = await bearer()
+    const response = await fetch('/ai-workspace/api/models', {
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: { Authorization: 'Bearer ' + token, 'X-Requested-With': 'XMLHttpRequest' }
+    })
+    if (!response.ok) return LIBRECHAT_MODELS.slice()
+    return normalizeModelList(await response.json().catch(() => ({})))
+  } catch (_) {
+    return LIBRECHAT_MODELS.slice()
+  }
+}
+
 export async function streamLibreChat({
   messages,
   conversationId,
   parentMessageId,
   agentId,
   model,
+  reasoningEffort,
   signal,
   onDelta,
   onEvent
@@ -219,6 +255,10 @@ export async function streamLibreChat({
         ? { agent_id: String(agentId).trim() }
         : { endpointType: 'custom' }),
       model: model || (useAgent ? 'deepseek-v4-pro' : 'deepseek-flash'),
+      reasoning_effort: reasoningEffort || 'high',
+      model_parameters: {
+        reasoning_effort: reasoningEffort || 'high'
+      },
       generationProtocolVersion: 2,
       clientTimestamp: new Date().toISOString()
     })

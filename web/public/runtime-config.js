@@ -4,6 +4,5 @@ window.__MIND_MAP_RUNTIME__ = {
   "collabPort": 1234,
   "aiPort": 3456,
   "mcpPort": 3847,
-  "workbuddyJobHub": "",
-  "cogneeAppUrl": "https://ai.stillgroup.net:3030"
+  "workbuddyJobHub": ""
 }

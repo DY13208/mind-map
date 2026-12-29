@@ -7398,8 +7398,8 @@ body.isDark .dockMenuPopper.el-popover[x-placement^='right'] .popper__arrow::aft
 }
 
 .navExtraPopper.el-popover {
-  max-height: calc(100vh - 96px);
-  overflow: auto;
+  max-height: min(560px, calc(100vh - 128px));
+  overflow: visible;
 }
 
 body.isDark .navExtraPopper .el-input__inner {

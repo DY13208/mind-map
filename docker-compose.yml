@@ -104,6 +104,9 @@ services:
       MIND_MAP_API: "http://127.0.0.1:1234"
       # MCP 直传票据的公开基地址（不带 /mcp）：create_upload_ticket / create_approval_upload_ticket 返回的 upload_url 由它拼出，空则只返 upload_path
       MCP_PUBLIC_BASE_URL: ${MCP_PUBLIC_BASE_URL:-}
+      MCP_TOOLSETS: ${MCP_TOOLSETS:-}
+      MCP_SESSION_IDLE_MS: ${MCP_SESSION_IDLE_MS:-}
+      MCP_SESSION_MAX: ${MCP_SESSION_MAX:-}
       # LibreChat presents the signed-in user's OpenID access token. This
       # internal endpoint returns that person's id. It is not a shared key.
       OIDC_MCP_RESOLVE_URL: http://librechat-sso:3090/internal/access-token

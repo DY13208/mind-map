@@ -1,11 +1,13 @@
 const crypto = require('crypto')
 const { stripHtml } = require('./mindDoc')
-const { subtreeToken: makeSubtreeToken, readSubtreeRows } = require('./subtreeToken')
+const { subtreeToken: makeSubtreeToken, readSubtreeRows, readSubtreeRowsForRoots, subtreeTokensFromRows } = require('./subtreeToken')
 const { buildNodeWriteHints } = require('./mcpWriteGuidance')
 
 const DEFAULT_PAGE_SIZE = 800
 const MAX_PAGE_SIZE = 5000
-const DEFAULT_BYTE_LIMIT = 20 * 1024
+const DEFAULT_BYTE_LIMIT = 64 * 1024
+const MAX_BYTE_LIMIT = 96 * 1024
+const MAX_UID_BATCH = 50
 const QUERY_TIMEOUT_MS = 20000
 const MAX_CANDIDATES = 200
 const RESPONSE_CURSOR_RESERVE_BYTES = 768
@@ -34,6 +36,14 @@ function normalizeName(value) {
     .replace(/\s+/g, ' ')
     .trim()
     .toLowerCase()
+}
+
+function likeContains(value) {
+  return String(value || '').replace(/[\\%_]/g, ch => '\\' + ch)
+}
+
+function shortFuzzyName(name) {
+  return Array.from(String(name || '')).length <= 2
 }
 
 function compactPathLabel(value) {
@@ -131,10 +141,63 @@ function positiveInt(value, fallback, max) {
   return n
 }
 
-function normalizeRequest(input = {}) {
+function uidList(value) {
+  if (!Array.isArray(value)) return []
+  const unique = []
+  for (const item of value) {
+    const uid = String(item || '').trim()
+    if (uid && !unique.includes(uid)) unique.push(uid)
+  }
+  return unique
+}
+
+function coerceQueryInput(input = {}) {
+  const next = { ...input }
+  let selector = next.selector
+  if (selector && typeof selector === 'object' && !Array.isArray(selector)) {
+    selector = { ...selector }
+    if (!Array.isArray(selector.values) && Array.isArray(selector.uids)) selector.values = selector.uids
+    if (!selector.type && Array.isArray(selector.values) && selector.values.length) selector.type = 'uids'
+    delete selector.uids
+  }
+  const topUids = uidList(next.uids)
+  delete next.uids
+  if (topUids.length) {
+    const type = selector && typeof selector === 'object' ? String(selector.type || '') : ''
+    if (selector && type && type !== 'uid' && type !== 'uids') {
+      throw queryError('uids 不能与名称或路径 selector 同时使用；多个 UID 请用 selector.type=uids', 'INVALID_QUERY')
+    }
+    const values = uidList([
+      ...(type === 'uid' && selector.value ? [selector.value] : []),
+      ...(type === 'uids' ? selector.values || [] : []),
+      ...topUids
+    ])
+    selector = { type: 'uids', values }
+    if (next.scope && next.scope !== 'self') {
+      throw queryError('多个 UID 读取只支持 scope=self', 'INVALID_QUERY')
+    }
+    next.scope = 'self'
+  }
+  next.selector = selector
+  return next
+}
+
+function withProjectionUpgradeWarning(result, request) {
+  if (!result || !request || !request.projection_upgraded) return result
+  return {
+    ...result,
+    warnings: [
+      'projection=summary 不能返回写入条件、子树校验值或附件预览，已改用 full。',
+      ...(Array.isArray(result.warnings) ? result.warnings : [])
+    ]
+  }
+}
+
+function normalizeRequest(rawInput = {}) {
+  const input = coerceQueryInput(rawInput)
   const scope = String(input.scope || 'self')
-  if (!['self', 'children', 'subtree', 'path', 'level'].includes(scope)) {
-    throw queryError('scope 仅支持 self、children、subtree、path 或 level', 'INVALID_QUERY')
+  if (!['self', 'children', 'siblings', 'subtree', 'path', 'level'].includes(scope)) {
+    throw queryError('scope 仅支持 self、children、siblings、subtree、path 或 level', 'INVALID_QUERY')
   }
   const levelMode = String(input.level_mode || 'absolute')
   if (!['absolute', 'relative'].includes(levelMode)) {
@@ -144,9 +207,9 @@ function normalizeRequest(input = {}) {
   if (!pageSize) throw queryError('page_size 必须大于 0', 'INVALID_QUERY')
   const byteLimit = input.byte_limit == null
     ? DEFAULT_BYTE_LIMIT
-    : positiveInt(input.byte_limit, DEFAULT_BYTE_LIMIT, DEFAULT_BYTE_LIMIT)
+    : positiveInt(input.byte_limit, DEFAULT_BYTE_LIMIT, MAX_BYTE_LIMIT)
   if (!byteLimit) throw queryError('byte_limit 必须大于 0', 'INVALID_QUERY')
-  const projection = input.projection == null ? 'full' : input.projection
+  let projection = input.projection == null ? 'full' : input.projection
   if (projection !== 'full' && projection !== 'summary') {
     throw queryError('projection 仅支持 full 或 summary', 'INVALID_QUERY')
   }
@@ -176,9 +239,9 @@ function normalizeRequest(input = {}) {
   if (input.include_subtree_token != null && typeof input.include_subtree_token !== 'boolean') {
     throw queryError('include_subtree_token 必须是布尔值', 'INVALID_QUERY')
   }
-  if (includeSubtreeToken && (scope !== 'self' || !selector || selector.type !== 'uid')) {
+  if (includeSubtreeToken && (scope !== 'self' || !selector || !['uid', 'uids'].includes(selector.type))) {
     throw queryError(
-      'include_subtree_token 仅支持 scope=self 且显式 UID selector',
+      'include_subtree_token 仅支持 scope=self 且 selector.type 为 uid 或 uids',
       'INVALID_QUERY'
     )
   }
@@ -187,14 +250,16 @@ function normalizeRequest(input = {}) {
   if (input.include_write_hints != null && typeof input.include_write_hints !== 'boolean') {
     throw queryError('include_write_hints 必须是布尔值', 'INVALID_QUERY')
   }
+  let projectionUpgraded = false
   if (projection === 'summary' && (includeWriteHints || includeSubtreeToken || attachmentContent === 'preview')) {
-    throw queryError('写入条件、子树校验值和附件正文预览需要使用 projection=full', 'INVALID_QUERY')
+    projection = 'full'
+    projectionUpgraded = true
   }
 
   if (selector) {
     const type = String(selector.type || '')
-    if (!['uid', 'name', 'path'].includes(type)) {
-      throw queryError('selector.type 仅支持 uid、name 或 path', 'INVALID_SELECTOR')
+    if (!['uid', 'uids', 'name', 'path'].includes(type)) {
+      throw queryError('selector.type 仅支持 uid、uids、name 或 path', 'INVALID_SELECTOR')
     }
     const match = String(selector.match || 'exact')
     if (!['exact', 'fuzzy'].includes(match)) {
@@ -203,7 +268,23 @@ function normalizeRequest(input = {}) {
     if (type !== 'name' && match !== 'exact') {
       throw queryError('只有名称选择器支持 fuzzy 匹配', 'INVALID_SELECTOR')
     }
-    if (type === 'path') {
+    if (type === 'uids') {
+      if (scope !== 'self') {
+        throw queryError('selector.type=uids 只支持 scope=self', 'INVALID_QUERY')
+      }
+      const values = Array.isArray(selector.values) ? selector.values : []
+      const unique = []
+      for (const item of values) {
+        const uid = String(item || '').trim()
+        if (!uid) throw queryError('selector.values 不能包含空 UID', 'INVALID_SELECTOR')
+        if (!unique.includes(uid)) unique.push(uid)
+      }
+      if (!unique.length) throw queryError('selector.values 至少提供一个 UID', 'INVALID_SELECTOR')
+      if (unique.length > MAX_UID_BATCH) {
+        throw queryError(`一次最多读取 ${MAX_UID_BATCH} 个 UID`, 'INVALID_SELECTOR')
+      }
+      selector = { type, match: 'exact', values: unique }
+    } else if (type === 'path') {
       if (!Array.isArray(selector.segments) || !selector.segments.length || selector.segments.some(item => !normalizeName(item))) {
         throw queryError('路径 selector 必须提供非空 segments 数组', 'INVALID_SELECTOR')
       }
@@ -226,7 +307,8 @@ function normalizeRequest(input = {}) {
     attachment_content: attachmentContent,
     cursor: input.cursor ? String(input.cursor) : null,
     include_subtree_token: includeSubtreeToken,
-    include_write_hints: includeWriteHints
+    include_write_hints: includeWriteHints,
+    projection_upgraded: projectionUpgraded
   }
 }
 
@@ -355,6 +437,14 @@ async function resolveSelector(db, roomKey, selector, request) {
     // The next read resolves the path and checks that this UID is live.
     return { uid: selector.value }
   }
+  if (selector.type === 'uids') {
+    const rows = await nodeRows(db, roomKey, selector.values, request)
+    const found = new Set(rows.map(row => String(row.uid)))
+    const uids = selector.values.filter(uid => found.has(uid))
+    const missing = selector.values.filter(uid => !found.has(uid))
+    if (!uids.length) throw queryError('节点不存在', 'NODE_NOT_FOUND', 404)
+    return { uid: uids[0], uids, missing }
+  }
   if (selector.type === 'path') {
     const parts = selector.segments.map(normalizeName)
     const res = await db.query(
@@ -398,37 +488,53 @@ async function resolveSelector(db, roomKey, selector, request) {
   const name = normalizeName(selector.value)
   if (!name) throw queryError('节点名称不能为空', 'INVALID_SELECTOR')
   if (selector.match === 'fuzzy') {
-    // Never allow the similarity predicate to degrade to an unbounded scan.
-    // The index is intentionally checked by name because a partially applied
-    // migration may have installed the extension but not the GIN index.
-    const index = await db.query(
-      `select coalesce(i.indisvalid, false) as ready
-       from pg_class c
-       left join pg_index i on i.indexrelid = c.oid
-       where c.oid = to_regclass('room_nodes_search_name_trgm_idx')`
-    )
-    if (!index.rows[0] || !index.rows[0].ready) {
-      throw queryError('模糊检索索引不可用，请先执行 003_node_query.sql', 'SEARCH_INDEX_UNAVAILABLE', 503)
-    }
-    let result
-    try {
-      result = await db.query(
-        `select uid, parent_uid, data->>'text' as text, similarity(search_name, $2) as score
-         from room_nodes
-         where room_key = $1 and deleted_at is null and search_name % $2
-         order by score desc, uid
-         limit $3`,
-        [roomKey, name, MAX_CANDIDATES]
+    // pg_trgm similarity misses 1-2 character queries, especially Chinese.
+    // Short names and empty similarity results fall back to room-scoped contains.
+    let rows = []
+    if (!shortFuzzyName(name)) {
+      const index = await db.query(
+        `select coalesce(i.indisvalid, false) as ready
+         from pg_class c
+         left join pg_index i on i.indexrelid = c.oid
+         where c.oid = to_regclass('room_nodes_search_name_trgm_idx')`
       )
-    } catch (err) {
-      if (err && (err.code === '42883' || err.code === '42704' || err.code === '42703')) {
-        throw queryError('模糊检索索引不可用，请先执行 003_node_query.sql', 'SEARCH_INDEX_UNAVAILABLE', 503)
+      if (index.rows[0] && index.rows[0].ready) {
+        try {
+          const result = await db.query(
+            `select uid, parent_uid, data->>'text' as text, similarity(search_name, $2) as score
+             from room_nodes
+             where room_key = $1 and deleted_at is null and search_name % $2
+             order by score desc, uid
+             limit $3`,
+            [roomKey, name, MAX_CANDIDATES]
+          )
+          rows = result.rows
+        } catch (err) {
+          if (!(err && (err.code === '42883' || err.code === '42704' || err.code === '42703'))) throw err
+        }
       }
-      throw err
     }
-    const candidates = (await candidateDetails(db, roomKey, result.rows, request)).map((item, index) => ({
+    if (!rows.length) {
+      const needle = likeContains(name)
+      const result = await db.query(
+        `select uid, parent_uid, data->>'text' as text,
+                case
+                  when search_name = $2 then 1
+                  when search_name like $4 escape '\\' then 0.9
+                  else 0.6
+                end as score
+         from room_nodes
+         where room_key = $1 and deleted_at is null
+           and search_name like $3 escape '\\'
+         order by score desc, uid
+         limit $5`,
+        [roomKey, name, '%' + needle + '%', needle + '%', MAX_CANDIDATES]
+      )
+      rows = result.rows
+    }
+    const candidates = (await candidateDetails(db, roomKey, rows, request)).map((item, index) => ({
         ...item,
-        score: Number(result.rows[index].score || 0)
+        score: Number(rows[index].score || 0)
       }))
     const bounded = boundedCandidates(candidates, byteLimit)
     return { candidates: bounded.candidates, candidatesTruncated: bounded.truncated }
@@ -439,7 +545,9 @@ async function resolveSelector(db, roomKey, selector, request) {
     res = await db.query(
       `select uid, parent_uid, data->>'text' as text
        from room_nodes
-       where room_key = $1 and deleted_at is null and search_name = $2
+       where room_key = $1 and deleted_at is null
+         and left(search_name, 400) = left($2, 400)
+         and search_name = $2
        order by uid
        limit $3`,
       [roomKey, name, MAX_CANDIDATES + 1]
@@ -477,6 +585,27 @@ async function selectScopeRows(db, roomKey, targetUid, request, offset) {
        where room_key = $1 and parent_uid = $2 and deleted_at is null
        order by position, uid offset $3 limit $4`,
       [roomKey, targetUid, offset, limit]
+    )
+    return res.rows
+  }
+  if (request.scope === 'siblings') {
+    const self = await db.query(
+      `select parent_uid, is_root from room_nodes
+       where room_key = $1 and uid = $2 and deleted_at is null`,
+      [roomKey, targetUid]
+    )
+    if (!self.rows.length) throw queryError('节点不存在', 'NODE_NOT_FOUND', 404)
+    const parentUid = self.rows[0].parent_uid
+    if (!parentUid || self.rows[0].is_root) {
+      if (offset > 0) return []
+      return nodeRows(db, roomKey, [targetUid], request).then(rows => rows.map(row => ({ ...row, relative_depth: 0 })))
+    }
+    const res = await db.query(
+      `select uid, parent_uid, position, ${queryDataColumn(request)}, is_root, node_version, 0::int as relative_depth
+       from room_nodes
+       where room_key = $1 and parent_uid = $2 and deleted_at is null
+       order by position, uid offset $3 limit $4`,
+      [roomKey, parentUid, offset, limit]
     )
     return res.rows
   }
@@ -542,6 +671,21 @@ function cloneData(data) {
   return JSON.parse(JSON.stringify(data && typeof data === 'object' ? data : {}))
 }
 
+function summarizeMapRef(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value
+  const out = {}
+  const mapId = value.mapId || value.map_id || value.room_key
+  if (mapId) out.mapId = String(mapId)
+  const nodeId = value.nodeId || value.node_id || value.uid
+  if (nodeId) out.nodeId = String(nodeId)
+  if (value.type) out.type = String(value.type)
+  const syncMode = value.syncMode || value.sync_mode
+  if (syncMode) out.syncMode = String(syncMode)
+  const mirrorRootUid = value.mirrorRootUid || value.mirror_root_uid
+  if (mirrorRootUid) out.mirrorRootUid = String(mirrorRootUid)
+  return out
+}
+
 function cleanData(data, omitted, request) {
   let projected = data
   if (
@@ -561,7 +705,35 @@ function cleanData(data, omitted, request) {
     next.image = null
     omitted.add('data.image(base64)')
   }
+  if (next.mapRef != null) {
+    const summarized = summarizeMapRef(next.mapRef)
+    if (jsonBytes(next.mapRef) > jsonBytes(summarized) + 32) {
+      next.mapRef = summarized
+      omitted.add('data.mapRef(summary)')
+    }
+  }
   return next
+}
+
+function degradeOversizedItem(item, omitted) {
+  const text = item && item.data && typeof item.data.text === 'string' ? item.data.text : ''
+  const title = summaryTitle(stripHtml(text), SUMMARY_TITLE_BYTES)
+  omitted.add('data.*(except text)')
+  return {
+    ...item,
+    data: { text: title.text },
+    text_truncated: title.text_truncated,
+    metadata_omitted: true
+  }
+}
+
+function fragmentOrDegrade(item, state, byteLimit, omitted) {
+  try {
+    return { fragmented: fragmentItem(item, state, byteLimit, omitted) }
+  } catch (err) {
+    if (!err || err.code !== 'NODE_TOO_LARGE') throw err
+    return { degraded: degradeOversizedItem(item, omitted) }
+  }
 }
 
 function itemFromRow(row, pathInfo, targetDepth, omitted, request) {
@@ -700,6 +872,10 @@ function summaryBudgetError() {
 
 async function queryRoomNodes(db, roomKey, input) {
   const request = normalizeRequest(input)
+  return withProjectionUpgradeWarning(await queryRoomNodesWithRequest(db, roomKey, request), request)
+}
+
+async function queryRoomNodesWithRequest(db, roomKey, request) {
   const fingerprint = queryFingerprintForRequest(request)
   const cursor = queryCursor(request, fingerprint)
 
@@ -735,7 +911,15 @@ async function queryRoomNodes(db, roomKey, input) {
     if (!targetInfo) throw queryError('节点不存在', 'NODE_NOT_FOUND', 404)
     const target = { uid: targetUid, ...projectedPath(targetInfo.path, request) }
     let targetSubtreeToken = null
-    if (request.include_subtree_token) {
+    const batchUids = resolved.uids || null
+    let subtreeTokens = null
+    if (request.include_subtree_token && batchUids) {
+      const tokenRows = await readSubtreeRowsForRoots(client, roomKey, batchUids)
+      if (tokenRows.some(row => row.cycle || row.cycle === 't')) {
+        throw queryError('导图节点关系存在循环，无法安全计算子树校验值', 'NODE_GRAPH_CYCLE', 409)
+      }
+      subtreeTokens = subtreeTokensFromRows(tokenRows, batchUids)
+    } else if (request.include_subtree_token) {
       const tokenRows = await readSubtreeRows(client, roomKey, targetUid)
       if (!tokenRows.length) throw queryError('节点不存在', 'NODE_NOT_FOUND', 404)
       if (tokenRows.some(row => row.cycle)) {
@@ -748,8 +932,27 @@ async function queryRoomNodes(db, roomKey, input) {
     const omitted = new Set([request.projection === 'summary' ? SUMMARY_OMITTED_FIELD : 'data.imgMap'])
     if (cursor && cursor.fragment) {
       const item = await itemForFragment(client, roomKey, cursor.fragment, targetUid, targetInfo, omitted, request)
-      if (targetSubtreeToken && item.uid === targetUid) item.subtree_token = targetSubtreeToken
-      const fragmented = fragmentItem(item, cursor.fragment, request.byte_limit, omitted)
+      if (subtreeTokens && subtreeTokens.get(item.uid)) item.subtree_token = subtreeTokens.get(item.uid)
+      else if (targetSubtreeToken && item.uid === targetUid) item.subtree_token = targetSubtreeToken
+      const packed = fragmentOrDegrade(item, cursor.fragment, request.byte_limit, omitted)
+      if (packed.degraded) {
+        return {
+          room_key: roomKey,
+          version,
+          resolved_target: target,
+          scope: request.scope,
+          items: [packed.degraded],
+          has_more: false,
+          next_cursor: null,
+          byte_limit: request.byte_limit,
+          omitted_fields: Array.from(omitted),
+          warnings: [
+            '节点元数据超过输出预算，已省略大字段，仅返回标题和标识。不要用相同参数重试。',
+            ...writeHintWarnings([packed.degraded])
+          ]
+        }
+      }
+      const fragmented = packed.fragmented
       const nextCursor = fragmented.nextFragment
         ? cursorFor(fingerprint, version, offset, fragmented.nextFragment)
         : cursorFor(fingerprint, version, Number(cursor.fragment.after_offset || offset), null)
@@ -770,7 +973,12 @@ async function queryRoomNodes(db, roomKey, input) {
       }
     }
 
-    const rows = await selectScopeRows(client, roomKey, targetUid, request, offset)
+    const rows = batchUids
+      ? (offset > 0 ? [] : await nodeRows(client, roomKey, batchUids, request).then(found => {
+        const byUid = new Map(found.map(row => [String(row.uid), row]))
+        return batchUids.map(uid => byUid.get(uid)).filter(Boolean).map(row => ({ ...row, relative_depth: 0 }))
+      }))
+      : await selectScopeRows(client, roomKey, targetUid, request, offset)
     const hasSqlMore = rows.length > request.page_size
     const pageRows = rows.slice(0, request.page_size)
     const paths = await pathsForUids(
@@ -791,23 +999,28 @@ async function queryRoomNodes(db, roomKey, input) {
     for (let index = 0; index < pageRows.length; index += 1) {
       const row = pageRows[index]
       const item = itemFromRow(row, paths.get(String(row.uid)), targetInfo.depth, omitted, request)
-      if (targetSubtreeToken && item.uid === targetUid) item.subtree_token = targetSubtreeToken
+      if (subtreeTokens && subtreeTokens.get(item.uid)) item.subtree_token = subtreeTokens.get(item.uid)
+      else if (targetSubtreeToken && item.uid === targetUid) item.subtree_token = targetSubtreeToken
       if (addToBudget(item)) {
         items.push(item)
         continue
       }
       if (!items.length) {
         if (request.projection === 'summary') throw summaryBudgetError()
-        const fragment = fragmentItem(item, {
+        const packed = fragmentOrDegrade(item, {
           uid: item.uid,
           after_offset: offset + 1,
           fields: fragmentFields(item.data),
           index: 0,
           offset: 0
         }, request.byte_limit, omitted)
-        items.push(fragment.item)
-        pendingFragment = fragment.nextFragment
-        if (pendingFragment) pendingFragment.after_offset = offset + 1
+        if (packed.degraded) {
+          items.push(packed.degraded)
+        } else {
+          items.push(packed.fragmented.item)
+          pendingFragment = packed.fragmented.nextFragment
+          if (pendingFragment) pendingFragment.after_offset = offset + 1
+        }
       }
       // Retry the next complete item on a fresh page before splitting its text.
       break
@@ -826,7 +1039,13 @@ async function queryRoomNodes(db, roomKey, input) {
       next_cursor: hasMore ? cursorFor(fingerprint, version, nextOffset, pendingFragment) : null,
       byte_limit: request.byte_limit,
       omitted_fields: Array.from(omitted),
-      warnings: writeHintWarnings(items)
+      warnings: [
+        ...writeHintWarnings(items),
+        ...(items.some(item => item && item.metadata_omitted)
+          ? ['节点元数据超过输出预算，已省略大字段，仅返回标题和标识。不要用相同参数重试。']
+          : [])
+      ],
+      ...(resolved.missing && resolved.missing.length ? { missing_uids: resolved.missing } : {})
     }
   })
 }
@@ -896,11 +1115,20 @@ function resolveLegacySelector(obj, selector, parents, request) {
     if (!obj[selector.value]) throw queryError('节点不存在', 'NODE_NOT_FOUND', 404)
     return { uid: selector.value }
   }
+  if (selector.type === 'uids') {
+    const uids = selector.values.filter(uid => obj[uid])
+    const missing = selector.values.filter(uid => !obj[uid])
+    if (!uids.length) throw queryError('节点不存在', 'NODE_NOT_FOUND', 404)
+    return { uid: uids[0], uids, missing }
+  }
   if (selector.type === 'name') {
-    if (selector.match === 'fuzzy') {
-      throw queryError('旧版导图未建立模糊检索索引，请先完成节点表迁移', 'SEARCH_INDEX_UNAVAILABLE', 503)
-    }
     const name = normalizeName(selector.value)
+    if (selector.match === 'fuzzy') {
+      if (!name) throw queryError('节点名称不能为空', 'INVALID_SELECTOR')
+      const matches = Object.keys(obj).filter(uid => normalizeName(obj[uid].data && obj[uid].data.text).includes(name))
+      const bounded = legacyCandidates(obj, matches, parents, request)
+      return { candidates: bounded.candidates, candidatesTruncated: bounded.truncated }
+    }
     const matches = Object.keys(obj).filter(uid => normalizeName(obj[uid].data && obj[uid].data.text) === name)
     if (!matches.length) throw queryError('节点不存在', 'NODE_NOT_FOUND', 404)
     if (matches.length > 1) {
@@ -940,6 +1168,11 @@ function legacyScopeRows(obj, targetUid, request, parents) {
   })
   if (request.scope === 'self') return [asRow(targetUid, 0)]
   if (request.scope === 'children') return sortLegacyChildren(obj, obj[targetUid].children).map(uid => asRow(uid, 1))
+  if (request.scope === 'siblings') {
+    const parent = parents[targetUid]
+    if (!parent) return [asRow(targetUid, 0)]
+    return sortLegacyChildren(obj, obj[parent].children).map(uid => asRow(uid, 0))
+  }
   if (request.scope === 'path') {
     const chain = []
     let current = targetUid
@@ -968,6 +1201,10 @@ function legacyScopeRows(obj, targetUid, request, parents) {
 
 function queryLegacyNodes(obj, roomKey, version, input) {
   const request = normalizeRequest(input)
+  return withProjectionUpgradeWarning(queryLegacyNodesWithRequest(obj, roomKey, version, request), request)
+}
+
+function queryLegacyNodesWithRequest(obj, roomKey, version, request) {
   if (request.include_subtree_token) {
     throw queryError(
       'legacy 快照不含 node_version，无法生成删除子树校验值',
@@ -983,16 +1220,64 @@ function queryLegacyNodes(obj, roomKey, version, input) {
   const parents = legacyParentMap(obj)
   const selector = request.scope === 'level' && request.level_mode === 'absolute' ? null : request.selector
   const resolved = resolveLegacySelector(obj, selector, parents, request)
+  if (resolved.candidates) {
+    return {
+      room_key: roomKey,
+      version: Number(version || 0),
+      scope: request.scope,
+      ...projectionField(request),
+      match_status: 'candidates',
+      candidates: resolved.candidates,
+      has_more: false,
+      next_cursor: null,
+      byte_limit: request.byte_limit,
+      omitted_fields: [],
+      warnings: [
+        LEGACY_SNAPSHOT_WARNING,
+        ...(resolved.candidatesTruncated
+          ? ['候选过多，已按输出预算截取；请使用更精确名称或路径']
+          : [])
+      ]
+    }
+  }
   const targetInfo = legacyPathInfo(obj, resolved.uid, parents)
   const target = { uid: resolved.uid, ...projectedPath(targetInfo.path, request) }
-  const rows = legacyScopeRows(obj, resolved.uid, request, parents)
+  const rows = resolved.uids
+    ? resolved.uids.map(uid => ({
+      uid,
+      parent_uid: parents[uid] || null,
+      position: obj[uid].position || '',
+      data: obj[uid].data || {},
+      is_root: !!obj[uid].isRoot,
+      relative_depth: 0
+    }))
+    : legacyScopeRows(obj, resolved.uid, request, parents)
   const offset = cursor ? Number(cursor.offset || 0) : 0
   const omitted = new Set([request.projection === 'summary' ? SUMMARY_OMITTED_FIELD : 'data.imgMap'])
   if (cursor && cursor.fragment) {
     const row = rows.find(item => String(item.uid) === String(cursor.fragment.uid))
     if (!row) throw queryError('节点范围已变化，请从第一页重新读取', 'STALE_CURSOR', 409)
     const item = itemFromRow(row, legacyPathInfo(obj, row.uid, parents), targetInfo.depth, omitted, request)
-    const fragmented = fragmentItem(item, cursor.fragment, request.byte_limit, omitted)
+    const packed = fragmentOrDegrade(item, cursor.fragment, request.byte_limit, omitted)
+    if (packed.degraded) {
+      return {
+        room_key: roomKey,
+        version: Number(version || 0),
+        resolved_target: target,
+        scope: request.scope,
+        items: [packed.degraded],
+        has_more: false,
+        next_cursor: null,
+        byte_limit: request.byte_limit,
+        omitted_fields: Array.from(omitted),
+        warnings: [
+          LEGACY_SNAPSHOT_WARNING,
+          '节点元数据超过输出预算，已省略大字段，仅返回标题和标识。不要用相同参数重试。',
+          ...writeHintWarnings([packed.degraded])
+        ]
+      }
+    }
+    const fragmented = packed.fragmented
     const nextCursor = fragmented.nextFragment
       ? cursorFor(fingerprint, Number(version || 0), offset, fragmented.nextFragment)
       : cursorFor(fingerprint, Number(version || 0), Number(cursor.fragment.after_offset || offset), null)
@@ -1026,16 +1311,20 @@ function queryLegacyNodes(obj, roomKey, version, input) {
     if (!addToBudget(item)) {
       if (!items.length) {
         if (request.projection === 'summary') throw summaryBudgetError()
-        const fragmented = fragmentItem(item, {
+        const packed = fragmentOrDegrade(item, {
           uid: item.uid,
           after_offset: offset + 1,
           fields: fragmentFields(item.data),
           index: 0,
           offset: 0
         }, request.byte_limit, omitted)
-        items.push(fragmented.item)
-        pendingFragment = fragmented.nextFragment
-        if (pendingFragment) pendingFragment.after_offset = offset + 1
+        if (packed.degraded) {
+          items.push(packed.degraded)
+        } else {
+          items.push(packed.fragmented.item)
+          pendingFragment = packed.fragmented.nextFragment
+          if (pendingFragment) pendingFragment.after_offset = offset + 1
+        }
       }
       break
     }
@@ -1055,7 +1344,14 @@ function queryLegacyNodes(obj, roomKey, version, input) {
       : null,
     byte_limit: request.byte_limit,
     omitted_fields: Array.from(omitted),
-    warnings: [LEGACY_SNAPSHOT_WARNING, ...writeHintWarnings(items)]
+    warnings: [
+      LEGACY_SNAPSHOT_WARNING,
+      ...writeHintWarnings(items),
+      ...(items.some(item => item && item.metadata_omitted)
+        ? ['节点元数据超过输出预算，已省略大字段，仅返回标题和标识。不要用相同参数重试。']
+        : [])
+    ],
+    ...(resolved.missing && resolved.missing.length ? { missing_uids: resolved.missing } : {})
   }
 }
 
@@ -1063,6 +1359,8 @@ module.exports = {
   DEFAULT_PAGE_SIZE,
   MAX_PAGE_SIZE,
   DEFAULT_BYTE_LIMIT,
+  MAX_BYTE_LIMIT,
+  MAX_UID_BATCH,
   normalizeName,
   normalizeRequest,
   encodeCursor,

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 
 const require = createRequire(import.meta.url)
@@ -19,6 +19,13 @@ const WECOM_CARD_STYLE = {
   paddingY: 8,
   richText: false,
   resetRichText: true
+}
+
+// The API only accepts real UUIDs as operation ids. Deriving them (and the mirrored node ids)
+// from the caller's id keeps a replay of the same operation_id identical.
+function deriveUuid(operationId, label) {
+  const hex = createHash('sha256').update(`${operationId}:${label}`).digest('hex')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`
 }
 
 function required(value, label) {
@@ -126,7 +133,7 @@ function buildMapRefPayload({
 /**
  * 深读目标子树并 remap 为可批量插入的节点列表（BFS，父先于子）。
  */
-function remapSubtreeForInsert(peerTree, hostUid, peerRootUid) {
+function remapSubtreeForInsert(peerTree, hostUid, peerRootUid, operationId) {
   const uidMap = {}
   const rootPeerUid = String(
     peerRootUid ||
@@ -157,7 +164,7 @@ function remapSubtreeForInsert(peerTree, hostUid, peerRootUid) {
       return
     }
     const peerUid = String(node.data.uid || '').trim()
-    const localUid = randomUUID()
+    const localUid = deriveUuid(operationId, `node-${nodeCount}`)
     if (peerUid) uidMap[localUid] = peerUid
     nodeCount += 1
     inserts.push({
@@ -280,7 +287,7 @@ async function insertRemappedChildren({
       `/api/maps/${encodeURIComponent(roomKey)}/operations`,
       'POST',
       { type: 'node.batch', payload: { ops } },
-      `${operationId || randomUUID()}-mirror-${i}`,
+      deriveUuid(operationId, `mirror-${i}`),
       {
         signal,
         // 首批可用调用方基线；后续批次让 writeNodeMap 拉最新 revision
@@ -319,6 +326,7 @@ export async function addMapRef({
   baseRevision,
   signal
 } = {}) {
+  operationId = operationId || randomUUID()
   const room = required(roomKey, 'room_key')
   const hostRef = required(node, 'node')
   const mapId = required(targetMapId, 'target_map_id')
@@ -355,7 +363,7 @@ export async function addMapRef({
 
   if (wantMirror && nodeId && implant !== false) {
     const fetched = await fetchPeerSubtree(api, mapId, nodeId)
-    const remapped = remapSubtreeForInsert(fetched.tree, hostUid, nodeId)
+    const remapped = remapSubtreeForInsert(fetched.tree, hostUid, nodeId, operationId)
     uidMap = remapped.uidMap
     peerVersion = fetched.version
     rootText = remapped.rootText

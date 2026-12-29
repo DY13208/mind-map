@@ -18,10 +18,16 @@ export function normalizeSelector(raw) {
     if (Array.isArray(selector.segments) && selector.segments.length) selector.type = 'path'
     else if (text(selector.uid)) Object.assign(selector, { type: 'uid', value: text(selector.uid) })
     else if (text(selector.name)) Object.assign(selector, { type: 'name', value: text(selector.name) })
+    else if (Array.isArray(selector.values) && selector.values.length) selector.type = 'uids'
+    else if (Array.isArray(selector.uids) && selector.uids.length) selector.type = 'uids'
     else if (selector.value) selector.type = looksLikeUid(selector.value) ? 'uid' : 'name'
+  }
+  if (selector.type === 'uids' && !Array.isArray(selector.values) && Array.isArray(selector.uids)) {
+    selector.values = selector.uids
   }
   delete selector.uid
   delete selector.name
+  delete selector.uids
   if (selector.type === 'path') delete selector.value
   return selector
 }

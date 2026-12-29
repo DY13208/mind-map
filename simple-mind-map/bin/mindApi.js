@@ -303,6 +303,27 @@ function normalizeCommand(req, roomKey, body, fallbackType, fallbackPayload) {
   return command
 }
 
+function mcpRequestIdentity(req, roomKey, command) {
+  const principalId = req.verifiedMcpSource.principalId
+  return {
+    v: 1,
+    principalId,
+    digest: require('./mcpOperationIdentity').digestMcpOperation({
+      roomKey,
+      principalId,
+      type: command.type,
+      payload: command.payload
+    })
+  }
+}
+
+function replaceContentDigest(body) {
+  return crypto
+    .createHash('sha256')
+    .update(JSON.stringify([body.title ?? null, body.tree]))
+    .digest('hex')
+}
+
 function stripMcpRequestFields(input = {}) {
   return require('./mcpOperationIdentity').stripMcpRequestMetadata(
     input || {}
@@ -752,17 +773,7 @@ async function executeOperation(req, roomKey, command, internalOptions = {}) {
         command.type
       )
     ) {
-      const { digestMcpOperation } = require('./mcpOperationIdentity')
-      mcpRequest = {
-        v: 1,
-        principalId: req.verifiedMcpSource.principalId,
-        digest: digestMcpOperation({
-          roomKey,
-          principalId: req.verifiedMcpSource.principalId,
-          type: command.type,
-          payload: command.payload
-        })
-      }
+      mcpRequest = mcpRequestIdentity(req, roomKey, command)
     }
     let committed = null
     let directAttempt = null
@@ -796,15 +807,18 @@ async function executeOperation(req, roomKey, command, internalOptions = {}) {
     }
     if (!committed && command.type === 'node.batch' && mcpRequest) {
       const shape = directAttempt && directAttempt.shape
+      const policyRejected = !!shape || fallbackReason === 'direct_policy_unsupported'
       const err = new Error(
         shape
           ? `批量参数不合格：${shape.message}`
-          : fallbackReason === 'room_nodes_not_initialized'
-            ? 'MCP Direct 批量写入不可用：房间节点表尚未就绪'
-            : 'MCP Direct 批量写入不可用；当前 REST/MCP legacy 路径不支持 node.batch'
+          : policyRejected
+            ? '批量参数不合格'
+            : fallbackReason === 'room_nodes_not_initialized'
+              ? 'MCP Direct 批量写入不可用：房间节点表尚未就绪'
+              : 'MCP Direct 批量写入不可用；当前 REST/MCP legacy 路径不支持 node.batch'
       )
-      err.statusCode = fallbackReason === 'direct_policy_unsupported' ? 400 : 503
-      err.code = 'MCP_DIRECT_UNAVAILABLE'
+      err.statusCode = policyRejected ? 400 : 503
+      err.code = policyRejected ? 'BAD_BATCH_REQUEST' : 'MCP_DIRECT_UNAVAILABLE'
       err.details = { fallbackReason: fallbackReason || 'direct_unavailable' }
       if (shape) err.details.rejection = shape
       throw err
@@ -1205,7 +1219,15 @@ async function executeSnapshotOperation(
   )
   assertRoomWritable(roomKey)
   assertRateLimit(roomKey)
-  const committed = await commitRoomOperation(roomKey, command, async ({ room }) => {
+  const committed = await commitRoomOperation(roomKey, command, async ({ room, currentVersion }) => {
+    // Runs under the room lock and after the duplicate check, so replays still succeed.
+    if (extra.requireBaseMatch && command.baseVersion !== currentVersion) {
+      const err = new Error('导图在读取后已被修改，未执行整图覆盖')
+      err.statusCode = 409
+      err.code = 'REPLACE_CONFLICT'
+      err.details = { baseRevision: command.baseVersion, roomCurrentRevision: currentVersion }
+      throw err
+    }
     return {
       nodes: extra.keepNodes ? room.nodes : nextNodes,
       result: extra.result || {},
@@ -1222,7 +1244,7 @@ async function executeSnapshotOperation(
       },
       inversePayload: extra.inversePayload || { type: 'resnapshot' }
     }
-  })
+  }, extra.mcpRequest ? { mcpRequest: extra.mcpRequest } : {})
   return applyCommittedLive(roomKey, command, committed)
 }
 
@@ -1669,7 +1691,7 @@ function serializeMapOperationError(err) {
   }
   const fallbackReason = err.details && err.details.fallbackReason
   if (
-    err.code === 'MCP_DIRECT_UNAVAILABLE' &&
+    (err.code === 'MCP_DIRECT_UNAVAILABLE' || err.code === 'BAD_BATCH_REQUEST') &&
     typeof fallbackReason === 'string' &&
     allowedFallbackReasons.has(fallbackReason)
   ) {
@@ -3844,10 +3866,23 @@ async function handleApi(req, res) {
           actorId: requestActor(req, body)
         })
         await yieldEventLoop()
+        const requireBaseMatch = body.require_base_match === true
         const command = normalizeCommand(req, roomKey, body, 'map.replace', {
           resnapshot: true,
-          confirm_sop_change: body.confirm_sop_change === true
+          confirm_sop_change: body.confirm_sop_change === true,
+          // The tree itself is not stored with the operation; its digest is what lets a
+          // replayed operation_id be told apart from a different request reusing the id.
+          ...(requireBaseMatch ? { contentDigest: replaceContentDigest(body) } : {})
         })
+        if (requireBaseMatch && !Number.isSafeInteger(command.baseVersion)) {
+          const err = new Error('整图覆盖必须提供 base_revision')
+          err.statusCode = 428
+          err.code = 'PRECONDITION_REQUIRED'
+          throw err
+        }
+        const mcpRequest = requireBaseMatch && req.verifiedMcpSource
+          ? mcpRequestIdentity(req, roomKey, command)
+          : null
         setSaveState(roomKey, 'saving', {
           phase: 'committing',
           progress: 75,
@@ -3862,11 +3897,16 @@ async function handleApi(req, res) {
           {
             source: 'map.replace',
             eventType: 'map.replaced',
-            title: body.title
+            title: body.title,
+            requireBaseMatch,
+            mcpRequest
           }
         )
         const row = await getRoom(roomKey)
-        return mapPayload(roomKey, obj, { ...row, version: committed.operation.version })
+        return {
+          ...mapPayload(roomKey, obj, { ...row, version: committed.operation.version }),
+          duplicate: !!committed.duplicate
+        }
       },
       { allowDuringReplace: true }
       )
@@ -3898,6 +3938,7 @@ async function handleApi(req, res) {
       sendJson(res, err.statusCode || (err.message === 'not found' ? 404 : 400), {
         error: err.message || 'bad request',
         code: err.code || undefined,
+        ...(err.code === 'REPLACE_CONFLICT' ? { details: err.details } : {}),
         retryAfterMs: err.retryAfterMs
       })
     } finally {

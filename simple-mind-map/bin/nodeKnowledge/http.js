@@ -85,8 +85,11 @@ async function handleApi(req, res, options = {}) {
     if (attachmentHit && !attachmentHit.id && req.method === 'POST') {
       const roomKey = safeRoomKey(attachmentHit.roomKey)
       await roomAcl.assertRoomAccess(db, req, roomKey, 'edit')
+      const uploadActor = req.verifiedMcpSource
+        ? { ...actor, waitExtract: false }
+        : actor
       const saved = binary.isBinaryAttachmentUpload(req)
-        ? await store.ingestBinaryRequest(db, roomKey, req, actor)
+        ? await store.ingestBinaryRequest(db, roomKey, req, uploadActor)
         : await store.ingestUpload(
             db,
             roomKey,
@@ -96,7 +99,7 @@ async function handleApi(req, res, options = {}) {
                 MAX_JSON_UPLOAD_BODY_BYTES
               )
             })) || {},
-            actor
+            uploadActor
           )
       sendJson(res, saved.deduped ? 200 : 201, { ok: true, attachment: saved })
       return true

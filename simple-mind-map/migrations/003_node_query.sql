@@ -41,11 +41,11 @@ alter table room_nodes
   ) stored;
 
 create index if not exists room_nodes_room_search_name_idx
-  on room_nodes(room_key, search_name)
+  on room_nodes(room_key, left(search_name, 400))
   where deleted_at is null;
 
 create index if not exists room_nodes_parent_search_name_position_idx
-  on room_nodes(room_key, parent_uid, search_name, position)
+  on room_nodes(room_key, parent_uid, left(search_name, 400), position)
   where deleted_at is null;
 
 do $$

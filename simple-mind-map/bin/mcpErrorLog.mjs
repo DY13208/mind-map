@@ -2,7 +2,9 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 // Container stdout is lost on recreate; failed tool calls go to a mounted JSONL file instead.
-// Records hold the tool, code, message and timing only, never tool arguments.
+// Records hold the tool, code, message, timing and a short argument summary.
+// Summaries keep selector type, operation kinds and expected key names; they
+// never store file contents, tokens or full note/text bodies.
 export function createMcpErrorLog(dir = process.env.MCP_ERROR_LOG_DIR, { maxBytes = 10 * 1024 * 1024 } = {}) {
   const root = String(dir || '').trim()
   if (!root) return null
