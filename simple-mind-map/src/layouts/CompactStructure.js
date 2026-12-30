@@ -200,7 +200,10 @@ class CompactStructure extends LogicalStructure {
       )
       const childLeft = obstacleRight + gap
       children.forEach(child => {
-        if (!child.hasCustomPosition()) child.left = childLeft
+        if (!child.hasCustomPosition()) {
+          child.left = childLeft
+          child._compactAutoColumn = true
+        }
       })
     })
   }

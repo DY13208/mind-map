@@ -22,7 +22,7 @@ class Rect {
 const source = fs.readFileSync(
   path.join(__dirname, '../src/core/render/node/nodeModifyWidth.js'),
   'utf8'
-).replace(/^import .*\n/gm, '').replace('export default {', 'module.exports = {')
+).replace(/^import .*\r?\n/gm, '').replace('export default {', 'module.exports = {')
 const moduleMock = { exports: {} }
 const frames = []
 vm.runInNewContext(source, {

@@ -216,6 +216,7 @@ output/*.py
 !/simple-mind-map/test/
 /simple-mind-map/test/*
 !/simple-mind-map/test/nodeAttachmentParseMode.test.js
+!/simple-mind-map/test/compactResize.browser.test.js
 !/simple-mind-map/test/helpers/
 !/simple-mind-map/test/helpers/compressedChinesePdf.js
 

@@ -192,7 +192,13 @@ class MindMapNode {
 
   // 支持自定义位置
   get left() {
-    return isUndef(this.customLeft) ? this._left : this.customLeft
+    if (isUndef(this.customLeft)) return this._left
+    // A left resize stores only X. Keep the saved value, but let compact
+    // layout move the node past its connector lane when that X is stale.
+    if (this._compactAutoColumn && isUndef(this.customTop)) {
+      return Math.max(this._left, this.customLeft)
+    }
+    return this.customLeft
   }
 
   set left(val) {
@@ -209,6 +215,7 @@ class MindMapNode {
 
   //  复位部分布局时会重新设置的数据
   reset() {
+    this._compactAutoColumn = false
     // This is also called for unchanged nodes during asynchronous layout.
     // Keep the committed connectors attached until renderLine() can update
     // their geometry and prune unused slots; clearing here blanks the entire
