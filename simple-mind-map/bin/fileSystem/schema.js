@@ -12,6 +12,20 @@ async function initFileSystemSchema(db) {
     )
   `)
   await db.query(`alter table folders add column if not exists team_id text`)
+  await db.query(`
+    do $$ begin
+      if exists (
+        select 1 from folders
+        where deleted_at is null and length(btrim(created_by)) = 0
+      ) then
+        raise exception 'folders without creator are not allowed';
+      end if;
+    end $$`)
+  await db.query(`alter table folders drop constraint if exists folders_created_by_required`)
+  await db.query(`
+    alter table folders
+    add constraint folders_created_by_required
+    check (length(btrim(created_by)) > 0)`)
   // Explicit sharing can establish a private boundary within a shared parent.
   // Existing folders retain their current policy until explicitly changed.
   await db.query(`alter table folders add column if not exists inherit_acl boolean not null default true`)

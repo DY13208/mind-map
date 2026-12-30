@@ -323,12 +323,15 @@ function createMemoryFileStore(seed = {}) {
       if (row) row.inherit_acl = inherit
     },
     async insertFolder(row) {
+      if (!String(row.created_by || '').trim()) {
+        throw Object.assign(new Error('文件夹必须有创建人'), { code: 'FOLDER_OWNER_REQUIRED', statusCode: 401 })
+      }
       bump()
       const next = {
         id: row.id || newFolderId(),
         parent_id: row.parent_id || null,
         name: row.name,
-        created_by: row.created_by || '',
+        created_by: row.created_by,
         team_id: row.team_id || null,
         inherit_acl: true,
         view_all: true,

@@ -646,6 +646,9 @@ function createFileSystem(options = {}) {
     const parentId = parseFolderId(input.parentId || input.parent_id)
     const userId = roomAcl.normalizeUserId(input.userId || '')
     const teamId = String(input.teamId || input.team_id || '').trim() || null
+    if (!userId) {
+      throw fsError('FOLDER_OWNER_REQUIRED', '文件夹必须有创建人', 401)
+    }
     if (teamId && !input.bypass) {
       throw fsError('FORBIDDEN', '没有权限创建团队文件夹', 403)
     }
@@ -655,12 +658,15 @@ function createFileSystem(options = {}) {
       if ((parentTeamId || null) !== (teamId || null)) {
         throw fsError('FOLDER_TEAM_MISMATCH', '父文件夹不属于当前空间', 400)
       }
+      if (!parent.created_by) {
+        throw fsError('FOLDER_OWNER_REQUIRED', '文件夹必须有创建人', 409)
+      }
       if (teamId) {
         // Team folder writes are gated by the team API (owner/admin + bypass).
         if (!input.bypass) {
           throw fsError('FORBIDDEN', '没有权限在该文件夹中创建子文件夹', 403)
         }
-      } else if (userId && parent.created_by && parent.created_by !== userId && !input.bypass) {
+      } else if (parent.created_by !== userId && !input.bypass) {
         const members = await inheritedMembers(store, parentId)
         const canEdit = members.some(
           member => member.user_id === userId && folderMemberCanWrite(member.role)
@@ -786,13 +792,18 @@ function createFileSystem(options = {}) {
     if (teamId && !input.bypass) {
       throw fsError('FORBIDDEN', '没有权限执行该操作', 403)
     }
-    if (!teamId && userId && folder.created_by && folder.created_by !== userId && !input.bypass) {
-      const members = await inheritedMembers(store, id)
-      const canManage = members.some(
-        member => member.user_id === userId && member.role === 'manager'
-      )
-      if (!canManage) {
+    if (!teamId && !input.bypass) {
+      if (!userId || !folder.created_by) {
         throw fsError('FORBIDDEN', '没有权限执行该操作', 403)
+      }
+      if (folder.created_by !== userId) {
+        const members = await inheritedMembers(store, id)
+        const canManage = members.some(
+          member => member.user_id === userId && member.role === 'manager'
+        )
+        if (!canManage) {
+          throw fsError('FORBIDDEN', '没有权限执行该操作', 403)
+        }
       }
     }
     const nextName = normalizeFolderName(name)
@@ -814,7 +825,7 @@ function createFileSystem(options = {}) {
     if (teamId && !input.bypass) {
       throw fsError('FORBIDDEN', '没有权限执行该操作', 403)
     }
-    if (!teamId && userId && folder.created_by && folder.created_by !== userId && !input.bypass) {
+    if (!teamId && !input.bypass && (!userId || !folder.created_by || folder.created_by !== userId)) {
       throw fsError('FORBIDDEN', '没有权限执行该操作', 403)
     }
     const count = await store.countRoomsInFolder(id)

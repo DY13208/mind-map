@@ -290,6 +290,9 @@ function createPgFileStore(pool) {
       await (db || pool).query('update folders set inherit_acl = $2, updated_at = now() where id = $1', [id, inherit])
     },
     async insertFolder(row) {
+      if (!String(row.created_by || '').trim()) {
+        throw Object.assign(new Error('文件夹必须有创建人'), { code: 'FOLDER_OWNER_REQUIRED', statusCode: 401 })
+      }
       queryCount += 1
       const res = await pool.query(
         `insert into folders (id, parent_id, name, created_by, team_id)
@@ -299,7 +302,7 @@ function createPgFileStore(pool) {
           row.id || randomUUID(),
           row.parent_id || null,
           row.name,
-          row.created_by || '',
+          row.created_by,
           row.team_id || null
         ]
       )

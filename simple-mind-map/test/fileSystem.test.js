@@ -44,9 +44,9 @@ function relatedFixture() {
     room_key: r.room_key, user_id: 'me', role: r.room_key === 'title' ? 'owner' : 'viewer'
   }))
   return createFileSystem({ store: createMemoryFileStore({ rooms, members, folders: [
-    { id: 'parent', name: '依然' },
-    { id: 'nested', parent_id: 'parent', name: '分销组' },
-    { id: 'empty', parent_id: 'parent', name: '品牌部' }
+    { id: 'parent', name: '依然', created_by: 'me' },
+    { id: 'nested', parent_id: 'parent', name: '分销组', created_by: 'me' },
+    { id: 'empty', parent_id: 'parent', name: '品牌部', created_by: 'me' }
   ] }) })
 }
 
@@ -201,6 +201,14 @@ function mockRes() {
     badName = err.code
   }
   assert.strictEqual(badName, 'INVALID_FOLDER_NAME')
+
+  let missingOwner = ''
+  try {
+    await fs.createFolder({ name: '无主文件夹' })
+  } catch (err) {
+    missingOwner = err.code
+  }
+  assert.strictEqual(missingOwner, 'FOLDER_OWNER_REQUIRED')
 
   const folder = await fs.createFolder({ name: 'Q4', userId: OWNER })
   assert.strictEqual(folder.parentId, null)
