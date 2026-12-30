@@ -69,6 +69,29 @@ case "$(printf '%s' "${WEDRIVE_ENABLED:-false}" | tr '[:upper:]' '[:lower:]')" i
   *) WEDRIVE_NGINX_FLAG=0 ;;
 esac
 
+# 归档当前构建的 js/css 到 published-assets，跨版本保留历史 chunk：
+# 发版后仍停留在旧页面的用户请求旧 chunk 时，nginx 会回退到这里命中真实文件，
+# 避免 404 触发 "Loading CSS chunk xxx failed"。只增不删，按文件名去重
+# （chunk 文件名已含内容 hash，同名即同内容）。
+archive_published_assets() {
+  html_root=/usr/share/nginx/html
+  keep_root=/app/published-assets
+  [ -d "$html_root" ] || return 0
+  for sub in js css; do
+    [ -d "$html_root/$sub" ] || continue
+    mkdir -p "$keep_root/$sub"
+    for file in "$html_root/$sub"/*; do
+      [ -f "$file" ] || continue
+      target="$keep_root/$sub/$(basename "$file")"
+      if [ ! -f "$target" ]; then
+        cp "$file" "$target" 2>/dev/null || true
+      fi
+    done
+  done
+  chmod -R a+rX "$keep_root" 2>/dev/null || true
+}
+archive_published_assets
+
 sed -e "s|__YIRAN_UPSTREAM__|$YIRAN_UPSTREAM|g" \
     -e "s|__FILE_KB_ENABLED__|$FILE_KB_NGINX_FLAG|g" \
     -e "s|__KNOWLEDGE_MCP_ENABLED__|$KNOWLEDGE_MCP_NGINX_FLAG|g" \

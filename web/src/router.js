@@ -10,6 +10,7 @@ import {
 import { resolveNavigationShell } from './utils/shellMode'
 import { normalizeReturnTo, readReturnContext } from './utils/fileNavigation'
 import { ensureEntryNav, buildChildTrail, writeChildEntryNav, consumeChildTabNavigation, consumeFileSwitchNavigation, isValidRoomKey } from './utils/mapNavTrail'
+import { handleChunkLoadError } from './utils/chunkLoadGuard'
 
 Vue.use(VueRouter)
 
@@ -542,40 +543,19 @@ router.beforeEach((to, from, next) => {
   })
 })
 
-const CHUNK_RELOAD_KEY = 'wcpd_chunk_reload_guard'
-
-const isChunkLoadError = error => {
-  if (!error) return false
-  const name = String(error.name || '')
-  const msg = String(error.message || '')
-  return (
-    name === 'ChunkLoadError' ||
-    /Loading (?:CSS )?chunk [\w-]+ failed|Failed to fetch dynamically imported module|Importing a module script failed/i.test(
-      msg
-    )
-  )
-}
-
 router.onError(error => {
-  if (typeof window === 'undefined' || !isChunkLoadError(error)) return
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return
+  if (typeof window === 'undefined') return
   const target =
     (router.history && router.history.pending && router.history.pending.fullPath) ||
     window.location.href
-  try {
-    const raw = window.sessionStorage.getItem(CHUNK_RELOAD_KEY)
-    const prev = raw ? JSON.parse(raw) : null
-    if (prev && prev.target === target && Date.now() - Number(prev.ts || 0) < 10000) {
-      return
+  handleChunkLoadError({
+    error,
+    target,
+    onLimit: message => {
+      // 运行时 ElementUI 已挂到 Vue.prototype.$message；路由级二次失败给出可见提示
+      if (Vue.prototype.$message) Vue.prototype.$message.warning({ message, duration: 5000 })
     }
-    window.sessionStorage.setItem(
-      CHUNK_RELOAD_KEY,
-      JSON.stringify({ target, ts: Date.now() })
-    )
-  } catch (e) {
-    // ignore storage restrictions
-  }
-  window.location.assign(target)
+  })
 })
 
 export default router

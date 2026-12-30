@@ -1,3 +1,5 @@
+import { isChunkLoadError, chunkErrorMessage } from '../utils/chunkLoadGuard'
+
 const MESSAGES = {
   unauthorized: '请先使用企业微信登录',
   AUTH_TIMEOUT: '登录状态确认超时，请重试',
@@ -32,13 +34,8 @@ export function userMessageFromError(error) {
   if (status === 401) return MESSAGES.unauthorized
   if (status === 403) return MESSAGES.FORBIDDEN
   const msg = String(error.message || '')
-  if (
-    error.name === 'ChunkLoadError' ||
-    /Loading (?:CSS )?chunk [\w-]+ failed|Failed to fetch dynamically imported module/i.test(
-      msg
-    )
-  ) {
-    return '页面资源已更新，正在刷新或请刷新后重试'
+  if (isChunkLoadError(error)) {
+    return chunkErrorMessage()
   }
   if (
     /Failed to fetch|NetworkError|Load failed|Network request failed|ERR_NETWORK/i.test(
