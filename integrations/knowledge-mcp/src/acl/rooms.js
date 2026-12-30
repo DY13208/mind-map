@@ -57,7 +57,7 @@ function isSuperAdmin(userId, env = process.env) {
 }
 
 // The MCP container has its own build context. Mirror roomAcl.sqlVisibleRoom here.
-const readableRoomsSql = `select r.room_key as "roomId", coalesce(m.role, 'viewer') as role
+const readableRoomsSql = `select r.room_key as "roomId", coalesce(m.role, case when r.view_all then 'editor' else 'viewer' end) as role
   from rooms r
   left join room_members m on m.room_key=r.room_key and m.user_id=$1
   where r.deleted_at is null and not exists (select 1 from room_tombstones t where t.room_key=r.room_key)

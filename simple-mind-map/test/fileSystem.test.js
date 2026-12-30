@@ -171,8 +171,9 @@ function mockRes() {
 
   const hidden = await fs.createRoom({ title: 'secret', userId: OTHER })
   const defaultView = await fs.getRoom(hidden.room.roomKey, { userId: OWNER })
-  assert.equal(defaultView.role, 'viewer')
-  assert.equal(defaultView.canEdit, false)
+  assert.equal(defaultView.role, 'editor')
+  assert.equal(defaultView.canEdit, true)
+  assert.equal(defaultView.canManage, false)
   store.rooms.get(hidden.room.roomKey).view_blocked = [OWNER]
   await assert.rejects(fs.getRoom(hidden.room.roomKey, { userId: OWNER }), { code: 'FORBIDDEN' })
   const ownerList = await fs.listRooms({ userId: OWNER, limit: 100 })
@@ -945,6 +946,31 @@ function mockRes() {
   assert.strictEqual(adminList.list.filter(row => row.role === 'owner').length, 1)
 
   await checkRelatedRooms()
+  const policyFixture = engineWith()
+  const policyRoom = await policyFixture.fs.createRoom({ title: 'policy defaults', userId: OWNER })
+  const policyKey = policyRoom.room.roomKey
+  await policyFixture.store.insertMember({ room_key: policyKey, user_id: VIEWER, role: 'viewer' })
+  const policyLookup = async userId => {
+    const list = await policyFixture.fs.listRooms({ userId, limit: 100 })
+    return list.list.find(item => item.roomKey === policyKey)
+  }
+  assert.strictEqual((await policyLookup(OTHER)).role, 'editor')
+  assert.strictEqual((await policyLookup(OTHER)).canEdit, true)
+  assert.strictEqual((await policyLookup(VIEWER)).role, 'viewer')
+  assert.strictEqual((await policyFixture.fs.getRoom(policyKey, { userId: VIEWER })).canEdit, false)
+  const policyState = policyFixture.store.rooms.get(policyKey)
+  policyState.view_blocked = [OTHER, VIEWER]
+  assert.strictEqual(await policyLookup(OTHER), undefined)
+  assert.strictEqual(await policyLookup(VIEWER), undefined)
+  await assert.rejects(policyFixture.fs.getRoom(policyKey, { userId: OTHER }), { code: 'FORBIDDEN' })
+  await assert.rejects(policyFixture.fs.getRoom(policyKey, { userId: VIEWER }), { code: 'FORBIDDEN' })
+  policyState.view_blocked = []
+  policyState.view_all = false
+  assert.strictEqual(await policyLookup(OTHER), undefined)
+  await assert.rejects(policyFixture.fs.getRoom(policyKey, { userId: OTHER }), { code: 'FORBIDDEN' })
+  assert.strictEqual((await policyLookup(VIEWER)).role, 'viewer')
+  assert.strictEqual((await policyLookup(OWNER)).role, 'owner')
+
   console.log('fileSystem.test.js ok')
 })().catch(err => {
   console.error(err)

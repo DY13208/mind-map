@@ -412,7 +412,7 @@ async function listRooms(db, who, id, filters = {}) {
     'm.override_role',
     'm.acl_v2'
   )
-  const memberRoleExpr = who.superAdmin ? grantedRole : `coalesce(${grantedRole}, 'viewer')`
+  const memberRoleExpr = who.superAdmin ? grantedRole : `coalesce(${grantedRole}, ${roomAcl.sqlDefaultOrganizationRole('$2')})`
   if (filters.role) {
     params.push(String(filters.role).toLowerCase())
     conditions.push(`${memberRoleExpr} = $${params.length}`)

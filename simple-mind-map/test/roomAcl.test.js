@@ -694,6 +694,139 @@ function testSuperAdminActor() {
   }
 }
 
+async function testViewingPolicyDefaults() {
+  const db = memoryDb()
+  db.rooms.add('room-policy')
+  await roomAcl.ensureOwner(db, 'room-policy', 'owner')
+  const organization = new Set(['owner', 'default-user', 'reader', 'writer', 'manager',
+    'folder-reader', 'team-reader', 'legacy-reader', 'inherited', 'empty-row'])
+  const policy = { enabled: true, blocked: [], revision: 0 }
+  const queries = []
+  const query = db.query.bind(db)
+  db.query = async (sql, params = []) => {
+    const text = String(sql)
+    if (text.includes('as org_viewer from rooms') && params[0] === 'room-policy') {
+      assert.ok(text.includes('select room_key, view_all and $2 = any(view_blocked) as blocked'))
+      if (params[1]) assert.ok(text.includes('r.view_all and exists ('))
+      return { rows: [{
+        room_key: params[0],
+        blocked: policy.enabled && policy.blocked.includes(params[1]),
+        org_viewer: policy.enabled && organization.has(params[1])
+      }] }
+    }
+    if (text.includes('update rooms r set view_all=')) {
+      policy.enabled = params[1]
+      policy.blocked = [...params[2]]
+      policy.revision++
+      return { rows: [], rowCount: 1 }
+    }
+    if (text.includes('select view_all as enabled')) {
+      return { rows: [{ enabled: policy.enabled, revision: policy.revision, blocked: policy.blocked }] }
+    }
+    if (text.includes('count(*)') && text.includes('from rooms r')) {
+      return { rows: [{ total: 1 }] }
+    }
+    if (text.includes('select r.room_key, r.title') && text.includes('from rooms r')) {
+      queries.push({ sql: text, params })
+      return { rows: [] }
+    }
+    return query(sql, params)
+  }
+  const role = async user => (await roomAcl.getAccess(db, 'room-policy', user)).role
+  const req = id => ({ authUser: { id }, forceAcl: true, headers: {} })
+  const setPolicy = (enabled, blocked) => roomAcl.viewingPolicy(
+    db, 'room-policy', { id: 'owner', bypass: false },
+    { enabled, blocked, revision: policy.revision }
+  )
+  const forbidden = error => error.statusCode === 403
+
+  // Unrestricted organization members can edit, but cannot manage.
+  assert.strictEqual(await role('default-user'), 'editor')
+  const defaultEdit = await roomAcl.assertRoomAccess(db, req('default-user'), 'room-policy', 'edit')
+  assert.strictEqual(defaultEdit.canEdit, true)
+  assert.strictEqual(defaultEdit.canManage, false)
+  await assert.rejects(
+    roomAcl.assertRoomAccess(db, req('default-user'), 'room-policy', 'manage'), forbidden)
+
+  // Anonymous users and users outside the organization get no default access.
+  assert.strictEqual(await role(''), null)
+  assert.strictEqual(await role('outsider'), null)
+
+  // The member dropdown stores an explicit per-file override.
+  await roomAcl.setMember(db, 'room-policy', 'reader', 'viewer', 'owner')
+  const reader = await roomAcl.getAccess(db, 'room-policy', 'reader')
+  assert.strictEqual(reader.role, 'viewer')
+  assert.strictEqual(reader.overrideActive, true)
+  await roomAcl.assertRoomAccess(db, req('reader'), 'room-policy', 'view')
+  await assert.rejects(
+    roomAcl.assertRoomAccess(db, req('reader'), 'room-policy', 'edit'), forbidden)
+
+  await roomAcl.setMember(db, 'room-policy', 'writer', 'editor', 'owner')
+  await roomAcl.setMember(db, 'room-policy', 'manager', 'manager', 'owner')
+  assert.strictEqual(await role('writer'), 'editor')
+  assert.strictEqual(await role('manager'), 'manager')
+
+  // Existing inherited and legacy grants retain their previous precedence.
+  db.members.push(
+    { room_key: 'room-policy', user_id: 'folder-reader', role: 'viewer', folder_role: 'viewer', acl_v2: true },
+    { room_key: 'room-policy', user_id: 'team-reader', role: 'viewer', team_role: 'viewer', acl_v2: true },
+    { room_key: 'room-policy', user_id: 'legacy-reader', role: 'viewer', direct_role: 'viewer' },
+    { room_key: 'room-policy', user_id: 'inherited', role: 'viewer', folder_role: 'viewer', acl_v2: true },
+    { room_key: 'room-policy', user_id: 'empty-row', role: null, acl_v2: true }
+  )
+  assert.strictEqual(await role('folder-reader'), 'viewer')
+  assert.strictEqual(await role('team-reader'), 'viewer')
+  assert.strictEqual(await role('legacy-reader'), 'viewer')
+  assert.strictEqual(await role('empty-row'), 'editor')
+  await roomAcl.setMember(db, 'room-policy', 'inherited', 'manager', 'owner')
+  assert.strictEqual(await role('inherited'), 'manager')
+  await roomAcl.setMember(db, 'room-policy', 'inherited', 'viewer', 'owner')
+  assert.strictEqual(await role('inherited'), 'viewer')
+
+  // Blacklisting denies access regardless of default or explicit permissions.
+  await setPolicy(true, ['default-user', 'reader', 'writer', 'manager', 'folder-reader'])
+  for (const user of policy.blocked) {
+    const access = await roomAcl.getAccess(db, 'room-policy', user)
+    assert.strictEqual(access.role, null, user)
+    assert.strictEqual(access.overrideActive, true, user)
+    for (const action of ['view', 'edit', 'manage']) {
+      await assert.rejects(
+        roomAcl.assertRoomAccess(db, req(user), 'room-policy', action), forbidden)
+    }
+  }
+  await assert.rejects(setPolicy(true, ['owner']), error => error.code === 'BAD_REQUEST')
+  // Even an existing stale blocked entry cannot lock out the owner.
+  policy.blocked.push('owner')
+  assert.strictEqual(await role('owner'), 'owner')
+  await setPolicy(true, [])
+  assert.strictEqual(await role('default-user'), 'editor')
+  assert.strictEqual(await role('reader'), 'viewer')
+
+  // Removing an explicit restriction restores the default editor role.
+  await roomAcl.removeMember(db, 'room-policy', 'reader', '', 'owner')
+  assert.strictEqual(await role('reader'), 'editor')
+  await roomAcl.setMember(db, 'room-policy', 'reader', 'viewer', 'owner')
+
+  // Whitelist mode only grants explicit access; stored blacklist entries are inactive.
+  await setPolicy(false, ['default-user', 'reader'])
+  assert.strictEqual(await role('default-user'), null)
+  assert.strictEqual(await role('empty-row'), null)
+  assert.strictEqual(await role('outsider'), null)
+  assert.strictEqual(await role('reader'), 'viewer')
+  assert.strictEqual(await role('writer'), 'editor')
+  assert.strictEqual(await role('manager'), 'manager')
+  assert.strictEqual(await role('folder-reader'), 'viewer')
+  assert.strictEqual(await role('owner'), 'owner')
+
+  // Room listings use the same conditional fallback after resolved grants.
+  await roomAcl.listAccessibleRooms(db, { userId: 'default-user' })
+  assert.strictEqual(queries.length, 1)
+  const fallback = roomAcl.sqlDefaultOrganizationRole('$1')
+  assert.ok(queries[0].sql.includes(', ' + fallback + ') as role'))
+  assert.ok(fallback.includes('case when (r.view_all and exists ('))
+  assert.ok(fallback.includes("then 'editor' else 'viewer' end"))
+}
+
 testNormalizeAndInfer()
 testRoleMatrix()
 testSuperAdminActor()
@@ -706,6 +839,7 @@ testAccessAndMembers()
   .then(testPerFileOverrideModel)
   .then(testLegacyRowConvertsOnEdit)
   .then(testShareCannotRaiseOverride)
+  .then(testViewingPolicyDefaults)
   .then(() => {
     console.log('roomAcl tests passed')
   })

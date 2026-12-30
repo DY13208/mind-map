@@ -40,7 +40,7 @@ function createFileSystem(options = {}) {
   function memberRoleFromRow(mine, row, userId, bypass) {
     const role = mine && roomAcl.resolveMemberRole(mine)
     if (bypass || !userId || !row.view_all || role === 'owner') return { role: role || null }
-    return { role: (row.view_blocked || []).includes(userId) ? null : role || 'viewer' }
+    return { role: (row.view_blocked || []).includes(userId) ? null : role || 'editor' }
   }
 
   function notifyStorage(roomKey, action) {
@@ -453,7 +453,7 @@ function createFileSystem(options = {}) {
           'my.role',
           'my.override_role',
           'my.acl_v2'
-        )}, ${opts.bypass ? 'null' : "'viewer'"}) as role,
+        )}, ${opts.bypass ? 'null' : kind === 'trash' ? "'viewer'" : roomAcl.sqlDefaultOrganizationRole('$' + stateParam)}) as role,
          false as legacy_open`
       : `, null::text as role, false as legacy_open`
     const stateSelect = stateParam

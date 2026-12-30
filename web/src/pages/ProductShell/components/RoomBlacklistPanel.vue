@@ -2,45 +2,30 @@
   <section class="roomBlacklist">
     <div v-if="!hidePolicy" class="policyLine">
       <div>
-        <strong>企业全员可查看</strong>
+        <strong>企业全员默认可编辑</strong>
         <p>{{ policy.enabled
-          ? '开启后，企业成员默认可见。黑名单成员无法查看，即使已获得授权或分享链接。'
-          : '当前按授权和分享规则访问。黑名单已暂停，开启全员可查看后生效。' }}</p>
+          ? '开启后，企业成员默认可编辑。黑名单成员无法查看，即使已获得授权或分享链接。'
+          : '当前按授权和分享规则访问。黑名单已暂停，开启全员默认可编辑后生效。' }}</p>
       </div>
-      <el-switch :value="policy.enabled" :disabled="busy" aria-label="企业全员可查看"
+      <el-switch :value="policy.enabled" :disabled="busy" aria-label="企业全员默认可编辑"
         @change="$emit('toggle', $event)" />
     </div>
     <div class="listHead">
       <strong>黑名单成员</strong>
-      <span>{{ policy.blocked.length }} 位成员</span>
+      <span>{{ policy.blocked.length }} 位成员 · 无法查看，移出后恢复原权限</span>
     </div>
     <el-input v-model="query" clearable size="small" prefix-icon="el-icon-search"
       placeholder="搜索黑名单成员" aria-label="搜索黑名单成员" />
     <div class="blockedList">
       <div v-for="person in filtered" :key="person.id" class="blockedPerson">
         <span class="initial">{{ (person.name || person.id).slice(0, 1) }}</span>
-        <div><strong>{{ person.name || person.id }}</strong><small>{{ roleText(person) }}</small></div>
-        <el-select
-          v-if="!readOnly && roleOf(person) !== 'Owner'"
-          size="mini"
-          class="memberRoleSelect"
-          :value="roleOf(person)"
-          :disabled="busy"
-          :aria-label="`修改${person.name || person.id}的权限`"
-          @change="$emit('role', person, $event)"
-        ><el-option
-          v-for="option in roleOptions"
-          :key="option.value"
-          :label="option.label"
-          :value="option.value"
-          :disabled="option.disabled"
-        /></el-select>
+        <div><strong>{{ person.name || person.id }}</strong><small>{{ blacklistDetail(person) }}</small></div>
         <button type="button" :disabled="busy" @click="$emit('remove', person)">移出黑名单</button>
       </div>
       <div v-if="!filtered.length" class="empty">
         <i class="el-icon-user" />
         <strong>{{ query.trim() ? '未找到匹配的成员' : '黑名单暂无成员' }}</strong>
-        <small v-if="!query.trim()">{{ phone ? '点击右上角添加成员' : '从左侧组织架构中选择成员' }}</small>
+        <small v-if="!query.trim()">{{ phone ? '点击右上角添加成员' : '在左侧勾选部门或成员，保存后加入黑名单' }}</small>
       </div>
     </div>
   </section>
@@ -68,8 +53,11 @@ export default {
     }
   },
   methods: {
+    blacklistDetail(person) {
+      return '已禁止查看；移出后恢复为' + (this.roleOf(person) === 'Viewer' ? '可查看' : this.roleOf(person) === 'Manager' ? '可管理' : this.roleOf(person) === 'Owner' ? '所有者' : '可编辑')
+    },
     roleText(person) {
-      return ({ Viewer: '可查看', Editor: '可编辑', Manager: '可管理', Owner: '所有者' })[this.roleOf(person)] || '可查看'
+      return ({ Viewer: '可查看', Editor: '可编辑', Manager: '可管理', Owner: '所有者'  })[this.roleOf(person)] || '可编辑'
     }
   }
 }

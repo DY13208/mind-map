@@ -8,7 +8,7 @@
     :close-on-click-modal="false"
     :show-close="false"
   >
-    <div v-loading="loading || busy" :class="['permissionDialogBody', 'mobilePermission-' + mobilePermissionView, { phonePermissions: usePhoneLayout, filePermissions: isFileDialog }]">
+    <div v-loading="loading || busy" :class="['permissionDialogBody', 'mobilePermission-' + mobilePermissionView, { phonePermissions: usePhoneLayout, filePermissions: isFileDialog, permissionRedesign: !usePhoneLayout }]">
       <header v-if="usePhoneLayout" class="phoneHeading">
         <div class="phoneTop">
           <template v-if="mobilePermissionView === 'existing'">
@@ -22,21 +22,29 @@
         </div>
         <div class="phoneTitle">
           <h2>{{ mobilePermissionView === 'existing' ? (canSetVisibility ? permissionTitle : resourceTitle) : '添加成员' }}</h2>
-          <label v-if="canSetVisibility && mobilePermissionView === 'existing'" class="modeSwitch">
-            <span>{{ whitelistMode ? '白名单' : '黑名单' }}</span>
-            <el-switch :value="whitelistMode" :disabled="busy || !visibilityPolicy" aria-label="白名单模式" @change="setWhitelistMode" />
-          </label>
-          <button v-if="!readOnly && mobilePermissionView === 'existing'" class="phoneAdd" type="button" aria-label="添加成员" @click="mobilePermissionView = 'add'">
-            <svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
-              <circle cx="9" cy="7" r="4"/><path d="M2 21v-2a7 5 0 0 1 14 0v2H2M19 7v6m-3-3h6"/>
-            </svg>
-            <span v-if="selectionCount">{{ selectionCount }}</span>
-          </button>
+          <div v-if="mobilePermissionView === 'existing'" class="phoneTitleActions">
+            <label v-if="canSetVisibility && mobilePermissionView === 'existing'" class="modeSwitch" title="开启后为黑名单模式；关闭后为白名单模式">
+              <span>黑名单</span>
+              <el-switch :value="blacklistMode" :disabled="busy || !visibilityPolicy" aria-label="黑名单模式" @change="setWhitelistMode(!$event)" />
+            </label>
+            <button v-if="!readOnly && mobilePermissionView === 'existing'" class="phoneAdd" type="button"
+              :aria-label="selectionCount ? '添加成员，已选 ' + selectionCount + ' 个对象' : '添加成员'"
+              :title="selectionCount ? '已选 ' + selectionCount + ' 个对象，点击继续选择' : '添加成员'"
+              @click="mobilePermissionView = 'add'">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="9" cy="7" r="4"/><path d="M2 21v-2a7 5 0 0 1 14 0v2H2M19 7v6m-3-3h6"/>
+              </svg>
+              <b>添加</b>
+              <span v-if="selectionCount" class="phoneAddCount" aria-hidden="true">{{ selectionCount }}</span>
+            </button>
+          </div>
         </div>
       </header>
       <header v-else class="permissionHeader">
         <div :class="['resourceIcon', { room: isRoom, team: isTeam }]">
+          <svg v-if="!usePhoneLayout" class="shieldMark" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.6-3 8.4-7 10-4-1.6-7-5.4-7-10V6l7-3z"/><path d="M9 12l2 2 4-4"/></svg>
           <i
+            v-else
             :class="
               adapter && adapter.icon
                 ? adapter.icon
@@ -156,8 +164,49 @@
                   row.contact.position || '成员'
                 }}</small></span
               >
+              <span
+                v-if="showTreeRoleSelect(row)"
+                class="treeRoleControl"
+                @click.stop
+                @mousedown.stop
+                @dblclick.stop
+                @keydown.stop
+              >
+                <el-dropdown
+                  class="treeRoleDropdown"
+                  trigger="click"
+                  placement="bottom-end"
+                  @command="chooseTreeRole(row, $event)"
+                  @visible-change="setTreeRoleMenu(row, $event)"
+                >
+                  <button
+                    type="button"
+                    :class="['treeRoleSelect', { isDefault: !existingMember(row.contact), isOpen: openTreeRole === row.key, isSaving: savingTreeRole === row.key }]"
+                    :disabled="busy || loading || selectingMembers"
+                    :aria-label="`设置${row.name}的权限：${treeRoleValue(row) ? roleLabel(treeRoleValue(row)) : '默认可编辑'}`"
+                    :aria-expanded="String(openTreeRole === row.key)"
+                    :title="existingMember(row.contact) ? '修改后立即保存' : '全员可见模式下默认可编辑；选择权限后立即保存'"
+                  >
+                    <span>{{ treeRoleValue(row) ? roleLabel(treeRoleValue(row)) : '默认可编辑' }}</span>
+                    <svg v-if="savingTreeRole === row.key" class="treeRoleSpinner" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.6" opacity=".25"/><path d="M8 2.5a5.5 5.5 0 0 1 5.5 5.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+                    <svg v-else class="treeRoleChevron" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </button>
+                  <el-dropdown-menu slot="dropdown" :class="['treeRoleMenu', { 'treeRoleMenu--dark': treeRoleDark }]">
+                    <el-dropdown-item
+                      v-for="option in memberRoleSelectOptions"
+                      :key="option.value"
+                      :command="option.value"
+                      :disabled="option.disabled"
+                      :class="{ active: (treeRoleValue(row) || 'Editor') === option.value }"
+                    >
+                      <span>{{ option.title }}<small v-if="!treeRoleValue(row) && option.value === 'Editor'" class="treeRoleDefaultHint">默认</small></span>
+                      <svg v-if="(treeRoleValue(row) || 'Editor') === option.value" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    </el-dropdown-item>
+                  </el-dropdown-menu>
+                </el-dropdown>
+              </span>
               <button
-                v-if="(!usePhoneLayout || row.type === 'member') && rowPermission(row)"
+                v-if="!showTreeRoleSelect(row) && (!usePhoneLayout || row.type === 'member') && rowPermission(row)"
                 type="button"
                 :class="['permissionBadge', rowPermission(row).tone]"
                 :aria-label="`${row.name}已有权限：${rowPermission(row).label}`"
@@ -187,22 +236,28 @@
             </div>
           </div>
           <div v-if="!usePhoneLayout" class="treeFooter">
-            <span>已选 {{ selectionCount }} 位成员</span>
+            <span>{{ selectionCount ? '已选 ' + selectionSummary : '尚未选择部门或成员' }}</span>
             <button type="button" :disabled="!selectionCount || selectingMembers" @click="clearSelection">清空选择</button>
           </div>
         </section>
         <aside v-show="!usePhoneLayout || mobilePermissionView === 'existing' || phoneDetails" :class="['permissionDetailPane', { withBlacklist: blacklistMode }]" aria-label="授权设置与预览">
-          <div v-if="!usePhoneLayout" class="paneHeader configHeader">
+          <div v-if="!usePhoneLayout && canSetVisibility" class="paneHeader configHeader visibilityModeBar">
+            <div>
+              <h3>可见范围</h3>
+              <span>{{ !visibilityPolicy ? '正在读取可见范围…' : whitelistMode ? '仅下方已授权成员可访问；切至黑名单模式后企业成员默认可编辑' : '企业成员默认可编辑，黑名单成员除外；可按需单独调整成员权限' }}</span>
+            </div>
+            <div class="visibilitySeg" role="radiogroup" aria-label="可见范围">
+              <button type="button" role="radio" :aria-checked="String(whitelistMode)" :class="{ active: !!visibilityPolicy && whitelistMode }" :disabled="busy || !visibilityPolicy" @click="!whitelistMode && setWhitelistMode(true)">指定成员可见</button>
+              <button type="button" role="radio" :aria-checked="String(blacklistMode)" :class="{ active: blacklistMode }" :disabled="busy || !visibilityPolicy" @click="whitelistMode && setWhitelistMode(false)">全员可见 · 黑名单</button>
+            </div>
+          </div>
+          <div v-else-if="!usePhoneLayout" class="paneHeader configHeader visibilityModeBar plainModeBar">
             <div>
               <h3>权限配置</h3>
-              <span>{{ whitelistMode ? '仅白名单成员可查看，并按权限编辑或管理' : '全员可查看，黑名单成员除外；编辑和管理仍需单独授权' }}</span>
+              <span>{{ resourceName }}</span>
             </div>
-            <label v-if="canSetVisibility" class="modeSwitch">
-              <span>{{ whitelistMode ? '白名单模式' : '黑名单模式' }}</span>
-              <el-switch :value="whitelistMode" :disabled="busy || !visibilityPolicy" aria-label="白名单模式" @change="setWhitelistMode" />
-            </label>
           </div>
-          <section v-if="!readOnly" class="detailSection selectedSection">
+          <section v-if="!readOnly && usePhoneLayout" class="detailSection selectedSection">
             <div class="detailTitle">
               <h3>已选对象</h3>
               <span class="selectionCount">{{ selectionCount }}</span>
@@ -244,8 +299,66 @@
               <i class="el-icon-user" /><span>选择部门或成员后，在此确认本次授权对象</span>
             </div>
           </section>
+          <template>
+          <section v-if="!readOnly && !usePhoneLayout" class="detailSection pendingGrantBar" :class="{ hasSelection: selectionCount > 0 }">
+            <p v-if="!selectionCount" class="pendingGrantHint"><i class="el-icon-info" aria-hidden="true" />{{ blacklistMode ? '勾选左侧成员加入黑名单；用名字后的下拉框设置权限' : '在左侧勾选部门或成员后，可在此设置本次权限' }}</p>
+            <template v-else>
+              <div class="pendingGrantTop">
+                <div class="pendingChips">
+                  <span class="pendingGrantLabel">{{ blacklistMode ? '待加入黑名单' : '待授权' }} ({{ selectionCount }})</span>
+                  <span v-for="item in selectedEntities" :key="item.key" class="pendingChip" :title="item.caption">
+                    <span :class="['pendingChipIcon', item.type]"><i :class="item.type === 'department' ? 'el-icon-office-building' : 'el-icon-user'" /></span
+                    ><span class="pendingChipName">{{ item.name }}</span
+                    ><button type="button" aria-label="移除" :disabled="selectingMembers" @click="removeSelection(item)">×</button>
+                  </span>
+                </div>
+                <div v-if="!blacklistMode" class="pendingRoleSeg" role="radiogroup" aria-label="本次授权权限">
+                  <button
+                    v-for="option in roleOptions"
+                    :key="option.value"
+                    type="button"
+                    role="radio"
+                    :aria-checked="String(role === option.value)"
+                    :class="{ active: role === option.value }"
+                    :disabled="option.disabled || selectingMembers"
+                    :title="option.caption"
+                    @click="role = option.value"
+                  >{{ option.title }}</button>
+                </div>
+              </div>
+              <div v-if="displayedDepartmentIds.length || adapter" class="pendingGrantBottom">
+                <div class="applicationSettings pendingDeptOpts">
+                  <template v-if="displayedDepartmentIds.length">
+                    <el-checkbox v-model="autoSelectMembers" :disabled="selectingMembers"
+                      >勾选部门时自动选中全部成员</el-checkbox
+                    ><el-checkbox v-model="includeChildren" :disabled="selectingMembers"
+                      >部门授权包含下属部门</el-checkbox
+                  ></template
+                  ><el-tooltip
+                    v-if="adapter"
+                    content="暂不可用：文件知识库尚未支持按部门或团队整体授权，保存时按所选成员逐人授权，部门后续新成员不会自动获得权限"
+                    placement="top"
+                    ><span class="adapterDisabledOption"
+                      ><el-checkbox :value="false" disabled
+                        >按部门/团队整体授权（暂不可用）</el-checkbox
+                      ></span
+                    ></el-tooltip
+                  >
+                </div>
+                <span class="pendingGrantNote">{{ blacklistMode ? '点击右下角「加入黑名单」生效' : '点击右下角「保存授权」生效' }}</span>
+              </div>
+              <div v-else class="pendingGrantBottom pendingGrantBottomEnd">
+                <span class="pendingGrantNote">{{ blacklistMode ? '点击右下角「加入黑名单」生效' : '点击右下角「保存授权」生效' }}</span>
+              </div>
+            </template>
+          </section>
+          <div v-if="blacklistMode && (!usePhoneLayout || mobilePermissionView === 'existing')" class="blacklistViewTabs" role="tablist" aria-label="查看范围成员">
+            <button type="button" role="tab" :class="{ active: blacklistView === 'blocked' }" :aria-selected="String(blacklistView === 'blocked')" @click="blacklistView = 'blocked'">黑名单成员 {{ visibilityPolicy.blocked.length }}</button>
+            <button type="button" role="tab" :class="{ active: blacklistView === 'granted' }" :aria-selected="String(blacklistView === 'granted')" @click="blacklistView = 'granted'">授权记录 {{ members.length }}</button>
+          </div>
           <RoomBlacklistPanel
             v-if="blacklistMode && visibilityPolicy && (!usePhoneLayout || mobilePermissionView === 'existing')"
+            v-show="blacklistView === 'blocked'"
             ref="blacklist"
             :policy="visibilityPolicy"
             :phone="usePhoneLayout"
@@ -257,51 +370,7 @@
             @remove="removeBlocked"
             @role="updateBlockedRole"
           />
-          <template>
-          <section v-if="!readOnly && !usePhoneLayout" class="detailSection">
-            <h3>{{ isRoom ? '本次单独授权' : '本次授权的目标权限' }}</h3>
-            <el-radio-group v-model="role" class="roleOptions">
-              <el-radio-button
-                v-for="option in roleOptions"
-                :key="option.value"
-                :label="option.value"
-                :disabled="option.disabled"
-                ><strong>{{ option.title }}</strong
-                ><small>{{ option.caption }}</small></el-radio-button
-              >
-            </el-radio-group>
-          </section>
-          <section v-if="!readOnly && !usePhoneLayout" class="detailSection previewSection">
-            <h3>授权范围</h3>
-            <div class="applicationSettings">
-              <el-checkbox v-model="autoSelectMembers" :disabled="selectingMembers"
-                >勾选部门时自动选中全部成员</el-checkbox
-              ><el-checkbox v-model="includeChildren" :disabled="selectingMembers"
-                >部门授权包含下属部门</el-checkbox
-              ><el-tooltip
-                v-if="adapter"
-                content="暂不可用：文件知识库尚未支持按部门或团队整体授权，保存时按所选成员逐人授权，部门后续新成员不会自动获得权限"
-                placement="top"
-                ><span class="adapterDisabledOption"
-                  ><el-checkbox :value="false" disabled
-                    >按部门/团队整体授权（暂不可用）</el-checkbox
-                  ></span
-                ></el-tooltip
-              >
-            </div>
-            <div class="previewBox">
-              <i class="el-icon-circle-check" />
-              <p v-if="selectionCount">
-                <strong>{{ selectionSummary }}</strong
-                ><span>将设为「{{ roleLabel(role) }}」 · {{ pendingChangeSummary }}</span>
-              </p>
-              <p v-else>
-                <strong>尚未选择授权对象</strong
-                ><span>选择后可在此确认影响范围</span>
-              </p>
-            </div>
-          </section>
-          <section ref="existingSection" class="detailSection existingSection">
+          <section v-show="!blacklistMode || blacklistView === 'granted'" ref="existingSection" class="detailSection existingSection" :data-layout="(isFileDialog ? 0 : 1).toString() + (!usePhoneLayout && memberPageCount > 1 ? 1 : 0).toString()">
             <div v-if="!isFileDialog" class="detailTitle">
               <h3>已有权限</h3>
               <div class="existingMeta">
@@ -353,7 +422,8 @@
                 <el-avatar v-if="usePhoneLayout" :key="member.avatar" class="memberAvatar small" :size="46" :src="phoneAvatar(member)">{{ avatarText(member) }}</el-avatar><span v-else class="memberAvatar small">{{ avatarText(member) }}</span
                 ><span class="existingIdentity"
                   ><strong>{{ member.name || member.id }} <svg v-if="usePhoneLayout && isOwnerRole(member.role)" width="16" height="15" viewBox="0 0 20 18" fill="#dca338" aria-label="所有者"><path d="M1 4l5 4 4-7 4 7 5-4-2 10H3zM3 15h14v2H3z"/></svg></strong
-                  ><small v-if="usePhoneLayout && isOwnerRole(member.role)">{{ showPhoneTransfer ? '所有者' : '' }}</small>
+                  ><small v-if="blacklistMode && isBlacklisted(member)" class="blacklistedNote">已在黑名单，当前无法查看</small>
+                  <small v-else-if="usePhoneLayout && isOwnerRole(member.role)">{{ showPhoneTransfer ? '所有者' : '' }}</small>
                   <small v-else-if="usePhoneLayout && isRoom">{{ memberSourceLabel(member) }}</small>
                   <small v-else-if="!usePhoneLayout || member.department">{{ member.department || '成员' }}<template v-if="memberSourceLabel(member)"> · {{ memberSourceLabel(member) }}</template></small></span
                 ><span
@@ -364,6 +434,7 @@
                 ><button v-else-if="isMobileViewport" type="button" class="mobileMemberRole" :aria-label="`修改${member.name || member.id}的权限`" @click="mobileRoleMember = member">{{ roleLabel(editableMemberRole(member)) || '可查看' }} <i class="el-icon-arrow-down" /></button><el-select
                   v-else
                   size="mini"
+                  popper-class="permissionRolePopper"
                   :class="['memberRoleSelect', String(member.role).toLowerCase()]"
                   :value="editableMemberRole(member)"
                   :aria-label="`修改${member.name || member.id}的权限`"
@@ -510,18 +581,18 @@
           已选 {{ selectionCount }}{{ displayedDepartmentIds.length ? ' 项' : ' 人' }}
           <i :class="phoneDetails ? 'el-icon-arrow-down' : 'el-icon-arrow-up'" />
         </button>
-        <label class="phoneRole"><i class="el-icon-edit" />{{ roleLabel(role) }}<i class="el-icon-arrow-down" />
+        <label v-if="!blacklistMode" class="phoneRole"><i class="el-icon-edit" />{{ roleLabel(role) }}<i class="el-icon-arrow-down" />
           <select v-model="role" aria-label="本次授权权限">
             <option v-for="option in roleOptions" :key="option.value" :value="option.value" :disabled="option.disabled">{{ option.title }}</option>
           </select>
         </label>
       </div>
       <button type="button" class="phoneConfirm" :disabled="grantDisabled" @click="grantSelected">
-        {{ loadFailed ? '加载失败，请重新打开' : busy ? '正在保存…' : selectingMembers ? '正在选择…' : '确认授权' }}
+        {{ loadFailed ? '加载失败，请重新打开' : busy ? '正在保存…' : selectingMembers ? '正在选择…' : blacklistMode ? '加入黑名单' : '确认授权' }}
       </button>
     </div>
     <span v-if="!readOnly && !usePhoneLayout" slot="footer" class="permissionFooter">
-      <span class="footerHint"><i class="el-icon-info" /> {{ loadFailed ? '加载失败，请关闭后重试' : whitelistMode ? '白名单模式下，只有已授权成员可以查看' : blacklistMode ? '保存授权会保存所选权限，并把成员加入黑名单' : isFolderManager ? '可管理人员可新增可查看、可编辑；可管理仍仅限所有者' : '勾选授权保存后生效；列表修改即时生效' }}</span>
+      <span class="footerHint"><i class="el-icon-info" /> {{ footerHintText }}</span>
       <span>
         <el-button v-if="!embedded" @click="shown = false">取消</el-button>
         <el-button
@@ -529,7 +600,7 @@
           :disabled="grantDisabled"
           :loading="busy"
           @click="grantSelected"
-        >{{ busy ? '正在保存…' : '保存授权' }}</el-button>
+        >{{ busy ? '正在保存…' : blacklistMode ? '加入黑名单' : '保存授权' }}</el-button>
       </span>
     </span>
   </component>
@@ -576,6 +647,10 @@ export default {
     keepGrantSelection: false,
     grantFailed: false,
     accessTab: 'limits',
+    blacklistView: 'blocked',
+    openTreeRole: '',
+    savingTreeRole: '',
+    treeRoleDark: false,
     contactTotal: null,
     contacts: [],
     searchResults: [],
@@ -723,8 +798,7 @@ export default {
       if (this.readOnly || this.busy || this.loading || this.loadFailed || this.selectingMembers || !this.selectionCount) return true
       // A department selected without auto-selection may still need loading at save time.
       if (this.blacklistMode) {
-        return this.selectionFullyLoaded && !this.pendingBlocks.length &&
-          !this.selectedMemberChanges.some(item => this.needsRoleChange(item.member))
+        return this.selectionFullyLoaded && !this.pendingBlocks.length
       }
       return this.selectionFullyLoaded && !this.selectedMemberChanges.length
     },
@@ -1014,6 +1088,18 @@ export default {
     selectionCount() {
       return this.displayedDepartmentIds.length + this.selectedUserIds.length
     },
+    footerHintText() {
+      if (this.loadFailed) return '加载失败，请关闭后重试'
+      if (this.blacklistMode) {
+        return this.selectionCount
+          ? '保存后将已选 ' + this.selectionCount + ' 个对象加入黑名单，这些成员将无法查看'
+          : '左侧名字后切换权限立即生效；勾选成员后可加入黑名单'
+      }
+      if (this.selectionCount) return '保存后将为已选 ' + this.selectionCount + ' 个对象授予「' + this.roleLabel(this.role) + '」权限'
+      if (this.whitelistMode) return '当前为指定成员可见：只有已授权成员可以查看'
+      if (this.isFolderManager) return '可管理人员可新增可查看、可编辑；可管理仍仅限所有者'
+      return '在左侧勾选部门或成员后保存授权；列表中的权限修改即时生效'
+    },
     selectionSummary() {
       const parts = []
       if (this.displayedDepartmentIds.length)
@@ -1158,7 +1244,8 @@ export default {
       this.members = []
       this.visibility = null
       this.visibilityPolicy = null
-      this.accessTab = 'limits'
+      this.accessTab = 'limits',
+      this.blacklistView = 'blocked'
       this.contactTotal = null
       this.departmentOptions = []
       this.roleFilter = ''
@@ -1185,6 +1272,11 @@ export default {
         ])
         if (version !== this.loadVersion) return
         this.departmentOptions = departments
+        if (!this.usePhoneLayout && !this.expandedDepartments.length && this.rootDepartments.length) {
+          // 打开时默认展开根部门，直接看到一级部门
+          this.expandedDepartments = this.rootDepartments.map(item => item.id)
+          this.expandedDepartments.forEach(id => { this.loadDepartmentContacts(id) })
+        }
         this.role = this.defaultRole
         if (this.canSetVisibility) {
           try {
@@ -1508,9 +1600,11 @@ export default {
     inspectRowPermission(row) {
       if (this.blacklistMode && row.type === 'member' && this.identityKeys(row.contact).some(id => this.blockedIds.has(id))) {
         this.mobilePermissionView = 'existing'
+        this.blacklistView = 'blocked'
         if (this.$refs.blacklist) this.$refs.blacklist.query = row.name
         return
       }
+      if (this.blacklistMode) this.blacklistView = 'granted'
       this.mobilePermissionView = 'existing'
       this.memberQuery = row.type === 'member' ? row.name : ''
       this.roleFilter = ''
@@ -1879,16 +1973,16 @@ export default {
     setWhitelistMode(enabled) {
       const message = enabled
         ? '开启白名单后，只有已授权成员可以查看。'
-        : '关闭白名单后恢复黑名单模式：企业成员默认可查看，黑名单成员除外。'
+        : '关闭白名单后恢复黑名单模式：企业成员默认可编辑，黑名单成员除外。'
       return this.confirmBlacklistChange(message, 'toggle', !enabled)
     },
     removeBlocked(person) {
-      return this.confirmBlacklistChange(`确认将「${person.name || person.id}」移出黑名单？移出后将恢复原权限。`, 'remove', person.id)
+      return this.confirmBlacklistChange(`确认将「${person.name || person.id}」移出黑名单？移出后将恢复单独设置的权限；未单独设置时默认可编辑。`, 'remove', person.id)
     },
     blockedRole(person) {
       const member = this.identityKeys(person).map(id => this.memberByIdentity.get(id)).find(Boolean)
       if (member && this.isOwnerRole(member.role)) return 'Owner'
-      return member ? this.editableMemberRole(member) : 'Viewer'
+      return member ? this.editableMemberRole(member) : 'Editor'
     },
     updateBlockedRole(person, role) {
       const member = this.identityKeys(person).map(id => this.memberByIdentity.get(id)).find(Boolean)
@@ -1897,24 +1991,68 @@ export default {
         id: person.id,
         userId: person.wecomUserId || person.id,
         name: person.name,
-        role: 'Viewer'
+        role: 'Editor'
       }, role)
     },
     async saveBlacklistGrant() {
-      const shouldGrant = !this.selectionFullyLoaded ||
-        this.selectedMemberChanges.some(item => this.needsRoleChange(item.member))
-      if (shouldGrant) {
-        this.keepGrantSelection = true
-        this.grantFailed = false
-        try {
-          await this.grantSelected()
-        } finally {
-          this.keepGrantSelection = false
-        }
-        if (this.grantFailed || this.loadFailed) return
+      // In blacklist mode the checked members are only blocked.
+      // Roles are granted separately through the inline dropdowns.
+      this.blacklistView = 'blocked'
+      return this.updateBlacklist('add')
+    },
+    isBlacklisted(contact) {
+      return !!contact && this.identityKeys(contact).some(id => this.blockedIds.has(id))
+    },
+    showTreeRoleSelect(row) {
+      if (!this.blacklistMode || this.readOnly || row.type !== 'member') return false
+      return !this.isOwnerMember(row.contact) && !this.isBlacklisted(row.contact)
+    },
+    treeRoleValue(row) {
+      const member = this.existingMember(row.contact)
+      return member ? this.editableMemberRole(member) : ''
+    },
+    setTreeRoleMenu(row, visible) {
+      if (visible) {
+        this.openTreeRole = row.key;
+        this.treeRoleDark = !!(this.$el && this.$el.closest && this.$el.closest('body.isDark, .productShell--dark')) ||
+          document.body.classList.contains('isDark');
+      } else if (this.openTreeRole === row.key) this.openTreeRole = '';
+    },
+    async chooseTreeRole(row, value) {
+      this.openTreeRole = '';
+      if (!value || value === (this.treeRoleValue(row) || 'Editor')) return;
+      if (!this.showTreeRoleSelect(row) || this.busy || this.loading || this.loadFailed || this.selectingMembers) return;
+      this.savingTreeRole = row.key;
+      try {
+        await this.changeTreeRole(row, { target: { value } });
+      } finally {
+        if (this.savingTreeRole === row.key) this.savingTreeRole = '';
       }
-      if (this.pendingBlocks.length || !this.selectionFullyLoaded) return this.updateBlacklist('add')
-      this.clearSelection()
+    },
+    async changeTreeRole(row, event) {
+      const select = event && event.target
+      const next = select ? select.value : ''
+      const restore = () => { if (select) select.value = this.treeRoleValue(row) }
+      const option = this.memberRoleSelectOptions.find(item => item.value === next)
+      if (!this.showTreeRoleSelect(row) || !option || option.disabled ||
+          this.busy || this.loading || this.loadFailed || this.selectingMembers) {
+        restore()
+        return
+      }
+      const member = this.existingMember(row.contact)
+      try {
+        if (member) {
+          await this.updateRole(member, next)
+        } else {
+          const id = String(row.contact.userId || row.contact.id || row.id)
+          await this.run(() => this.isRoom
+            ? shareService.addMember(this.resourceId, id, next)
+            : folderService.setMember(this.resourceId, id, next.toLowerCase()), next)
+        }
+      } finally {
+        restore()
+        this.$nextTick(restore)
+      }
     },
     async confirmBlacklistChange(message, action, value) {
       const policy = this.visibilityPolicy
@@ -1943,6 +2081,7 @@ export default {
         })
         if (version !== this.loadVersion) return
         this.visibilityPolicy = policy
+        if (action === 'toggle' || action === 'add') this.blacklistView = 'blocked'
         if (action === 'add') {
           this.cancelPhoneSelection()
           if (this.$refs.blacklist) this.$refs.blacklist.query = ''
@@ -3188,7 +3327,7 @@ body.isDark, .productShell--dark {
 .treeLabel strong { font-size: 13px; font-weight: 600; }
 .treeLabel small { color: #8b919a; }
 .memberAvatar, .treeIcon { border-radius: 8px; background: #f3f4f6; color: #4b5563; }
-.departmentMemberToggle { display: none; }
+.departmentMemberToggle { display: none !important; }
 .permissionBadge, .permissionBadge.blocked { border: 0; background: #f3f4f6; color: #6b7280; padding: 3px 8px; border-radius: 999px; }
 .permissionBadge i { display: none; }
 .treeFooter { display: flex; justify-content: space-between; align-items: center; padding: 10px 16px 12px; color: #8b919a; font-size: 12px; }
@@ -3216,4 +3355,551 @@ body.isDark, .productShell--dark {
 .permissionFooter /deep/ .el-button--primary { background: #1f2328; border-color: #1f2328; }
 .permissionFooter /deep/ .el-button--primary.is-disabled { background: #e5e7eb; border-color: #e5e7eb; color: #fff; }
 .permissionFooter /deep/ .el-button--default { border-color: #e5e7eb; color: #1f2328; }
+</style>
+<style lang="less">
+/* 脑图权限管理弹窗：黑白极简重设计（仅桌面 / iPad，手机 phonePermissions 不受影响） */
+.el-dialog.folderPermissionDialog:has(.permissionRedesign) {
+  max-width: 1080px;
+  border-radius: 16px;
+  border: 1px solid #d4d4d8;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.16);
+}
+.permissionRedesign {
+  color: #18181b;
+  .permissionHeader { align-items: center; gap: 12px; padding: 0 0 16px; }
+  .resourceIcon, .resourceIcon.room, .resourceIcon.team {
+    width: 36px; height: 36px; border-radius: 10px; background: #18181b; color: #fff;
+  }
+  .permissionHeader h2 { font-size: 16px; font-weight: 650; letter-spacing: -0.2px; color: #18181b; }
+  .permissionHeader p { margin-top: 2px; font-size: 12px; color: #71717a; }
+  .closeBtn { width: 30px; height: 30px; border-radius: 7px; color: #71717a; font-size: 22px; }
+  .closeBtn:hover { background: #f4f4f5; color: #18181b; }
+
+  .permissionWorkspace {
+    display: grid;
+    grid-template-columns: 360px minmax(0, 1fr);
+    gap: 0;
+    border: 1px solid #ededf0;
+    border-radius: 12px;
+    overflow: hidden;
+  }
+  .organizationPane, .permissionDetailPane { border: 0; border-radius: 0; }
+  .organizationPane { background: #fafafa; border-right: 1px solid #ededf0; }
+  .permissionDetailPane {
+    display: flex; flex-direction: column; gap: 12px;
+    padding: 16px 20px 14px; background: #fff;
+    overflow-x: hidden; overflow-y: auto;
+  }
+
+  /* left pane */
+  .organizationPane .paneHeader { padding: 16px 18px 10px; align-items: baseline; }
+  .organizationPane .paneHeader > div { display: flex; align-items: baseline; justify-content: space-between; flex: 1; min-width: 0; gap: 8px; }
+  .organizationPane .paneHeader h3 { font-size: 13.5px; font-weight: 650; color: #18181b; }
+  .organizationPane .paneHeader span { margin-top: 0; font-size: 11.5px; color: #71717a; white-space: nowrap; }
+  .organizationPane .paneAction { display: none; }
+  .organizationPane .paneHeader button { color: #52525b; }
+  .treeToolbar { padding: 0 18px 10px; }
+  .treeToolbar .el-input__inner, .existingSearch .el-input__inner, .roomBlacklist .el-input__inner {
+    height: 34px; border: 1px solid #e4e4e7; border-radius: 8px; background: #fff; color: #18181b; font-size: 12.5px;
+  }
+  .organizationTree { padding: 2px 10px 10px; }
+  .treeRow { min-height: 36px; border-radius: 8px; color: #27272a; }
+  .treeRow:hover { background: #f4f4f5; }
+  .treeRow.selected { background: #f4f4f5; }
+  .treeLabel { flex-direction: row; align-items: center; gap: 8px; padding: 0; }
+  .treeLabel strong { font-weight: 500; color: #27272a; }
+  .treeRow.department > .treeLabel strong { font-weight: 600; }
+  .treeLabel small { margin-left: auto; color: #a1a1aa; font-size: 11.5px; }
+  .treeIcon, .memberAvatar { width: 22px; height: 22px; flex-basis: 22px; border-radius: 6px; background: #ececef; color: #3f3f46; }
+  .memberAvatar { border-radius: 50%; font-size: 11px; }
+  .el-checkbox__inner { border-radius: 4px; border-color: #d4d4d8; }
+  .el-checkbox__input.is-checked .el-checkbox__inner,
+  .el-checkbox__input.is-indeterminate .el-checkbox__inner { background-color: #18181b; border-color: #18181b; }
+  .el-checkbox__input.is-focus .el-checkbox__inner { border-color: #18181b; }
+  .treeFooter { padding: 10px 18px; border-top: 1px solid #ededf0; color: #71717a; font-size: 12px; }
+  .treeFooter button { color: #52525b; font-weight: 500; }
+  .treeFooter button:disabled { color: #c4c4c8; cursor: default; }
+
+  /* visibility mode bar */
+  .visibilityModeBar {
+    flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 10px 12px; background: #fafafa; border: 1px solid #e4e4e7; border-radius: 10px;
+  }
+  .visibilityModeBar h3 { margin: 0; font-size: 12.5px; font-weight: 600; color: #18181b; }
+  .visibilityModeBar span { display: block; margin-top: 2px; font-size: 11.5px; color: #71717a; }
+  .visibilitySeg, .pendingRoleSeg {
+    display: inline-flex; flex-shrink: 0; gap: 2px; padding: 3px; background: #ececef; border-radius: 8px;
+  }
+  .visibilitySeg button, .pendingRoleSeg button {
+    border: 0; background: transparent; padding: 5px 11px; border-radius: 6px;
+    font-size: 12px; color: #52525b; cursor: pointer; white-space: nowrap; line-height: 18px;
+  }
+  .visibilitySeg button.active, .pendingRoleSeg button.active {
+    background: #fff; color: #18181b; font-weight: 600; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+  }
+  .visibilitySeg button:disabled, .pendingRoleSeg button:disabled { opacity: .5; cursor: not-allowed; }
+
+  /* compact pending grant bar */
+  .pendingGrantBar {
+    flex: 0 0 auto; padding: 10px 14px; border: 1px solid #e4e4e7; border-radius: 10px; background: #fff;
+  }
+  .pendingGrantHint { display: flex; align-items: center; gap: 6px; margin: 0; min-height: 22px; font-size: 12px; color: #71717a; }
+  .pendingGrantTop { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+  .pendingChips { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; flex: 1; max-height: 72px; overflow-y: auto; }
+  .pendingGrantLabel { font-size: 12px; font-weight: 600; color: #52525b; margin-right: 2px; white-space: nowrap; }
+  .pendingChip {
+    display: inline-flex; align-items: center; gap: 5px; max-width: 180px;
+    padding: 3px 6px 3px 4px; border-radius: 999px; background: #f4f4f5; border: 1px solid #e4e4e7;
+    font-size: 12px; color: #18181b;
+  }
+  .pendingChipIcon { width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; background: #e4e4e7; color: #3f3f46; font-size: 10px; flex-shrink: 0; }
+  .pendingChipName { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pendingChip button { border: 0; background: transparent; color: #a1a1aa; cursor: pointer; font-size: 14px; line-height: 1; padding: 0 2px; }
+  .pendingChip button:hover { color: #18181b; }
+  .pendingGrantBottom { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; }
+  .pendingGrantBottomEnd { justify-content: flex-end; margin-top: 6px; }
+  .pendingDeptOpts { flex-direction: row; flex-wrap: wrap; gap: 6px 14px; margin-bottom: 0; }
+  .pendingDeptOpts .el-checkbox__label { font-size: 11.5px; color: #52525b; }
+  .pendingGrantNote { font-size: 11.5px; color: #71717a; white-space: nowrap; }
+
+  /* blacklist panel (only rendered in blacklist mode) */
+  .roomBlacklist { padding: 10px 12px; border: 1px solid #e4e4e7; border-radius: 10px; max-height: 190px; }
+  .roomBlacklist .blockedList { overflow-y: auto; min-height: 0; }
+
+  /* existing members */
+  .existingSection {
+    flex: 1 1 auto; min-height: 220px; padding: 0;
+    display: grid; grid-template-columns: minmax(0, 1fr) 190px; grid-auto-rows: auto;
+    align-content: start; gap: 10px;
+  }
+  .existingSection > .detailTitle { grid-column: ~"1 / -1"; }
+  .existingSection > .permissionFilters { grid-column: 1; align-self: center; margin-top: 0; gap: 6px; }
+  .existingSection > .existingSearch { grid-column: 2; margin: 0; align-self: center; }
+  .existingSection > .existingList { grid-column: ~"1 / -1"; flex: none; min-height: 160px; margin-top: 0; border: 1px solid #ededf0; border-radius: 10px; overflow-y: auto; }
+  .existingSection > .memberPager { grid-column: ~"1 / -1"; margin-top: 0; }
+  .permissionFilter { padding: 4px 10px; border: 0; border-radius: 999px; background: #f4f4f5; color: #52525b; font-size: 12px; }
+  .permissionFilter.active, .permissionFilters .active { background: #18181b; color: #fff; }
+  .permissionFilter:hover:not(.active) { border-color: transparent; color: #18181b; background: #e4e4e7; }
+  .existingHead { background: #fafafa; color: #71717a; border-bottom: 1px solid #f4f4f5; }
+  .existingRow { border-bottom: 1px solid #f4f4f5; }
+  .existingIdentity strong { color: #18181b; font-weight: 600; }
+  .existingIdentity small { color: #71717a; }
+  .memberRoleSelect .el-input__inner { border-radius: 6px; }
+  .ownerBadge { display: inline-block; padding: 3px 9px; border-radius: 6px; background: #18181b; color: #fff !important; font-size: 12px; }
+  .removeBtn { color: #a1a1aa; }
+  .removeBtn:hover:not(:disabled) { color: #dc2626; }
+  .transferBtn { color: #52525b; }
+
+  /* thin scrollbars */
+  .organizationTree, .permissionDetailPane, .existingList, .pendingChips, .roomBlacklist .blockedList {
+    scrollbar-width: thin; scrollbar-color: #d4d4d8 transparent;
+  }
+  .organizationTree::-webkit-scrollbar, .permissionDetailPane::-webkit-scrollbar, .existingList::-webkit-scrollbar,
+  .pendingChips::-webkit-scrollbar, .roomBlacklist .blockedList::-webkit-scrollbar { width: 6px; height: 6px; }
+  .organizationTree::-webkit-scrollbar-thumb, .permissionDetailPane::-webkit-scrollbar-thumb, .existingList::-webkit-scrollbar-thumb,
+  .pendingChips::-webkit-scrollbar-thumb, .roomBlacklist .blockedList::-webkit-scrollbar-thumb { background: #d4d4d8; border-radius: 999px; }
+  .organizationTree::-webkit-scrollbar-track, .permissionDetailPane::-webkit-scrollbar-track, .existingList::-webkit-scrollbar-track { background: transparent; }
+  button:focus-visible { outline-color: #18181b; }
+}
+.el-dialog.folderPermissionDialog:has(.permissionRedesign) .el-dialog__footer {
+  padding: 12px 24px; border-top: 1px solid #ededf0; background: #fafafa;
+}
+.el-dialog.folderPermissionDialog:has(.permissionRedesign) .permissionFooter .el-button { border-radius: 8px; }
+.el-dialog.folderPermissionDialog:has(.permissionRedesign) .permissionFooter .el-button--primary { background: #18181b; border-color: #18181b; }
+.el-dialog.folderPermissionDialog:has(.permissionRedesign) .permissionFooter .el-button--primary.is-disabled { background: #e4e4e7; border-color: #e4e4e7; color: #fff; }
+.el-dialog.folderPermissionDialog:has(.permissionRedesign) .footerHint { color: #71717a; }
+.el-dialog.folderPermissionDialog:has(.permissionRedesign) .footerHint i { color: #a1a1aa; }
+
+/* iPad / narrow: stack panes, keep everything reachable by scrolling */
+@media (max-width: 900px) {
+  .permissionRedesign .permissionWorkspace {
+    display: flex; flex-direction: column; overflow-y: auto;
+  }
+  .permissionRedesign .organizationPane {
+    flex: 0 0 auto; min-height: 300px; max-height: 46vh; border-right: 0; border-bottom: 1px solid #ededf0;
+  }
+  .permissionRedesign .permissionDetailPane { flex: 0 0 auto; overflow: visible; }
+  .permissionRedesign .existingSection { min-height: 260px; }
+  .permissionRedesign .existingSection > .existingList { max-height: 340px; }
+  .permissionRedesign .visibilityModeBar,
+  .permissionRedesign .pendingGrantTop,
+  .permissionRedesign .pendingGrantBottom { flex-wrap: wrap; }
+}
+@media (min-width: 768px) and (max-width: 900px) {
+  .permissionRedesign.filePermissions .permissionWorkspace {
+    display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); overflow: hidden;
+  }
+  .permissionRedesign.filePermissions .organizationPane {
+    min-height: 0; max-height: 100%; border-right: 1px solid #ededf0; border-bottom: 0;
+  }
+  .permissionRedesign.filePermissions .permissionDetailPane {
+    overflow-y: auto; padding: 12px;
+  }
+  .permissionRedesign .visibilityModeBar { flex-wrap: wrap; }
+  .permissionRedesign .existingSection { grid-template-columns: minmax(0, 1fr); }
+  .permissionRedesign .existingSection > .existingSearch { grid-column: 1; }
+}
+
+/* dark mode */
+body.isDark, .productShell--dark {
+  .el-dialog.folderPermissionDialog:has(.permissionRedesign) { border-color: #424c57; }
+  .permissionRedesign {
+    .permissionWorkspace { border-color: #424c57; }
+    .resourceIcon, .resourceIcon.room, .resourceIcon.team { background: #e8eef4; color: #18181b; }
+    .permissionHeader h2, .organizationPane .paneHeader h3, .visibilityModeBar h3, .existingIdentity strong { color: #e8eef4; }
+    .organizationPane { background: #23282e; border-color: #424c57; }
+    .permissionDetailPane { background: #262b30; }
+    .visibilityModeBar { background: #23282e; border-color: #424c57; }
+    .visibilitySeg, .pendingRoleSeg { background: #323c47; }
+    .visibilitySeg button, .pendingRoleSeg button { color: #acbac8; }
+    .visibilitySeg button.active, .pendingRoleSeg button.active { background: #3d4854; color: #fff; }
+    .pendingGrantBar, .roomBlacklist { background: #262b30; border-color: #424c57; }
+    .pendingChip { background: #323c47; border-color: #424c57; color: #e8eef4; }
+    .pendingChipIcon { background: #424c57; color: #dce5ee; }
+    .treeRow:hover, .treeRow.selected { background: #343e49; }
+    .treeLabel strong { color: #e8eef4; }
+    .treeFooter { border-color: #424c57; }
+    .permissionFilter { background: #323c47; color: #acbac8; }
+    .permissionFilter.active, .permissionFilters .active { background: #e8eef4; color: #18181b; }
+    .existingSection > .existingList { border-color: #424c57; }
+    .existingHead { background: #23282e; border-color: #3a434d; }
+    .existingRow { border-color: #3a434d; }
+    .ownerBadge { background: #e8eef4; color: #18181b !important; }
+    .el-checkbox__input.is-checked .el-checkbox__inner,
+    .el-checkbox__input.is-indeterminate .el-checkbox__inner { background-color: #e8eef4; border-color: #e8eef4; }
+    .el-checkbox__input.is-checked .el-checkbox__inner::after { border-color: #18181b; }
+  }
+  .el-dialog.folderPermissionDialog:has(.permissionRedesign) .el-dialog__footer { background: #23282e; border-color: #424c57; }
+  .el-dialog.folderPermissionDialog:has(.permissionRedesign) .permissionFooter .el-button--primary { background: #e8eef4; border-color: #e8eef4; color: #18181b; }
+}
+</style>
+<style lang="less">
+/* 重设计补充：隐藏树行里的「勾选全部成员」（部门选项已移到待授权栏），压缩黑名单空态 */
+@media (min-width: 768px) {
+  .permissionRedesign .organizationTree .treeRow .departmentMemberToggle,
+  .permissionRedesign .organizationTree .treeRow.department .departmentMemberToggle,
+  .permissionRedesign .organizationTree .treeRow.department.authorized .departmentMemberToggle { display: none !important; }
+}
+.permissionRedesign .organizationTree .treeRow.department, .permissionRedesign .organizationTree .treeRow.member { grid-template-columns: 22px 18px 26px minmax(0, 1fr) max-content !important; }
+.permissionRedesign .organizationTree .treeRow .treeLabel strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal !important; white-space: nowrap !important; }
+.permissionRedesign .organizationTree .treeRow .treeLabel small { white-space: nowrap; }
+.permissionRedesign .organizationTree .treeRow .permissionBadge { max-width: none; white-space: nowrap; }
+.el-dialog.folderPermissionDialog .permissionRedesign.filePermissions .organizationTree .treeRow.department.authorized .permissionBadge { max-width: none; white-space: nowrap; }
+.permissionRedesign .roomBlacklist .blockedList .empty { min-height: 0; padding: 10px 0; }
+.permissionRedesign .roomBlacklist { max-height: 170px; }
+</style>
+
+<style lang="less">
+/* 部门行：名称与人数不再重叠，人数紧跟名称，权限徽标靠右 */
+.permissionRedesign .organizationTree .treeRow .treeLabel { display: flex !important; flex-direction: row !important; align-items: baseline !important; gap: 6px !important; min-width: 0 !important; overflow: hidden; }
+.permissionRedesign .organizationTree .treeRow .treeLabel strong { flex: 0 1 auto; min-width: 2em; }
+.permissionRedesign .organizationTree .treeRow .treeLabel small { flex: 0 0 auto; margin-left: 0 !important; }
+.permissionRedesign .organizationTree .treeRow .permissionBadge { justify-self: end; }
+</style>
+
+<style lang="less">
+/* 黑名单模式：右侧主区域只显示实际黑名单，左侧成员可直接设置权限 */
+.permissionDialogBody .blacklistViewTabs {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 6px; min-width: 0;
+}
+.permissionDialogBody .blacklistViewTabs button {
+  border: 0; background: #f4f4f5; color: #52525b; border-radius: 999px;
+  padding: 5px 12px; font-size: 12px; line-height: 18px; cursor: pointer; white-space: nowrap;
+}
+.permissionDialogBody .blacklistViewTabs button.active { background: #18181b; color: #fff; font-weight: 500; }
+.permissionDialogBody .permissionDetailPane.withBlacklist > .roomBlacklist {
+  flex: 1 1 0 !important; min-height: 140px; max-height: none !important;
+  padding: 0; border: 0; background: transparent; box-sizing: border-box; gap: 10px;
+}
+.permissionDialogBody .permissionDetailPane.withBlacklist > .roomBlacklist > .listHead {
+  position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap;
+}
+.permissionDialogBody .permissionDetailPane.withBlacklist > .roomBlacklist > .el-input { flex: 0 0 auto; }
+.permissionDialogBody .permissionDetailPane.withBlacklist > .roomBlacklist > .blockedList {
+  flex: 1 1 0; min-height: 100px; max-height: none; overflow-y: auto;
+  border-color: #ededf0; box-sizing: border-box;
+}
+.permissionDialogBody .permissionDetailPane.withBlacklist > .roomBlacklist .blockedPerson {
+  padding: 10px 14px; border-bottom: 1px solid #f4f4f5; color: #18181b;
+}
+.permissionDialogBody .permissionDetailPane.withBlacklist > .roomBlacklist .blockedPerson:last-child { border-bottom: 0; }
+.permissionDialogBody .permissionDetailPane.withBlacklist > .roomBlacklist .blockedPerson .initial {
+  width: 28px; height: 28px; flex: 0 0 28px; border-radius: 50%; background: #fef2f2; color: #b13c30;
+}
+.permissionDialogBody .permissionDetailPane.withBlacklist > .roomBlacklist .blockedPerson button { color: #52525b; font-size: 12px; white-space: nowrap; }
+.permissionDialogBody .permissionDetailPane.withBlacklist > .roomBlacklist .blockedPerson button:hover { color: #18181b; }
+.permissionDialogBody .permissionDetailPane.withBlacklist > .roomBlacklist .blockedList .empty {
+  min-height: 120px; padding: 24px 0; box-sizing: border-box;
+}
+.permissionDialogBody .permissionDetailPane.withBlacklist > .roomBlacklist .blockedList .empty i { font-size: 22px; }
+.permissionDialogBody .blacklistedNote { color: #b13c30 !important; }
+
+.permissionDialogBody .organizationTree .treeRow .treeRoleControl {
+  grid-column: 5; grid-row: 1; justify-self: end; flex: 0 0 auto;
+  display: inline-flex; align-items: center; margin-left: 4px;
+}
+.permissionDialogBody .organizationTree .treeRow .treeRoleSelect {
+  width: 76px; height: 26px; box-sizing: border-box; padding: 0 18px 0 7px;
+  border: 1px solid #e4e4e7; border-radius: 6px; background-color: #fff;
+  color: #18181b; font: inherit; font-size: 12px; line-height: 24px;
+  appearance: none; -webkit-appearance: none; cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 10 10'%3E%3Cpath d='M2 3.5l3 3 3-3' fill='none' stroke='%2371717a' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 5px center;
+}
+.permissionDialogBody .organizationTree .treeRow .treeRoleSelect.isDefault { color: #71717a; background-color: transparent; }
+.permissionDialogBody .organizationTree .treeRow .treeRoleSelect:hover:not(:disabled) { border-color: #a1a1aa; }
+.permissionDialogBody .organizationTree .treeRow .treeRoleSelect:focus { outline: none; border-color: #18181b; }
+.permissionDialogBody .organizationTree .treeRow .treeRoleSelect:disabled { opacity: .6; cursor: default; }
+.permissionDialogBody .organizationTree .treeRow .permissionBadge.blocked { background: #fef2f2; color: #b13c30; }
+.permissionRedesign .organizationTree .treeRow:has(.treeRoleControl) .treeLabel small { display: none; }
+
+@media (max-width: 900px) {
+  .permissionRedesign .permissionDetailPane.withBlacklist > .roomBlacklist {
+    flex: 0 0 auto !important;
+  }
+  .permissionRedesign .permissionDetailPane.withBlacklist > .roomBlacklist > .blockedList {
+    flex: 0 0 auto; max-height: 340px;
+  }
+}
+@media (min-width: 768px) and (max-width: 900px) {
+  .permissionRedesign.filePermissions .permissionDetailPane.withBlacklist > .roomBlacklist {
+    flex: 1 1 0 !important;
+  }
+  .permissionRedesign.filePermissions .permissionDetailPane.withBlacklist > .roomBlacklist > .blockedList {
+    flex: 1 1 0; max-height: none;
+  }
+}
+@media (max-width: 767px) {
+  .el-dialog.folderPermissionDialog .phonePermissions .organizationTree .treeRow .treeRoleControl { grid-column: 5; }
+  .el-dialog.folderPermissionDialog .phonePermissions .organizationTree .treeRow .treeRoleSelect { width: 82px; height: 36px; font-size: 14px; }
+  .el-dialog.folderPermissionDialog .phonePermissions .blacklistViewTabs { margin-bottom: 10px; }
+}
+
+body.isDark, .productShell--dark {
+  .permissionDialogBody .blacklistViewTabs button { background: #323c47; color: #acbac8; }
+  .permissionDialogBody .blacklistViewTabs button.active { background: #e8eef4; color: #18181b; }
+  .permissionDialogBody .permissionDetailPane.withBlacklist > .roomBlacklist { color: #e8eef4; }
+  .permissionDialogBody .permissionDetailPane.withBlacklist > .roomBlacklist > .blockedList { border-color: #424c57; }
+  .permissionDialogBody .permissionDetailPane.withBlacklist > .roomBlacklist .blockedPerson { color: #e8eef4; border-color: #3a434d; }
+  .permissionDialogBody .permissionDetailPane.withBlacklist > .roomBlacklist .blockedPerson .initial { background: #49302f; color: #ffaaa4; }
+  .permissionDialogBody .permissionDetailPane.withBlacklist > .roomBlacklist .blockedPerson button { color: #acbac8; }
+  .permissionDialogBody .organizationTree .treeRow .treeRoleSelect {
+    background-color: #29313b; border-color: #526170; color: #e8eef4;
+  }
+  .permissionDialogBody .organizationTree .treeRow .treeRoleSelect.isDefault { color: #acbac8; }
+  .permissionDialogBody .permissionDetailPane .blacklistedNote,
+  .permissionDialogBody .blacklistedNote { color: #ffaaa4 !important; }
+  .permissionDialogBody .organizationTree .treeRow .permissionBadge.blocked { background: #49302f; color: #ffaaa4; }
+}
+</style>
+<style lang="less">
+@media (max-width: 767px) {
+  .el-dialog.folderPermissionDialog .phonePermissions.mobilePermission-existing .permissionDetailPane.withBlacklist { overflow-y: auto; }
+  .el-dialog.folderPermissionDialog .phonePermissions.mobilePermission-existing .permissionDetailPane.withBlacklist > .roomBlacklist {
+    flex: 1 0 260px !important;
+    min-height: 260px;
+  }
+}
+</style>
+
+<style lang="less">
+/* 左侧权限下拉框：黑白圆角菜单 */
+.permissionDialogBody .organizationTree .treeRow .treeRoleDropdown { display: inline-flex; line-height: 1; }
+.permissionDialogBody .organizationTree .treeRow button.treeRoleSelect {
+  display: inline-flex; align-items: center; justify-content: space-between; gap: 5px;
+  width: 76px; height: 26px; margin: 0; padding: 0 7px 0 9px; box-sizing: border-box;
+  border: 1px solid #e4e4e7; border-radius: 7px; background: #fff; color: #18181b;
+  font-family: inherit; font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap;
+  cursor: pointer; box-shadow: 0 1px 2px rgba(0, 0, 0, .03);
+  transition: background-color .15s ease, border-color .15s ease, color .15s ease;
+}
+.permissionDialogBody .organizationTree .treeRow button.treeRoleSelect.isDefault { color: #71717a; background: #fff; font-weight: 400; }
+.permissionDialogBody .organizationTree .treeRow button.treeRoleSelect:hover:not(:disabled),
+.permissionDialogBody .organizationTree .treeRow button.treeRoleSelect.isOpen { background: #f4f4f5; border-color: #d4d4d8; }
+.permissionDialogBody .organizationTree .treeRow button.treeRoleSelect:focus { outline: none; }
+.permissionDialogBody .organizationTree .treeRow button.treeRoleSelect:focus-visible { outline: 2px solid #18181b; outline-offset: 1px; }
+.permissionDialogBody .organizationTree .treeRow button.treeRoleSelect:disabled { opacity: .65; cursor: default; }
+.permissionDialogBody .organizationTree .treeRow .treeRoleChevron { flex: 0 0 auto; color: #71717a; transition: transform .18s ease; }
+.permissionDialogBody .organizationTree .treeRow button.treeRoleSelect.isOpen .treeRoleChevron { transform: rotate(180deg); }
+.permissionDialogBody .organizationTree .treeRow .treeRoleSpinner { flex: 0 0 auto; animation: treeRoleSpin .8s linear infinite; }
+@keyframes treeRoleSpin { to { transform: rotate(360deg); } }
+
+ul.el-dropdown-menu.el-popper.treeRoleMenu {
+  min-width: 112px; box-sizing: border-box; padding: 4px; margin-top: 5px; margin-bottom: 5px;
+  border: 1px solid #e4e4e7; border-radius: 10px; background: #fff;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .08);
+}
+ul.el-dropdown-menu.el-popper.treeRoleMenu .popper__arrow { display: none; }
+ul.el-dropdown-menu.el-popper.treeRoleMenu li.el-dropdown-menu__item {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  box-sizing: border-box; margin: 0; padding: 6px 10px; border-radius: 7px;
+  font-size: 12.5px; line-height: 18px; color: #3f3f46; background: transparent; white-space: nowrap; cursor: pointer;
+}
+ul.el-dropdown-menu.el-popper.treeRoleMenu li.el-dropdown-menu__item:not(.is-disabled):hover,
+ul.el-dropdown-menu.el-popper.treeRoleMenu li.el-dropdown-menu__item:not(.is-disabled):focus { background: #f4f4f5; color: #18181b; outline: none; }
+ul.el-dropdown-menu.el-popper.treeRoleMenu li.el-dropdown-menu__item.active { color: #18181b; font-weight: 600; }
+ul.el-dropdown-menu.el-popper.treeRoleMenu li.el-dropdown-menu__item.is-disabled { color: #a1a1aa; cursor: not-allowed; }
+
+body.isDark .permissionDialogBody .organizationTree .treeRow button.treeRoleSelect,
+.productShell--dark .permissionDialogBody .organizationTree .treeRow button.treeRoleSelect { background: #27272a; border-color: #3f3f46; color: #f4f4f5; box-shadow: none; }
+body.isDark .permissionDialogBody .organizationTree .treeRow button.treeRoleSelect.isDefault,
+.productShell--dark .permissionDialogBody .organizationTree .treeRow button.treeRoleSelect.isDefault { color: #a1a1aa; }
+body.isDark .permissionDialogBody .organizationTree .treeRow button.treeRoleSelect:hover:not(:disabled),
+body.isDark .permissionDialogBody .organizationTree .treeRow button.treeRoleSelect.isOpen,
+.productShell--dark .permissionDialogBody .organizationTree .treeRow button.treeRoleSelect:hover:not(:disabled),
+.productShell--dark .permissionDialogBody .organizationTree .treeRow button.treeRoleSelect.isOpen { background: #3f3f46; border-color: #52525b; }
+body.isDark .permissionDialogBody .organizationTree .treeRow .treeRoleChevron,
+.productShell--dark .permissionDialogBody .organizationTree .treeRow .treeRoleChevron { color: #a1a1aa; }
+body.isDark .permissionDialogBody .organizationTree .treeRow button.treeRoleSelect:focus-visible,
+.productShell--dark .permissionDialogBody .organizationTree .treeRow button.treeRoleSelect:focus-visible { outline-color: #f4f4f5; }
+
+ul.el-dropdown-menu.el-popper.treeRoleMenu.treeRoleMenu--dark,
+body.isDark ul.el-dropdown-menu.el-popper.treeRoleMenu { background: #18181b; border-color: #3f3f46; box-shadow: 0 8px 24px rgba(0, 0, 0, .4); }
+ul.el-dropdown-menu.el-popper.treeRoleMenu.treeRoleMenu--dark li.el-dropdown-menu__item,
+body.isDark ul.el-dropdown-menu.el-popper.treeRoleMenu li.el-dropdown-menu__item { color: #d4d4d8; background: transparent; }
+ul.el-dropdown-menu.el-popper.treeRoleMenu.treeRoleMenu--dark li.el-dropdown-menu__item:not(.is-disabled):hover,
+ul.el-dropdown-menu.el-popper.treeRoleMenu.treeRoleMenu--dark li.el-dropdown-menu__item:not(.is-disabled):focus,
+ul.el-dropdown-menu.el-popper.treeRoleMenu.treeRoleMenu--dark li.el-dropdown-menu__item.active,
+body.isDark ul.el-dropdown-menu.el-popper.treeRoleMenu li.el-dropdown-menu__item:not(.is-disabled):hover,
+body.isDark ul.el-dropdown-menu.el-popper.treeRoleMenu li.el-dropdown-menu__item:not(.is-disabled):focus,
+body.isDark ul.el-dropdown-menu.el-popper.treeRoleMenu li.el-dropdown-menu__item.active { background: #27272a; color: #f4f4f5; }
+ul.el-dropdown-menu.el-popper.treeRoleMenu.treeRoleMenu--dark li.el-dropdown-menu__item.is-disabled,
+body.isDark ul.el-dropdown-menu.el-popper.treeRoleMenu li.el-dropdown-menu__item.is-disabled { color: #71717a; }
+
+/* 右侧授权记录的权限下拉菜单保持一致 */
+.el-select-dropdown.el-popper.permissionRolePopper { margin-top: 5px; border: 1px solid #e4e4e7; border-radius: 10px; background: #fff; box-shadow: 0 8px 24px rgba(0, 0, 0, .08); }
+.el-select-dropdown.el-popper.permissionRolePopper .popper__arrow { display: none; }
+.el-select-dropdown.el-popper.permissionRolePopper .el-select-dropdown__list { padding: 4px; }
+.el-select-dropdown.el-popper.permissionRolePopper .el-select-dropdown__item { height: auto; padding: 6px 10px; border-radius: 7px; font-size: 12.5px; line-height: 18px; color: #3f3f46; background: transparent; }
+.el-select-dropdown.el-popper.permissionRolePopper .el-select-dropdown__item:hover,
+.el-select-dropdown.el-popper.permissionRolePopper .el-select-dropdown__item.hover { background: #f4f4f5; color: #18181b; }
+.el-select-dropdown.el-popper.permissionRolePopper .el-select-dropdown__item.selected { color: #18181b; font-weight: 600; }
+body.isDark .el-select-dropdown.el-popper.permissionRolePopper { background: #18181b; border-color: #3f3f46; }
+body.isDark .el-select-dropdown.el-popper.permissionRolePopper .el-select-dropdown__item { color: #d4d4d8; background: transparent; }
+body.isDark .el-select-dropdown.el-popper.permissionRolePopper .el-select-dropdown__item:hover,
+body.isDark .el-select-dropdown.el-popper.permissionRolePopper .el-select-dropdown__item.hover,
+body.isDark .el-select-dropdown.el-popper.permissionRolePopper .el-select-dropdown__item.selected { background: #27272a; color: #f4f4f5; }
+
+@media (max-width: 767px) {
+  .el-dialog.folderPermissionDialog .phonePermissions .organizationTree .treeRow button.treeRoleSelect { width: 82px; height: 36px; font-size: 14px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .permissionDialogBody .treeRoleSelect, .permissionDialogBody .treeRoleChevron { transition: none !important; }
+}
+
+/* 桌面端：弹窗加高并垂直居中 */
+@media (min-width: 901px) {
+  .el-dialog.folderPermissionDialog.folderPermissionDialog:has(.permissionRedesign) {
+    position: fixed; top: 0; right: 0; bottom: 0; left: 0;
+    margin: auto !important; box-sizing: border-box;
+    height: ~"min(84vh, 800px)";
+    min-height: ~"min(580px, calc(100vh - 48px))";
+    max-height: ~"calc(100vh - 48px)";
+  }
+  .el-dialog.folderPermissionDialog.folderPermissionDialog:has(.permissionRedesign) > .el-dialog__body {
+    flex: 1 1 0; min-height: 0; padding-bottom: 16px; box-sizing: border-box;
+  }
+  .el-dialog.folderPermissionDialog.folderPermissionDialog .permissionRedesign {
+    flex: 1 1 0; min-height: 0;
+  }
+  .el-dialog.folderPermissionDialog.folderPermissionDialog .permissionRedesign > .permissionHeader { flex: 0 0 auto; }
+  .el-dialog.folderPermissionDialog.folderPermissionDialog .permissionRedesign .permissionWorkspace {
+    flex: 1 1 0; min-height: 0; height: auto;
+    grid-template-rows: ~"minmax(0, 1fr)";
+  }
+  .el-dialog.folderPermissionDialog.folderPermissionDialog .permissionRedesign .organizationPane,
+  .el-dialog.folderPermissionDialog.folderPermissionDialog .permissionRedesign .permissionDetailPane {
+    height: auto; min-height: 0; max-height: none; box-sizing: border-box;
+  }
+  .el-dialog.folderPermissionDialog.folderPermissionDialog .permissionRedesign .organizationTree {
+    flex: 1 1 0; min-height: 0; overflow-y: auto;
+  }
+  .el-dialog.folderPermissionDialog.folderPermissionDialog .permissionRedesign .permissionDetailPane.withBlacklist > .roomBlacklist {
+    flex: 1 1 0 !important; min-height: 0; max-height: none !important;
+  }
+  .el-dialog.folderPermissionDialog.folderPermissionDialog .permissionRedesign .permissionDetailPane.withBlacklist > .roomBlacklist > .blockedList {
+    flex: 1 1 0; min-height: 0; max-height: none; overflow-x: hidden; overflow-y: auto;
+  }
+  .el-dialog.folderPermissionDialog.folderPermissionDialog .permissionRedesign .permissionDetailPane.withBlacklist > .roomBlacklist > .blockedList > .empty { min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; box-sizing: border-box; }
+  .el-dialog.folderPermissionDialog.folderPermissionDialog .permissionRedesign .existingSection { display: grid; flex: 1 1 0; min-height: 0; grid-template-columns: ~'minmax(0, 1fr) 190px'; align-content: stretch; grid-auto-rows: auto; }
+  .el-dialog.folderPermissionDialog.folderPermissionDialog .permissionRedesign .existingSection > .existingList { grid-column: ~'1 / -1'; min-height: 0; overflow-x: hidden; overflow-y: auto; box-sizing: border-box; }
+  .el-dialog.folderPermissionDialog.folderPermissionDialog .permissionRedesign .existingSection > .memberPager { margin: 0; justify-self: end; }
+  .el-dialog.folderPermissionDialog.folderPermissionDialog .permissionRedesign .existingSection[data-layout='00'] { grid-template-rows: ~'auto minmax(0, 1fr)'; }
+  .el-dialog.folderPermissionDialog.folderPermissionDialog .permissionRedesign .existingSection[data-layout='01'] { grid-template-rows: ~'auto minmax(0, 1fr) auto'; }
+  .el-dialog.folderPermissionDialog.folderPermissionDialog .permissionRedesign .existingSection[data-layout='10'] { grid-template-rows: ~'auto auto minmax(0, 1fr)'; }
+  .el-dialog.folderPermissionDialog.folderPermissionDialog .permissionRedesign .existingSection[data-layout='11'] { grid-template-rows: ~'auto auto minmax(0, 1fr) auto'; }
+  .el-dialog.folderPermissionDialog.folderPermissionDialog .permissionRedesign .existingSection .existingEmpty { min-height: 100%; margin: 0; display: flex; align-items: center; justify-content: center; box-sizing: border-box; }
+}
+</style>
+
+<style lang="less">
+.permissionDialogBody .organizationTree .treeRow .treeRoleDropdown .treeRoleSelect,
+.permissionDialogBody .organizationTree .treeRow button.treeRoleSelect { width: auto; min-width: 76px; max-width: 100%; }
+.permissionDialogBody .organizationTree .treeRow .treeRoleControl { align-self: center; justify-self: end; }
+ul.el-dropdown-menu.el-popper.treeRoleMenu { min-width: 132px; }
+ul.el-dropdown-menu.el-popper.treeRoleMenu .treeRoleDefaultHint { margin-left: 5px; font-size: 11px; font-weight: 400; color: #a1a1aa; }
+ul.el-dropdown-menu.el-popper.treeRoleMenu li.el-dropdown-menu__item.active { background: #f4f4f5; }
+ul.el-dropdown-menu.el-popper.treeRoleMenu.treeRoleMenu--dark li.el-dropdown-menu__item.active { background: #27272a; }
+@media (max-width: 767px) {
+ .el-dialog.folderPermissionDialog .phonePermissions .organizationTree .treeRow button.treeRoleSelect { width: auto; min-width: 82px; }
+}
+</style>
+
+<style lang="less">
+@media (max-width: 767px) {
+  .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 40px; }
+  .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle h2 { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 20px; line-height: 28px; font-weight: 600; color: #18181b; }
+  .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitleActions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: 0 0 auto; margin-left: auto; }
+  .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle .modeSwitch { display: inline-flex; align-items: center; gap: 6px; margin: 0; min-height: 36px; color: #52525b; font-size: 13px; line-height: 1; white-space: nowrap; cursor: pointer; }
+  .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle .modeSwitch .el-switch { display: inline-flex; align-items: center; flex: 0 0 auto; }
+  .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle .modeSwitch .el-switch__core {  border-color: #d4d4d8; background: #e4e4e7; }
+  .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle .modeSwitch .el-switch__core::after { background-color: #fff; }
+  .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle .modeSwitch .el-switch.is-checked .el-switch__core { border-color: #18181b; background: #18181b; }
+  .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle .phoneAdd { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; gap: 4px; width: auto; height: 36px; min-height: 36px; min-width: 0; padding: 0 10px; box-sizing: border-box; border: 1px solid #18181b; border-radius: 10px; background: #18181b; color: #fff; font-family: inherit; font-size: 13px; line-height: 1; white-space: nowrap; }
+  .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle .phoneAdd:active { background: #3f3f46; border-color: #3f3f46; }
+  .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle .phoneAdd:focus-visible { outline: 2px solid #18181b; outline-offset: 2px; }
+  .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle .phoneAdd svg { display: block; flex: 0 0 auto; }
+  .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle .phoneAdd b { font-weight: 500; }
+  .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle .phoneAdd .phoneAddCount { position: static; display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; margin-left: 2px; padding: 0 5px; box-sizing: border-box; border-radius: 9px; background: #fff; color: #18181b; font-size: 11px; font-weight: 600; line-height: 18px; }
+  .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTop .phoneClose, .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTop .phoneBack { background: #f4f4f5; color: #18181b; }
+  @media (max-width: 389px) {
+  .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle { gap: 5px; }
+  .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle h2 { font-size: 18px; }
+  .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitleActions { gap: 6px; }
+  .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle .modeSwitch { gap: 4px; font-size: 12px; }
+  .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle .phoneAdd { padding: 0 8px; gap: 3px; font-size: 12px; }
+  }
+  @media (max-width: 359px) { .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle { flex-wrap: wrap; } }
+  body.isDark .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle h2 { color: #f4f4f5; }
+  body.isDark .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle .modeSwitch { color: #d4d4d8; }
+  body.isDark .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle .modeSwitch .el-switch__core { background: #3f3f46; border-color: #52525b; }
+  body.isDark .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle .modeSwitch .el-switch__core::after { background: #d4d4d8; }
+  body.isDark .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle .modeSwitch .el-switch.is-checked .el-switch__core { background: #f4f4f5; border-color: #f4f4f5; }
+  body.isDark .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle .modeSwitch .el-switch.is-checked .el-switch__core::after { background: #18181b; }
+  body.isDark .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle .phoneAdd { background: #f4f4f5; border-color: #f4f4f5; color: #18181b; }
+  body.isDark .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle .phoneAdd:active { background: #d4d4d8; border-color: #d4d4d8; }
+  body.isDark .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle .phoneAdd:focus-visible { outline-color: #f4f4f5; }
+  body.isDark .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle .phoneAdd .phoneAddCount { background: #18181b; color: #f4f4f5; }
+  body.isDark .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTop .phoneClose, body.isDark .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTop .phoneBack { background: #27272a; color: #f4f4f5; }
+  .productShell--dark .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle h2 { color: #f4f4f5; }
+  .productShell--dark .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle .modeSwitch { color: #d4d4d8; }
+  .productShell--dark .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle .modeSwitch .el-switch__core { background: #3f3f46; border-color: #52525b; }
+  .productShell--dark .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle .modeSwitch .el-switch__core::after { background: #d4d4d8; }
+  .productShell--dark .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle .modeSwitch .el-switch.is-checked .el-switch__core { background: #f4f4f5; border-color: #f4f4f5; }
+  .productShell--dark .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle .modeSwitch .el-switch.is-checked .el-switch__core::after { background: #18181b; }
+  .productShell--dark .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle .phoneAdd { background: #f4f4f5; border-color: #f4f4f5; color: #18181b; }
+  .productShell--dark .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle .phoneAdd:active { background: #d4d4d8; border-color: #d4d4d8; }
+  .productShell--dark .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle .phoneAdd:focus-visible { outline-color: #f4f4f5; }
+  .productShell--dark .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle .phoneAdd .phoneAddCount { background: #18181b; color: #f4f4f5; }
+  .productShell--dark .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTop .phoneClose, .productShell--dark .el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTop .phoneBack { background: #27272a; color: #f4f4f5; }
+}
+</style>
+
+<style lang="less">
+@media (max-width: 767px) {
+.el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle .modeSwitch > span { flex: 0 0 auto; white-space: nowrap; }
+.el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle .modeSwitch .el-switch { flex: 0 0 auto !important; }
+.el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle .modeSwitch .el-switch__core { flex: 0 0 auto; border-radius: 20px; }
+.el-dialog.folderPermissionDialog .phonePermissions .phoneHeading .phoneTitle .modeSwitch .el-switch:not(.is-checked) .el-switch__core { transition: none; }
+}
 </style>

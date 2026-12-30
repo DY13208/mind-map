@@ -406,6 +406,12 @@ function sqlVisibleRoom(uid, granted) {
     else (${granted}) or ${sqlOrganizationViewer(uid)} end)`
 }
 
+// Fallback for listing queries only: existing grants always take precedence.
+function sqlDefaultOrganizationRole(uid) {
+  return `(case when ${sqlOrganizationViewer(uid)} and not coalesce(${uid} = any(r.view_blocked), false)
+    then 'editor' else 'viewer' end)`
+}
+
 async function viewingPolicy(db, key, actor, body) {
   if (body) {
     const { enabled, blocked, revision } = body
@@ -712,7 +718,9 @@ async function getAccess(db, roomKey, userId) {
   const mine = members.rows.find(row => row.user_id === uid)
   const granted = mine && resolveMemberRole(mine)
   const blocked = room.rows[0].blocked && granted !== 'owner'
-  const fallback = uid && room.rows[0].org_viewer ? 'viewer' : null
+  // All-members-visible mode grants edit access only to members without a grant.
+  // Any resolved room, folder or team grant is preserved, including viewer.
+  const fallback = uid && room.rows[0].org_viewer ? 'editor' : null
   return {
     exists: true,
     deleted: false,
@@ -868,7 +876,7 @@ async function listAccessibleRooms(db, options = {}) {
         'my.role',
         'my.override_role',
         'my.acl_v2'
-      )}, 'viewer') as role,
+      )}, ${sqlDefaultOrganizationRole('$' + String(userParam))}) as role,
        false as legacy_open`
     : `, null::text as role, false as legacy_open`
   const listSql = `select r.room_key, r.title, r.cos_key, r.version, r.created_at, r.updated_at
@@ -1595,6 +1603,7 @@ module.exports = {
   sqlResolveMemberRole,
   sqlPrimarySource,
   sqlVisibleRoom,
+  sqlDefaultOrganizationRole,
   viewingPolicy,
   normalizeActorId,
   parseSuperAdminIds,
