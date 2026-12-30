@@ -229,6 +229,7 @@ output/*.py
 !/scripts/
 /scripts/*
 !/scripts/wcpd-local-cli.cjs
+!/scripts/promote-room-viewers.sql
 !/web/scripts/testWorkbuddyCli.browser.cjs
 !/web/tests/contextmenu-workbuddy-cli.test.cjs
 !/web/tests/job-result-direct-attachment.test.cjs

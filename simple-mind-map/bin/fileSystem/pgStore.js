@@ -308,6 +308,12 @@ function createPgFileStore(pool) {
       )
       return res.rows[0]
     },
+    async isTeamMember(teamId, userId) {
+      const result = await pool.query(
+        `select 1 from teams t join team_members m on m.team_id = t.id and m.corp_id = t.corp_id
+         where t.id = $1 and t.deleted_at is null and m.user_id = $2`, [teamId, userId])
+      return result.rows.length > 0
+    },
     async listFolders(opts = {}) {
       const userId = opts.userId || ''
       const bypass = !!opts.bypass || !userId
@@ -355,6 +361,7 @@ function createPgFileStore(pool) {
       }
       const params = [userId]
       const team = teamClause(params)
+      const onlyId = opts.onlyId ? ' and f.id = $' + params.push(opts.onlyId) : ''
       const res = await pool.query(
         `with recursive folder_access as (
            select f.id as folder_id, f.team_id, fm.role
@@ -384,7 +391,7 @@ function createPgFileStore(pool) {
          left join effective_members fm on fm.folder_id = f.id
          left join wecom_users cu on cu.user_id = f.created_by
          where f.deleted_at is null
-           ${team.sql}
+           ${team.sql}${onlyId}
            and (
              f.created_by = $1
              or (fm.user_id is not null and not (f.view_all and $1 = any(f.view_blocked)))

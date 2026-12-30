@@ -172,7 +172,7 @@ export default {
   props: {
     folder: Object,
     editable: { type: Boolean, default: true },
-    allowShare: { type: Boolean, default: true },
+    allowShare: { type: Boolean, default: false },
     selectable: { type: Boolean, default: false },
     selected: { type: Boolean, default: false },
     canSelect: { type: Boolean, default: true }

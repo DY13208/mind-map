@@ -208,7 +208,7 @@ class Render {
     // 节点高亮框
     this.highlightBoxNode = null
     this.highlightBoxNodeStyle = null
-    this._pasteFromNativeEvent = false
+    this._copyPromise = null
     // 上一次节点激活数据
     this.lastActiveNodeList = []
     // 布局
@@ -680,15 +680,11 @@ class Render {
     this.mindMap.keyCommand.addShortcut('Control+x', () => {
       this.cut()
     })
-    // 粘贴节点。优先走原生 paste 事件（见 handlePaste），避免 HTTP 下读剪贴板失败、以及与 paste 重复插入。
+    // 系统剪贴板由原生 paste 独占。仅内部剪贴板需要从键盘直接粘贴。
     this.mindMap.keyCommand.addShortcut('Control+v', () => {
-      setTimeout(() => {
-        if (this._pasteFromNativeEvent) {
-          this._pasteFromNativeEvent = false
-          return
-        }
+      if (this.mindMap.opt.disabledClipboard && !this.mindMap.opt.readonly) {
         this.paste()
-      }, 0)
+      }
     })
     // 根节点居中显示
     this.mindMap.keyCommand.addShortcut('Control+Enter', () => {
@@ -1896,7 +1892,7 @@ class Render {
   }
 
   // 插入多个子节点
-  insertMultiChildNode(appointNodes, childList, { preserveView = false } = {}) {
+  insertMultiChildNode(appointNodes, childList, { preserveView = false, collapsePastedBranches = false } = {}) {
     if (!childList || childList.length <= 0) return
     appointNodes = formatDataToArray(appointNodes)
     if (this.activeNodeList.length <= 0 && appointNodes.length <= 0) {
@@ -1909,18 +1905,31 @@ class Render {
       !preserveView && this.getNewNodeBehavior(false, true).focusNewNode
     const params = {
       richText: isRichText,
-      isActive: focusNewNode
+      isActive: focusNewNode && !collapsePastedBranches
     }
     if (!preserveView) params.expand = true
     if (isRichText) params.resetRichText = true
     childList = addDataToAppointNodes(childList, params)
+    // 粘贴后只选中可见的分支首节点，隐藏的后代不参与下一次操作。
+    if (collapsePastedBranches && focusNewNode) {
+      childList.forEach(child => { child.data.isActive = true })
+    }
+    const collapsedUids = []
+    const collapseBranch = child => {
+      if (child.children?.length || child.data.childCount > 0) {
+        child.data.expand = false
+        collapsedUids.push(child.data.uid)
+      }
+    }
     let createNewId = false
     list.forEach(node => {
       childList = simpleDeepClone(childList)
       if (!node.nodeData.children) {
         node.nodeData.children = []
       }
-      childList = createUidForAppointNodes(childList, createNewId, null, true)
+      childList = createUidForAppointNodes(
+        childList, createNewId, collapsePastedBranches ? collapseBranch : null, true
+      )
       // 第一个引用不需要重新创建uid，后面的需要重新创建，否则id会重复
       createNewId = true
       node.nodeData.children.push(...childList)
@@ -1934,6 +1943,9 @@ class Render {
         node.generalizationBelongNode.createGeneralizationNode()
       }
     })
+    if (collapsedUids.length) {
+      this.mindMap.emit('personal_expand_change', { collapsedUids })
+    }
     if (focusNewNode) {
       this.clearActiveNodeList()
     }
@@ -2149,18 +2161,18 @@ class Render {
 
   // 复制节点
   async copy() {
-    if (this._copyPromise) {
-      try {
-        await this._copyPromise
-      } catch (e) {
-        // ignore
-      }
-    }
-    this._copyPromise = this.copyNow()
+    const nodes = this.getClipboardNodeList()
+    return this.queueClipboardWrite(() => this.copyNow(nodes))
+  }
+
+  async queueClipboardWrite(run) {
+    // 立即记录最新操作，连续复制后按下粘贴时要等最后一次写入。
+    const pending = this._copyPromise ? this._copyPromise.then(run, run) : run()
+    this._copyPromise = pending
     try {
-      await this._copyPromise
+      await pending
     } finally {
-      this._copyPromise = null
+      if (this._copyPromise === pending) this._copyPromise = null
     }
   }
 
@@ -2181,13 +2193,12 @@ class Render {
     return ordered.concat([...pending])
   }
 
-  async copyNow() {
-    if (this.activeNodeList.length <= 0) {
+  async copyNow(nodeList = this.getClipboardNodeList()) {
+    if (!nodeList.length) {
       this.beingCopyData = null
       return
     }
     historyClipboard.clearHistoryCopy()
-    const nodeList = this.getClipboardNodeList()
     const cooperate = this.mindMap.cooperate
     if (cooperate && typeof cooperate.copyNodeTrees === 'function') {
       this.beingCopyData = await cooperate.copyNodeTrees(nodeList)
@@ -2195,26 +2206,14 @@ class Render {
       this.beingCopyData = nodeList.map(copyClipboardNodeTree)
     }
     if (!this.beingCopyData) return
-    if (!this.mindMap.opt.disabledClipboard) {
-      await setDataToClipboard(createSmmFormatData(this.beingCopyData, cooperate && cooperate.httpRoomKey))
-    }
+    const payload = createSmmFormatData(this.beingCopyData, cooperate && cooperate.httpRoomKey)
+    if (!this.mindMap.opt.disabledClipboard) await setDataToClipboard(payload)
+    return payload
   }
 
   // 剪切节点
   async cut() {
-    if (this._copyPromise) {
-      try {
-        await this._copyPromise
-      } catch (e) {
-        // ignore
-      }
-    }
-    this._copyPromise = this.cutNow()
-    try {
-      await this._copyPromise
-    } finally {
-      this._copyPromise = null
-    }
+    return this.queueClipboardWrite(() => this.cutNow())
   }
 
   async cutNow() {
@@ -2229,12 +2228,16 @@ class Render {
       const nodeList = this.getClipboardNodeList(true)
       copied = await cooperate.copyNodeTrees(nodeList)
     }
+    let payload, write
     this.mindMap.execCommand('CUT_NODE', copyData => {
       this.beingCopyData = copied || copyData
+      payload = createSmmFormatData(this.beingCopyData, cooperate && cooperate.httpRoomKey)
       if (!this.mindMap.opt.disabledClipboard) {
-        setDataToClipboard(createSmmFormatData(this.beingCopyData, cooperate && cooperate.httpRoomKey))
+        write = setDataToClipboard(payload)
       }
     })
+    await write
+    return payload
   }
 
   isClipboardPasteTargetBlocked(event) {
@@ -2287,12 +2290,18 @@ class Render {
 
   // 原生 paste：HTTP 可用，且点击节点后焦点在 SVG 上也能粘贴
   handlePaste(event) {
+    if (event.defaultPrevented) return
     if (this.mindMap.opt.historyInteractionPaused) return
     if (this.mindMap.opt.readonly) return
     const { disabledClipboard } = this.mindMap.opt
     if (disabledClipboard) return
     if (this.isClipboardPasteTargetBlocked(event)) return
     if (this.activeNodeList.length <= 0) return
+    // 协同子树还在读取时，事件里的剪贴板快照可能仍是上一次的内容。
+    if (this._copyPromise) {
+      event.preventDefault()
+      return this.paste()
+    }
     const clipboardData =
       event.clipboardData ||
       (event.originalEvent && event.originalEvent.clipboardData)
@@ -2300,7 +2309,6 @@ class Render {
     const payload = this.readClipboardDataFromEvent(clipboardData)
     // 剪贴板里是本地文件：上传附件，禁止当成超链接/纯文本路径
     if (payload.files && payload.files.length) {
-      this._pasteFromNativeEvent = true
       event.preventDefault()
       this.mindMap.emit('attach_local_files', {
         files: payload.files,
@@ -2309,7 +2317,6 @@ class Render {
       return
     }
     if (payload.text && isLocalFileReference(payload.text) && !payload.html && !payload.img) {
-      this._pasteFromNativeEvent = true
       event.preventDefault()
       this.mindMap.emit('local_file_hyperlink_blocked', {
         node: this.activeNodeList[0],
@@ -2322,13 +2329,11 @@ class Render {
     }
     if (!payload.text && !payload.html && !payload.img) {
       const historyTrees = this.getHistoryCopyForCurrentRoom()
-      if (!historyTrees) return
-      this._pasteFromNativeEvent = true
+      if (!historyTrees && !this.beingCopyData) return
       event.preventDefault()
       this.paste()
       return
     }
-    this._pasteFromNativeEvent = true
     event.preventDefault()
     this.paste(payload)
   }
@@ -2356,11 +2361,16 @@ class Render {
   async paste(preset = null) {
     if (this.mindMap.opt.historyInteractionPaused) return
     if (this._copyPromise) {
+      const targetUids = this.activeNodeList.map(node => node.getData('uid'))
+      let copied
       try {
-        await this._copyPromise
+        copied = await this._copyPromise
       } catch (e) {
-        // ignore
+        return
       }
+      const { readonly, historyInteractionPaused } = this.mindMap.opt
+      if (!copied || readonly || historyInteractionPaused || this.mindMap._destroyed) return
+      return this.applyClipboardPaste({ pendingCopy: copied, pendingTargets: targetUids })
     }
     const { errorHandler, disabledClipboard } = this.mindMap.opt
     const hasPreset =
@@ -2395,13 +2405,13 @@ class Render {
     }
   }
 
-  async applyClipboardPaste({ text = '', html = '', img = null }) {
+  async applyClipboardPaste({ text = '', html = '', img = null, pendingCopy, pendingTargets }) {
     const jsonPayload = checkSmmFormatData(text)
-    const copiedPayload = readSmmClipboardHtml(html) || (jsonPayload.isSmm
+    const copiedPayload = pendingCopy || readSmmClipboardHtml(html) || (jsonPayload.isSmm
       ? { simpleMindMap: true, data: jsonPayload.data, sourceRoom: jsonPayload.sourceRoom }
       : null)
     if (copiedPayload) {
-      const targetUids = this.activeNodeList.map(node => node.getData('uid'))
+      const targetUids = pendingTargets || this.activeNodeList.map(node => node.getData('uid'))
       if (!targetUids.length) return
       let trees = copiedPayload.data
       if (this.mindMap.opt.customHandleClipboardData) {
@@ -3093,7 +3103,9 @@ class Render {
         createUidForAppointNodes(trees, true, null, true)
       }
     }
-    this.mindMap.execCommand('INSERT_MULTI_CHILD_NODE', appointNodes, trees)
+    this.mindMap.execCommand('INSERT_MULTI_CHILD_NODE', appointNodes, trees, {
+      collapsePastedBranches: true
+    })
   }
 
   //  设置节点样式

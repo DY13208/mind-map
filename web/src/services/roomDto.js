@@ -190,7 +190,7 @@ export function normalizeFolderDto(apiFolder = {}) {
     updatedAt: apiFolder.updatedAt || '',
     roomCount: Number(apiFolder.roomCount || 0),
     role: apiFolder.role || null,
-    canManage: apiFolder.canManage !== false
+    canManage: apiFolder.canManage === true
   }
 }
 

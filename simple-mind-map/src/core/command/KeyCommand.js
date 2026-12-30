@@ -132,8 +132,14 @@ export default class KeyCommand {
     }
     Object.keys(this.shortcutMap).forEach(key => {
       if (this.checkKey(e, key)) {
-        // 粘贴事件不组织，因为要监听paste事件
-        if (!this.checkKey(e, 'Control+v')) {
+        // 只拦截画布上的长按连发，独立按下 Ctrl+V 仍各产生一次原生粘贴。
+        const isPaste = this.checkKey(e, 'Control+v')
+        if (e.repeat && (isPaste || key === 'Control+c' || key === 'Control+x') &&
+          !this.mindMap.renderer.isClipboardPasteTargetBlocked(e)) {
+          e.preventDefault()
+          return
+        }
+        if (!isPaste) {
           e.stopPropagation()
           e.preventDefault()
         }

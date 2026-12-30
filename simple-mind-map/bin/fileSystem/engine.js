@@ -141,7 +141,7 @@ function createFileSystem(options = {}) {
         throw fsError('FOLDER_TEAM_MISMATCH', '不能将个人脑图放入团队文件夹', 400)
       }
       if (!input.bypass) {
-        await assertFolderEditable(folderId, userId, false)
+        await assertFolderDestination(folder, userId, false)
       }
     }
     const graph = defaultRootGraph(title)
@@ -568,37 +568,28 @@ function createFileSystem(options = {}) {
     }, access || {})
   }
 
-  function folderMemberCanWrite(role) {
-    const value = String(role || '').trim().toLowerCase()
-    return value === 'editor' || value === 'manager'
-  }
-
-  async function assertFolderEditable(folderId, userId, bypass) {
-    if (!folderId || bypass || !userId) return
-    const folder = await assertFolderExists(folderId)
-    // Team folders are organized by team membership; room ACL still gates the move.
-    // Callers must still enforce FOLDER_TEAM_MISMATCH so personal rooms cannot enter team folders.
-    if (folder.team_id) return
-    if (folder.created_by && folder.created_by === userId) return
-    const members = await inheritedMembers(store, folderId)
-    const mine = members.find(member => member.user_id === userId)
-    if (mine && folderMemberCanWrite(mine.role)) return
-    // Ancestor owners can still write into descendant folders created by collaborators.
-    let parentId = folder.parent_id
-    while (parentId) {
-      const parent = await store.getFolder(parentId)
-      if (!parent || parent.deleted_at) break
-      if (parent.created_by && parent.created_by === userId) return
-      parentId = parent.parent_id
+  // Visibility grants placement only. Management and file ACLs are independent.
+  async function assertFolderDestination(folder, userId, bypass) {
+    if (bypass) return
+    if (!userId) throw fsError('FORBIDDEN', '请先登录', 403)
+    if (folder.team_id) {
+      // Team creation is membership-gated by the team API. Moves also enter
+      // through the personal file API, where a room grant alone is insufficient.
+      if (!store.isTeamMember || await store.isTeamMember(folder.team_id, userId)) return
+    } else {
+      const rows = store.kind === 'pg'
+        ? await store.listFolders({ userId, onlyId: folder.id })
+        : (await listFolders({ userId })).list
+      if (rows.some(row => row.id === folder.id)) return
     }
-    throw fsError('FORBIDDEN', '没有目标文件夹的编辑权限', 403)
+    throw fsError('FORBIDDEN', '没有目标文件夹的访问权限', 403)
   }
 
   async function moveRoom(roomKey, targetFolderId, input = {}) {
     const access = input.access
     const userId = roomAcl.normalizeUserId(input.userId || '')
     const bypass = !!(input.bypass || (access && access.bypass))
-    if (access && !access.canEdit && !bypass) {
+    if (!bypass && (!access || !access.canEdit)) {
       throw fsError('FORBIDDEN', '没有权限执行该操作', 403)
     }
     const folderId = parseFolderId(targetFolderId)
@@ -617,7 +608,7 @@ function createFileSystem(options = {}) {
           400
         )
       }
-      await assertFolderEditable(folderId, userId, bypass)
+      await assertFolderDestination(folder, userId, bypass)
     }
     const moved = await withInheritanceTransaction(store, async (db, refresh) => {
       const result = await store.updateFolder(roomKey, folderId, db)
@@ -666,14 +657,8 @@ function createFileSystem(options = {}) {
         if (!input.bypass) {
           throw fsError('FORBIDDEN', '没有权限在该文件夹中创建子文件夹', 403)
         }
-      } else if (parent.created_by !== userId && !input.bypass) {
-        const members = await inheritedMembers(store, parentId)
-        const canEdit = members.some(
-          member => member.user_id === userId && folderMemberCanWrite(member.role)
-        )
-        if (!canEdit) {
-          throw fsError('FORBIDDEN', '没有权限在该文件夹中创建子文件夹', 403)
-        }
+      } else {
+        await assertFolderDestination(parent, userId, input.bypass)
       }
     }
     if (await store.folderNameTaken(name, parentId, null, teamId)) {

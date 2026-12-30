@@ -79,6 +79,13 @@ async function main() {
         await destination.evaluate(() => paste())
         await destination.waitForFunction(() => !map.renderer.isRendering)
         const pasted = await destination.evaluate(() => map.getData().children.slice(-1)[0])
+        if (uid === 'branch') {
+          assert.equal(pasted.data.expand, false)
+          assert.equal(pasted.children[0].data.expand, false)
+          assert.equal(pasted.children[0].data.isActive, false)
+          assert.notEqual(pasted.children[1].data.expand, false)
+          assert.equal(await source.evaluate(() => map.renderer.findNodeByUid('branch').getData('expand')), true)
+        }
         const leaf = uid === 'branch' ? pasted.children[0].children[0] : pasted
         assert.equal(leaf.data.attachmentId, 'source-file', 'fresh editor page retains attachment')
         assert.equal(leaf.data.hyperlink, 'https://example.com/source', 'fresh editor page retains hyperlink')
@@ -109,7 +116,29 @@ async function main() {
     }
     assert.equal(await source.evaluate(() => map.renderer.findNodeByUid('summary-a').getData('customLeft')), 10)
     await destination.bringToFront()
+    await destination.evaluate(() => {
+      window.collapsed = []
+      map.on('personal_expand_change', ({ collapsedUids }) => collapsed.push(...(collapsedUids || [])))
+    })
     await destination.evaluate(() => paste('target'))
+    await destination.waitForFunction(() => !map.renderer.isRendering)
+    const folded = await destination.evaluate(() => {
+      const target = map.renderer.findNodeByUid('target')
+      const branch = target.children[2]
+      return {
+        visible: target.children.map(node => node.getData('text')),
+        uid: branch.getData('uid'), collapsed, expanded: branch.getData('expand'),
+        visibleChildren: branch.children.length, savedChildren: branch.nodeData.children.length
+      }
+    })
+    assert.deepEqual(folded.visible, ['已有子节点', ...summaryTitles])
+    assert.equal(folded.expanded, false)
+    assert.equal(folded.visibleChildren, 0)
+    assert.equal(folded.savedChildren, 1)
+    assert.deepEqual(folded.collapsed, [folded.uid])
+    await destination.evaluate(uid => {
+      map.execCommand('SET_NODE_EXPAND', map.renderer.findNodeByUid(uid), true)
+    }, folded.uid)
     await destination.waitForFunction(() => !map.renderer.isRendering)
     const pasted = await destination.evaluate(() => {
       const target = map.renderer.findNodeByUid('target')
@@ -133,8 +162,60 @@ async function main() {
     assert.ok(middle.children[0].left > middle.right)
     assert.ok([...pasted.children, ...middle.children].every(node => node.lineEndsAtNode))
 
+    await source.bringToFront()
+    await source.mouse.move(300, 300)
+    await source.evaluate(() => {
+      select('leaf')
+      window.insertions = []
+      map.on('beforeExecCommand', (name, trees) => {
+        if (name === 'PASTE_NODE') insertions.push(trees[0].data.text)
+      })
+    })
+    await source.keyboard.press('Control+c')
+    await source.waitForFunction(() => !map.renderer._copyPromise)
+    await source.evaluate(() => select('root'))
+    await source.keyboard.down('Control')
+    await source.keyboard.down('v')
+    await source.keyboard.down('v') // auto-repeat
+    await source.keyboard.up('v')
+    await source.keyboard.up('Control')
+    await source.waitForFunction(() => insertions.length && !map.renderer.isRendering)
+    assert.deepEqual(await source.evaluate(() => insertions), ['子主题1'])
+    await source.evaluate(() => {
+      select('root')
+      map.opt.customHandleClipboardData = async payload => payload.data
+      // Two independent pastes in the same turn must not share a fallback timer.
+      for (let i = 0; i < 2; i++) {
+        document.body.dispatchEvent(new KeyboardEvent('keydown', {
+          bubbles: true, ctrlKey: true, keyCode: 86, key: 'v', code: 'KeyV'
+        }))
+        const clipboardData = new DataTransfer()
+        clipboardData.setData('text/plain', JSON.stringify({
+          simpleMindMap: true, data: [{data:{text:'rapid'}, children:[]}]
+        }))
+        document.body.dispatchEvent(new ClipboardEvent('paste', {
+          bubbles: true, cancelable: true, clipboardData
+        }))
+      }
+    })
+    await source.waitForFunction(() => !map.renderer.isRendering)
+    assert.deepEqual(await source.evaluate(() => insertions), ['子主题1', 'rapid', 'rapid'])
+    await source.evaluate(() => select('leaf'))
+    await source.keyboard.press('Control+x')
+    await source.waitForFunction(() => !map.renderer._copyPromise && !map.renderer.isRendering)
+    await source.evaluate(() => select('root'))
+    await source.keyboard.press('Control+v')
+    await source.waitForFunction(() => !map.renderer.isRendering)
+    assert.deepEqual(await source.evaluate(() => insertions), ['子主题1', 'rapid', 'rapid', '子主题1'])
+    await source.evaluate(() => {
+      select('root')
+      document.body.appendChild(document.createElement('textarea')).focus()
+    })
+    await source.keyboard.press('Control+v')
+    assert.equal(await source.locator('textarea:focus').inputValue(), '子主题1')
+    assert.equal(await source.evaluate(() => insertions.length), 4)
     assert.deepEqual(errors, [])
-    console.log('PASS browser clipboard: attachments, links, native copy, cross-page paste, and summary branch order and positioning')
+    console.log('PASS browser clipboard: attachments, links, native copy, cross-page paste, summary branches, repeat, rapid paste, cut and textarea')
   } finally {
     if (browser) await browser.close()
     await new Promise(resolve => server.close(resolve))

@@ -690,20 +690,22 @@ async function handleApi(req, res, options) {
         return true
       }
       if (req.method === 'POST' && !target) {
-        manager(team)
         const body = await readBody(req)
         if (body.folderId || body.folder_id) {
+          manager(team)
           sendJson(res, 200, await assignFolder(db, who, id, body.folderId || body.folder_id))
           return true
         }
+        const parentId = require('./fileSystem/model').parseFolderId(body.parentId || body.parent_id)
+        if (!parentId) manager(team)
         const folder = await fs.createFolder({
           name: body.name,
-          parentId: body.parentId || body.parent_id,
+          parentId,
           userId: who.userId,
           teamId: id,
           bypass: true
         })
-        sendJson(res, 201, { ok: true, folder: { ...folder, canManage: true } })
+        sendJson(res, 201, { ok: true, folder: { ...folder, canManage } })
         return true
       }
       if (target && req.method === 'PATCH') {

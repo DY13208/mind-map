@@ -31,8 +31,9 @@ export default {
   data: () => ({ target: null }),
   computed: {
     folderOptions() {
+      const visible = new Set(this.folders.map(folder => folder.id))
       const byParent = this.folders.reduce((map, folder) => {
-        const key = folder.parentId || ''
+        const key = visible.has(folder.parentId) ? folder.parentId : ''
         if (!map[key]) map[key] = []
         map[key].push(folder)
         return map

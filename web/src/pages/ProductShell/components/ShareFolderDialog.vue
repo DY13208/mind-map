@@ -1289,6 +1289,10 @@ export default {
       } catch (error) {
         if (version !== this.loadVersion) return
         this.loadFailed = true
+        if (!this.adapter && this.resourceType === 'folder' && error.statusCode === 403) {
+          this.shown = false
+          this.$emit('changed')
+        }
         this.$message.error(error.message || '加载权限数据失败')
       } finally {
         if (version === this.loadVersion) this.loading = false
@@ -2104,6 +2108,9 @@ export default {
       else if (this.isRoom) list = await shareService.getMembers(resourceId)
       else {
         const result = await folderService.getMembers(resourceId)
+        if (!result.canManage) {
+          throw Object.assign(new Error('只有文件夹所有者或管理者可以管理权限'), { statusCode: 403 })
+        }
         list = (result.list || []).slice()
         const owner = (folder && (folder.owner || folder.createdBy)) || {}
         const ownerId = String(owner.id || owner.userId || (folder && folder.createdById) || '')

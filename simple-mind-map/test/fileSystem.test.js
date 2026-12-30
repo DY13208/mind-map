@@ -231,7 +231,7 @@ function mockRes() {
   assert.ok(nestedFolders.list.some(item => item.id === child.id))
   assert.ok(nestedFolders.list.some(item => item.id === grandchild.id))
 
-  // Folder editors may create children; file access alone does not grant this right.
+  // Placement follows folder visibility, independently of file editing and folder management.
   const folderAccess = engineWith()
   const sharedParent = await folderAccess.fs.createFolder({ name: 'shared-parent', userId: OWNER })
   await folderAccess.store.setFolderMember(sharedParent.id, EDITOR, 'editor')
@@ -268,25 +268,32 @@ function mockRes() {
   assert.equal((await folderAccess.fs.listFolders({ userId: OTHER })).list.some(item => item.id === sharedParent.id), false, 'whitelist mode hides folders from members without a grant')
   await folderAccess.store.setFolderViewing(sharedParent.id, true, [OTHER], 1)
   assert.equal((await folderAccess.fs.listFolders({ userId: OTHER })).list.some(item => item.id === sharedParent.id), false, 'blacklist hides the folder')
-  await folderAccess.store.setFolderViewing(sharedParent.id, true, [], 2)
-  for (const userId of [VIEWER, OTHER]) {
-    await assert.rejects(
-      folderAccess.fs.createFolder({ name: 'denied-' + userId, parentId: sharedParent.id, userId }),
-      { code: 'FORBIDDEN', statusCode: 403 }
-    )
-  }
-  await folderAccess.store.setFolderMember(sharedParent.id, EDITOR, 'viewer')
-  await assert.rejects(
-    folderAccess.fs.createFolder({ name: 'downgraded-child', parentId: sharedParent.id, userId: EDITOR }),
-    { code: 'FORBIDDEN', statusCode: 403 }
-  )
-  await folderAccess.store.removeFolderMember(sharedParent.id, EDITOR)
-  await assert.rejects(
-    folderAccess.fs.createFolder({ name: 'revoked-child', parentId: sharedParent.id, userId: EDITOR }),
-    { code: 'FORBIDDEN', statusCode: 403 }
-  )
-  assert.strictEqual(await folderAccess.store.countChildFolders(sharedParent.id), 1)
 
+  const ownedByOther = await folderAccess.fs.createRoom({ title: 'movable', userId: OTHER })
+  const moveOther = () => folderAccess.fs.moveRoom(ownedByOther.room.roomKey, sharedParent.id, {
+    userId: OTHER, access: { canEdit: true }
+  })
+  const forbidden = { code: 'FORBIDDEN', statusCode: 403 }
+  const createMap = userId => folderAccess.fs.createRoom({ title: 'new', userId, folderId: sharedParent.id })
+  const createChild = userId => folderAccess.fs.createFolder({ name: 'child-' + userId, parentId: sharedParent.id, userId })
+  for (const action of [moveOther, () => createMap(OTHER), () => createChild(OTHER)]) {
+    await assert.rejects(action(), forbidden)
+  }
+  await folderAccess.store.setFolderViewing(sharedParent.id, false, [], 2)
+  await assert.rejects(createChild(OTHER), forbidden)
+  await assert.rejects(createMap(OTHER), forbidden)
+  await assert.rejects(moveOther(), forbidden)
+  await createChild(VIEWER)
+  await createMap(VIEWER)
+  await folderAccess.store.setFolderViewing(sharedParent.id, true, [], 3)
+  await createChild(OTHER)
+  await createMap(OTHER)
+  await moveOther()
+  await assert.rejects(folderAccess.fs.renameFolder(sharedParent.id, 'no', { userId: VIEWER }), forbidden)
+  await assert.rejects(folderAccess.fs.deleteFolder(sharedParent.id, { userId: OTHER }), forbidden)
+  await folderAccess.store.removeFolderMember(sharedParent.id, EDITOR)
+  await createChild(EDITOR)
+  assert.strictEqual(await folderAccess.store.countChildFolders(sharedParent.id), 4)
   let childNotEmpty = ''
   try {
     await fs.deleteFolder(folder.id, { userId: OWNER })
@@ -331,7 +338,7 @@ function mockRes() {
   }
   assert.strictEqual(notEmpty, 'FOLDER_NOT_EMPTY')
 
-  // Folder ACL: move requires target-folder edit; folder_role sync on move-in/out
+  // Folder ACL: move requires source edit and target visibility; folder_role sync on move-in/out
   const aclFolder = await fs.createFolder({ name: 'acl-folder', userId: OWNER })
   await store.setFolderMember(aclFolder.id, EDITOR, 'editor')
   await store.setFolderMember(aclFolder.id, VIEWER, 'viewer')
@@ -343,7 +350,7 @@ function mockRes() {
   })
   await assert.rejects(
     fs.moveRoom(solo.room.roomKey, aclFolder.id, {
-      access: { canEdit: true, role: 'editor' },
+      access: { canEdit: false, role: 'viewer' },
       userId: OTHER
     }),
     { code: 'FORBIDDEN', statusCode: 403 }
@@ -601,6 +608,7 @@ function mockRes() {
 
   const folderHome = await c1.fs.createFolder({ name: 'c1-home', userId: OWNER })
   await c1.fs.moveRoom(owned.room.roomKey, folderHome.id, {
+    userId: OWNER,
     access: { canEdit: true, canManage: true, role: 'owner' }
   })
   const c1VersionBefore = Number(c1.store.rooms.get(owned.room.roomKey).version)
@@ -912,6 +920,28 @@ function mockRes() {
   const bulkFolder = await bulk.fs.createFolder({ name: 'bulk-root', userId: OWNER })
   await bulk.store.setFolderMember(bulkFolder.id, EDITOR, 'manager')
   await bulk.store.setFolderMember(bulkFolder.id, VIEWER, 'viewer')
+  await bulk.store.setFolderMember(bulkFolder.id, 'folder-editor', 'editor')
+  const nested = await bulk.fs.createFolder({ name: 'nested', parentId: bulkFolder.id, userId: OWNER })
+  const checkMembers = async (id, userId, allowed) => {
+    const res = mockRes()
+    await handleFileSystemApi(
+      { method: 'GET', url: `/api/folders/${id}/members`, authUser: { id: userId } },
+      res, { engine: bulk.fs }
+    )
+    assert.strictEqual(res.code, allowed || !isAuthEnabled() ? 200 : 403)
+    if (res.code === 403) assert.strictEqual(res.body.list, undefined)
+    else assert.strictEqual(res.body.canManage, true)
+  }
+  for (const id of [bulkFolder.id, nested.id]) {
+    await checkMembers(id, OWNER, true)
+    await checkMembers(id, EDITOR, true) // direct or inherited manager
+    for (const userId of [VIEWER, 'folder-editor', OTHER]) {
+      await checkMembers(id, userId, false)
+    }
+  }
+  await bulk.store.setFolderMember(bulkFolder.id, EDITOR, 'editor')
+  await checkMembers(nested.id, EDITOR, false)
+  await bulk.store.setFolderMember(bulkFolder.id, EDITOR, 'manager')
   const bulkUrl = `/api/folders/${bulkFolder.id}/members/bulk`
   const viewerBulk = mockRes()
   await handleFileSystemApi(

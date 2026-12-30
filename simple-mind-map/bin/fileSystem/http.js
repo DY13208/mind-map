@@ -437,13 +437,10 @@ async function handleFileSystemApi(req, res, options = {}) {
         ? (await inheritedMembers(fs.store, folderAcl.id)).find(item => item.user_id === userId)
         : null
       const canManage = bypass || folder.created_by === userId || (folderMember && folderMember.role === 'manager')
-      if (!canManage && method !== 'GET') {
-        throw Object.assign(new Error('只有文件夹所有者可以设置权限'), { code: 'FORBIDDEN', statusCode: 403 })
+      if (!canManage) {
+        throw Object.assign(new Error('只有文件夹所有者或管理者可以管理权限'), { code: 'FORBIDDEN', statusCode: 403 })
       }
       if (method === 'GET' && !folderAcl.userId) {
-        if (!canManage && !folderMember) {
-          throw Object.assign(new Error('没有权限查看此文件夹'), { code: 'FORBIDDEN', statusCode: 403 })
-        }
         const list = await listFolderMembersWithOwner(fs.store, folderAcl.id)
         const directIds = new Set(list.map(member => member.user_id))
         const inheritedMemberCount = (await inheritedMembers(fs.store, folderAcl.id))
