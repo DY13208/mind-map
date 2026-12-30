@@ -3092,6 +3092,22 @@ async function handleApi(req, res) {
     }
   }
 
+  const policyMatch = pathname.match(/^\/api\/files\/([^/]+)\/viewing-policy$/)
+  if (policyMatch && ['GET', 'PATCH'].includes(req.method)) {
+    try {
+      const actor = roomAcl.actorFromReq(req)
+      if (!actor.bypass && req.roomAccess.role !== 'owner') {
+        sendJson(res, 403, { error: '只有所有者可以设置查看范围' })
+        return true
+      }
+      const body = req.method === 'PATCH' ? (await readBody(req)) || {} : null
+      sendJson(res, 200, await roomAcl.viewingPolicy(getPool(), decodeURIComponent(policyMatch[1]), { ...actor, corpId: req.authUser && req.authUser.corpId }, body))
+    } catch (err) {
+      sendJson(res, err.statusCode || 400, { error: err.message, code: err.code || 'ACL_ERROR' })
+    }
+    return true
+  }
+
   const membersMatch = pathname.match(
     /^\/api\/files\/([^/]+)\/members(?:\/([^/]+))?$/
   )

@@ -1,5 +1,5 @@
 const crypto = require('node:crypto')
-const { sqlResolveMemberRole } = require('./roomAcl')
+const { sqlResolveMemberRole, sqlVisibleRoom } = require('./roomAcl')
 
 const CURSOR_TTL_MS = 24 * 60 * 60 * 1000
 const cursorKey = process.env.AUTH_SESSION_SECRET || process.env.MCP_TOKEN || crypto.randomBytes(32)
@@ -50,8 +50,8 @@ function accessibleSql(actor, params) {
   if (!actor.id) throw Object.assign(new Error('请先登录'), { statusCode: 401, code: 'unauthorized' })
   params.push(actor.id)
   const role = sqlResolveMemberRole('m.direct_role', 'm.team_role', 'm.folder_role', 'm.role', 'm.override_role', 'm.acl_v2')
-  return `(exists(select 1 from room_members m where m.room_key = r.room_key and m.user_id = $${params.length}
-      and (${role}) in ('owner', 'manager', 'editor', 'viewer')))`
+  return sqlVisibleRoom(`$${params.length}`, `exists(select 1 from room_members m where m.room_key = r.room_key and m.user_id = $${params.length}
+      and (${role}) in ('owner', 'manager', 'editor', 'viewer'))`)
 }
 
 async function queryPage(db, actor, input) {

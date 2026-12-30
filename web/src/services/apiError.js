@@ -31,7 +31,23 @@ export function userMessageFromError(error) {
   const status = Number(error.statusCode || error.status || 0)
   if (status === 401) return MESSAGES.unauthorized
   if (status === 403) return MESSAGES.FORBIDDEN
-  return error.message || '操作失败，请重试'
+  const msg = String(error.message || '')
+  if (
+    error.name === 'ChunkLoadError' ||
+    /Loading (?:CSS )?chunk [\w-]+ failed|Failed to fetch dynamically imported module/i.test(
+      msg
+    )
+  ) {
+    return '页面资源已更新，正在刷新或请刷新后重试'
+  }
+  if (
+    /Failed to fetch|NetworkError|Load failed|Network request failed|ERR_NETWORK/i.test(
+      msg
+    )
+  ) {
+    return '网络连接异常，请检查网络后重试'
+  }
+  return msg || '操作失败，请重试'
 }
 
 export function wrapHttpError(data, status) {

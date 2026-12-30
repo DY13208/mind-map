@@ -21,7 +21,11 @@
           </template>
         </div>
         <div class="phoneTitle">
-          <h2>{{ mobilePermissionView === 'existing' ? resourceTitle : '添加成员' }}</h2>
+          <h2>{{ mobilePermissionView === 'existing' ? (canSetVisibility ? permissionTitle : resourceTitle) : '添加成员' }}</h2>
+          <label v-if="canSetVisibility && mobilePermissionView === 'existing'" class="modeSwitch">
+            <span>{{ whitelistMode ? '白名单' : '黑名单' }}</span>
+            <el-switch :value="whitelistMode" :disabled="busy || !visibilityPolicy" aria-label="白名单模式" @change="setWhitelistMode" />
+          </label>
           <button v-if="!readOnly && mobilePermissionView === 'existing'" class="phoneAdd" type="button" aria-label="添加成员" @click="mobilePermissionView = 'add'">
             <svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
               <circle cx="9" cy="7" r="4"/><path d="M2 21v-2a7 5 0 0 1 14 0v2H2M19 7v6m-3-3h6"/>
@@ -45,9 +49,10 @@
           />
         </div>
         <div>
-          <h2>{{ resourceTitle }}</h2>
+          <h2>{{ canSetVisibility ? permissionTitle : resourceTitle }}</h2>
           <p>
-            <strong>{{ resourceName }}</strong><template v-if="!usePhoneLayout && resourceDescription"> · {{ resourceDescription }}</template>
+            <template v-if="canSetVisibility">管理成员访问权限与可见范围</template>
+            <template v-else><strong>{{ resourceName }}</strong><template v-if="!usePhoneLayout && resourceDescription"> · {{ resourceDescription }}</template></template>
           </p>
         </div>
         <button
@@ -60,7 +65,7 @@
           ×
         </button>
       </header>
-      <nav v-if="!usePhoneLayout" class="mobilePermissionTabs" aria-label="权限工作视图">
+      <nav v-if="!usePhoneLayout && !canSetVisibility" class="mobilePermissionTabs" aria-label="权限工作视图">
         <button :class="{ active: mobilePermissionView === 'existing' }" @click="mobilePermissionView = 'existing'">已有权限</button>
         <button v-if="!readOnly" :class="{ active: mobilePermissionView === 'add' }" @click="mobilePermissionView = 'add'">添加授权 · {{ selectionCount }}</button>
       </nav>
@@ -68,8 +73,8 @@
         <section v-if="!readOnly" class="organizationPane" aria-label="组织成员选择">
           <div v-if="!usePhoneLayout" class="paneHeader">
             <div>
-              <h3>选择部门与成员</h3>
-              <span v-if="isFileDialog && !usePhoneLayout">{{ departmentOptions.length }} 个部门<template v-if="contactTotal !== null"> · {{ contactTotal }} 人</template></span>
+              <h3>组织架构</h3>
+              <span v-if="isFileDialog && !usePhoneLayout">{{ departmentOptions.length }} 个部门<template v-if="contactTotal !== null"> · {{ contactTotal }} 位成员</template></span>
               <span v-else>{{ departmentOptions.length }} 个部门 · 成员按需加载</span>
             </div>
             <button
@@ -79,6 +84,7 @@
             >
               全部收起
             </button>
+            <span v-else class="paneAction">选择成员</span>
           </div>
           <div class="treeToolbar">
             <el-input
@@ -180,12 +186,26 @@
               }}</span>
             </div>
           </div>
-          <div v-if="!usePhoneLayout" class="treeLegend"><span><i class="el-icon-check" /> 徽标表示已有权限</span><span>勾选表示本次授权对象</span></div>
+          <div v-if="!usePhoneLayout" class="treeFooter">
+            <span>已选 {{ selectionCount }} 位成员</span>
+            <button type="button" :disabled="!selectionCount || selectingMembers" @click="clearSelection">清空选择</button>
+          </div>
         </section>
-        <aside v-show="!usePhoneLayout || mobilePermissionView === 'existing' || phoneDetails" class="permissionDetailPane" aria-label="授权设置与预览">
+        <aside v-show="!usePhoneLayout || mobilePermissionView === 'existing' || phoneDetails" :class="['permissionDetailPane', { withBlacklist: blacklistMode }]" aria-label="授权设置与预览">
+          <div v-if="!usePhoneLayout" class="paneHeader configHeader">
+            <div>
+              <h3>权限配置</h3>
+              <span>{{ whitelistMode ? '仅白名单成员可查看，并按权限编辑或管理' : '全员可查看，黑名单成员除外；编辑和管理仍需单独授权' }}</span>
+            </div>
+            <label v-if="canSetVisibility" class="modeSwitch">
+              <span>{{ whitelistMode ? '白名单模式' : '黑名单模式' }}</span>
+              <el-switch :value="whitelistMode" :disabled="busy || !visibilityPolicy" aria-label="白名单模式" @change="setWhitelistMode" />
+            </label>
+          </div>
           <section v-if="!readOnly" class="detailSection selectedSection">
             <div class="detailTitle">
-              <h3>已选对象 <span class="selectionCount">{{ selectionCount }}</span></h3>
+              <h3>已选对象</h3>
+              <span class="selectionCount">{{ selectionCount }}</span>
               <button
                 v-if="selectionCount"
                 type="button"
@@ -224,6 +244,20 @@
               <i class="el-icon-user" /><span>选择部门或成员后，在此确认本次授权对象</span>
             </div>
           </section>
+          <RoomBlacklistPanel
+            v-if="blacklistMode && visibilityPolicy && (!usePhoneLayout || mobilePermissionView === 'existing')"
+            ref="blacklist"
+            :policy="visibilityPolicy"
+            :phone="usePhoneLayout"
+            :busy="busy"
+            :read-only="readOnly"
+            :role-options="memberRoleSelectOptions"
+            :role-of="blockedRole"
+            hide-policy
+            @remove="removeBlocked"
+            @role="updateBlockedRole"
+          />
+          <template>
           <section v-if="!readOnly && !usePhoneLayout" class="detailSection">
             <h3>{{ isRoom ? '本次单独授权' : '本次授权的目标权限' }}</h3>
             <el-radio-group v-model="role" class="roleOptions">
@@ -396,6 +430,7 @@
               :total="filteredMembers.length"
             />
           </section>
+          </template>
         </aside>
       </div>
     </div>
@@ -485,24 +520,23 @@
         {{ loadFailed ? '加载失败，请重新打开' : busy ? '正在保存…' : selectingMembers ? '正在选择…' : '确认授权' }}
       </button>
     </div>
-    <span v-if="!readOnly && !usePhoneLayout" slot="footer" class="permissionFooter"
-      ><span class="footerHint"
-        ><i class="el-icon-success" /> {{ loadFailed ? '加载失败，请关闭后重试' : isFolderManager ? '可管理人员可新增可查看、可编辑；可管理仍仅限所有者' : '勾选授权保存后生效；列表修改即时生效' }}</span
-      ><span
-        ><el-button v-if="!embedded" @click="shown = false">取消</el-button
-        ><el-button
+    <span v-if="!readOnly && !usePhoneLayout" slot="footer" class="permissionFooter">
+      <span class="footerHint"><i class="el-icon-info" /> {{ loadFailed ? '加载失败，请关闭后重试' : whitelistMode ? '白名单模式下，只有已授权成员可以查看' : blacklistMode ? '保存授权会保存所选权限，并把成员加入黑名单' : isFolderManager ? '可管理人员可新增可查看、可编辑；可管理仍仅限所有者' : '勾选授权保存后生效；列表修改即时生效' }}</span>
+      <span>
+        <el-button v-if="!embedded" @click="shown = false">取消</el-button>
+        <el-button
           type="primary"
           :disabled="grantDisabled"
           :loading="busy"
           @click="grantSelected"
-          >{{ busy ? '正在保存授权…' : '保存授权' }}</el-button
-        ></span
-      ></span
-    >
+        >{{ busy ? '正在保存…' : '保存授权' }}</el-button>
+      </span>
+    </span>
   </component>
 </template>
 
 <script>
+import RoomBlacklistPanel from './RoomBlacklistPanel.vue'
 import folderService from '@/services/folderService'
 import mobileViewport from '@/utils/mobileViewport'
 import shareService from '@/services/shareService'
@@ -511,6 +545,7 @@ import { getCurrentUser } from '@/utils/auth'
 export default {
   name: 'ShareFolderDialog',
   mixins: [mobileViewport],
+  components: { RoomBlacklistPanel },
   props: {
     visible: Boolean,
     embedded: Boolean,
@@ -536,6 +571,11 @@ export default {
     phoneDepartmentId: '',
     mobileRoleMember: null,
     members: [],
+    visibility: null,
+    visibilityPolicy: null,
+    keepGrantSelection: false,
+    grantFailed: false,
+    accessTab: 'limits',
     contactTotal: null,
     contacts: [],
     searchResults: [],
@@ -682,7 +722,19 @@ export default {
     grantDisabled() {
       if (this.readOnly || this.busy || this.loading || this.loadFailed || this.selectingMembers || !this.selectionCount) return true
       // A department selected without auto-selection may still need loading at save time.
+      if (this.blacklistMode) {
+        return this.selectionFullyLoaded && !this.pendingBlocks.length &&
+          !this.selectedMemberChanges.some(item => this.needsRoleChange(item.member))
+      }
       return this.selectionFullyLoaded && !this.selectedMemberChanges.length
+    },
+    blockDisabled() {
+      if (!this.blacklistMode || this.readOnly || this.busy || this.loading || this.loadFailed || this.selectingMembers || !this.selectionCount) return true
+      return this.selectionFullyLoaded && !this.pendingBlocks.length
+    },
+    roleGrantDisabled() {
+      if (this.readOnly || this.busy || this.loading || this.loadFailed || this.selectingMembers || !this.selectionCount) return true
+      return this.selectionFullyLoaded && !this.selectedMemberChanges.some(item => this.needsRoleChange(item.member))
     },
     departmentMemberStates() {
       const selected = new Set(this.selectedUserIds)
@@ -762,6 +814,50 @@ export default {
         if (!candidates.has(id)) candidates.set(id, { ...member, id })
       })
       return Array.from(candidates.values())
+    },
+    blockedIds() {
+      return new Set(this.visibilityPolicy ? this.visibilityPolicy.blocked.flatMap(person => this.identityKeys(person)) : [])
+    },
+    pendingBlocks() {
+      return this.selectedMemberChanges.filter(({ id, member }) =>
+        !this.blockedIds.has(id) && !this.identityKeys(member).some(key => this.blockedIds.has(key)) &&
+        id !== this.currentUserId && !this.isCurrentUserMember(member))
+    },
+    pendingWhitelist() {
+      return this.selectedMemberChanges.filter(item => this.needsRoleChange(item.member))
+    },
+    blacklistCount() {
+      const policy = this.visibility || this.visibilityPolicy
+      return policy && policy.blocked ? policy.blocked.length : 0
+    },
+    whitelistMembers() {
+      const term = this.memberQuery.trim().toLowerCase()
+      return this.members.filter(member => {
+        if (this.isOwnerRole(member.role)) return false
+        if (!term) return true
+        return [member.name, member.id, member.userId, member.wecomUserId, member.department]
+          .some(value => String(value || '').toLowerCase().includes(term))
+      })
+    },
+    blockSummary() {
+      if (!this.selectionFullyLoaded) return '保存时将加载所选部门成员，跳过所有者和已在黑名单中的成员。'
+      return this.pendingBlocks.length ? `将加入黑名单 ${this.pendingBlocks.length} 人` : '没有可新增的成员'
+    },
+    permissionTitle() {
+      return this.isRoom ? '脑图权限管理' : '文件夹权限管理'
+    },
+    whitelistMode() {
+      return !!(this.visibilityPolicy && this.visibilityPolicy.enabled === false)
+    },
+    blacklistMode() {
+      return this.canSetVisibility && !!this.visibilityPolicy && this.visibilityPolicy.enabled !== false
+    },
+    canSetVisibility() {
+      if (this.adapter || this.readOnly || this.isTeam) return false
+      if (!this.isRoom && this.resourceType !== 'folder') return false
+      const user = getCurrentUser() || {}
+      if (user.superAdmin && user.adminViewMode === true) return true
+      return this.members.some(member => this.isOwnerRole(member.role) && this.isCurrentUserMember(member))
     },
     canTransferOwnership() {
       if (!this.currentUserId) return false
@@ -1060,6 +1156,9 @@ export default {
       this.phoneDepartmentId = ''
       this.loadFailed = false
       this.members = []
+      this.visibility = null
+      this.visibilityPolicy = null
+      this.accessTab = 'limits'
       this.contactTotal = null
       this.departmentOptions = []
       this.roleFilter = ''
@@ -1087,6 +1186,14 @@ export default {
         if (version !== this.loadVersion) return
         this.departmentOptions = departments
         this.role = this.defaultRole
+        if (this.canSetVisibility) {
+          try {
+            const policy = await this.loadViewingPolicy()
+            if (version === this.loadVersion) this.visibilityPolicy = policy
+          } catch (_) {
+            // Permission grants still work if the viewing policy cannot be loaded.
+          }
+        }
       } catch (error) {
         if (version !== this.loadVersion) return
         this.loadFailed = true
@@ -1282,7 +1389,7 @@ export default {
       if (this.loadingDepartmentIds.includes(key)) return '加载中…'
       if (Object.prototype.hasOwnProperty.call(this.departmentTotals, key))
         return this.departmentTotals[key] > 0
-          ? `${this.departmentTotals[key]} 人`
+          ? `${this.departmentTotals[key]} 位成员`
           : '暂无成员'
       return '展开加载成员'
     },
@@ -1379,6 +1486,9 @@ export default {
       return member && this.isOwnerRole(member.role)
     },
     rowPermission(row) {
+      if (this.blacklistMode && row.type === 'member' && this.identityKeys(row.contact).some(id => this.blockedIds.has(id))) {
+        return { label: '已在黑名单', tone: 'blocked' }
+      }
       if (row.type === 'member') {
         const member = this.existingMember(row.contact)
         return member ? { label: this.roleLabel(member.role), tone: String(member.role).toLowerCase() } : null
@@ -1396,6 +1506,11 @@ export default {
         : { label: `${roles.size > 1 ? '混合权限 · ' : ''}${authorized.length} 人已授权`, tone: 'mixed' }
     },
     inspectRowPermission(row) {
+      if (this.blacklistMode && row.type === 'member' && this.identityKeys(row.contact).some(id => this.blockedIds.has(id))) {
+        this.mobilePermissionView = 'existing'
+        if (this.$refs.blacklist) this.$refs.blacklist.query = row.name
+        return
+      }
       this.mobilePermissionView = 'existing'
       this.memberQuery = row.type === 'member' ? row.name : ''
       this.roleFilter = ''
@@ -1554,7 +1669,8 @@ export default {
       }
     },
     async grantSelected() {
-      if (this.grantDisabled) return
+      if (this.grantDisabled && !this.keepGrantSelection) return
+      if (this.blacklistMode && !this.keepGrantSelection) return this.saveBlacklistGrant()
       if (this.selectionFullyLoaded && !this.selectedMemberChanges.some(item => this.needsRoleChange(item.member))) {
         this.$message.info('所选成员权限未变化，无需保存')
         return
@@ -1570,8 +1686,8 @@ export default {
         if (version !== this.loadVersion) return
         await this.loadMembers()
         if (version !== this.loadVersion) return
-        this.clearSelection()
-        if (this.usePhoneLayout) {
+        if (!this.keepGrantSelection) this.clearSelection()
+        if (this.usePhoneLayout && !this.keepGrantSelection) {
           this.mobilePermissionView = 'existing'
           this.phoneDetails = false
           this.phoneDepartmentId = ''
@@ -1591,6 +1707,7 @@ export default {
           // Keep the original authorization error as the actionable message.
         }
         this.$message.error(error.message || '授权失败，请稍后重试')
+        this.grantFailed = true
       } finally {
         this.busy = false
       }
@@ -1631,10 +1748,7 @@ export default {
       }
       return { changed: userIds.length }
     },
-    async grantRoomSelection() {
-      const resourceId = this.resourceId
-      const version = this.loadVersion
-      const role = this.role
+    async loadSelectedDepartments(version) {
       const departmentIds = Array.from(
         new Set(
           this.selectedDepartmentIds.reduce(
@@ -1647,9 +1761,14 @@ export default {
         departmentIds.map(id => this.loadDepartmentContacts(id))
       )
       if (loadResults.some(result => result === false))
-        throw new Error('部分部门成员加载失败，请重试后再授权')
-      if (version !== this.loadVersion) throw new Error('授权对象已切换，请重新选择')
-
+        throw new Error('部分部门成员加载失败，请重试')
+      if (version !== this.loadVersion) throw new Error('操作对象已切换，请重新选择')
+    },
+    async grantRoomSelection() {
+      const resourceId = this.resourceId
+      const version = this.loadVersion
+      const role = this.role
+      await this.loadSelectedDepartments(version)
       const departmentUsers = this.selectedDepartmentIds.reduce(
         (all, id) => all.concat(this.memberIdsForDepartment(id)),
         []
@@ -1752,6 +1871,90 @@ export default {
         }
       }
     },
+    loadViewingPolicy(policy) {
+      return this.isRoom
+        ? shareService.viewingPolicy(this.resourceId, policy)
+        : folderService.viewingPolicy(this.resourceId, policy)
+    },
+    setWhitelistMode(enabled) {
+      const message = enabled
+        ? '开启白名单后，只有已授权成员可以查看。'
+        : '关闭白名单后恢复黑名单模式：企业成员默认可查看，黑名单成员除外。'
+      return this.confirmBlacklistChange(message, 'toggle', !enabled)
+    },
+    removeBlocked(person) {
+      return this.confirmBlacklistChange(`确认将「${person.name || person.id}」移出黑名单？移出后将恢复原权限。`, 'remove', person.id)
+    },
+    blockedRole(person) {
+      const member = this.identityKeys(person).map(id => this.memberByIdentity.get(id)).find(Boolean)
+      if (member && this.isOwnerRole(member.role)) return 'Owner'
+      return member ? this.editableMemberRole(member) : 'Viewer'
+    },
+    updateBlockedRole(person, role) {
+      const member = this.identityKeys(person).map(id => this.memberByIdentity.get(id)).find(Boolean)
+      if (member && this.isOwnerRole(member.role)) return
+      return this.updateRole(member || {
+        id: person.id,
+        userId: person.wecomUserId || person.id,
+        name: person.name,
+        role: 'Viewer'
+      }, role)
+    },
+    async saveBlacklistGrant() {
+      const shouldGrant = !this.selectionFullyLoaded ||
+        this.selectedMemberChanges.some(item => this.needsRoleChange(item.member))
+      if (shouldGrant) {
+        this.keepGrantSelection = true
+        this.grantFailed = false
+        try {
+          await this.grantSelected()
+        } finally {
+          this.keepGrantSelection = false
+        }
+        if (this.grantFailed || this.loadFailed) return
+      }
+      if (this.pendingBlocks.length || !this.selectionFullyLoaded) return this.updateBlacklist('add')
+      this.clearSelection()
+    },
+    async confirmBlacklistChange(message, action, value) {
+      const policy = this.visibilityPolicy
+      try {
+        await this.$confirm(message, action === 'remove' ? '移出黑名单' : '更改查看范围', {
+          confirmButtonText: '确认', cancelButtonText: '取消', type: 'warning'
+        })
+      } catch (_) { return }
+      if (policy === this.visibilityPolicy) return this.updateBlacklist(action, value)
+    },
+    async updateBlacklist(action, value) {
+      if (!this.visibilityPolicy || !this.canSetVisibility || this.busy) return
+      const version = this.loadVersion
+      const { enabled, revision, blocked } = this.visibilityPolicy
+      const ids = new Set(blocked.map(person => person.id))
+      this.busy = true
+      try {
+        if (action === 'add') {
+          await this.loadSelectedDepartments(version)
+          if (!this.pendingBlocks.length) return this.$message.info('没有可新增的成员')
+          this.pendingBlocks.forEach(({ id }) => ids.add(id))
+        } else if (action === 'remove') ids.delete(value)
+        if (version !== this.loadVersion) return
+        const policy = await this.loadViewingPolicy({
+          enabled: action === 'toggle' ? value : enabled, revision, blocked: [...ids]
+        })
+        if (version !== this.loadVersion) return
+        this.visibilityPolicy = policy
+        if (action === 'add') {
+          this.cancelPhoneSelection()
+          if (this.$refs.blacklist) this.$refs.blacklist.query = ''
+        }
+        this.$message.success(action === 'toggle' ? '查看范围已更新' : policy.enabled ? '黑名单已更新' : '黑名单已保存，当前处于暂停状态')
+        this.$emit('changed')
+      } catch (error) {
+        if (version === this.loadVersion) this.$message.error(error.message || '保存黑名单失败')
+      } finally {
+        if (version === this.loadVersion) this.busy = false
+      }
+    },
     async loadMembers() {
       const version = this.loadVersion
       const resourceId = this.resourceId
@@ -1839,6 +2042,16 @@ export default {
   padding-bottom: 14px;
   border-bottom: 1px solid #e7ece9;
 }
+.roomPermissionTabs { display: flex; align-items: center; gap: 20px; }
+.permissionHeader .roomPermissionTabs button, .phoneHeading .roomPermissionTabs button {
+  cursor: pointer; color: inherit; font-size: 17px; font-weight: 600; border: 0;
+  background: transparent; padding: 6px 0; border-bottom: 2px solid transparent; opacity: .65;
+}
+.permissionHeader .roomPermissionTabs button[aria-pressed=true], .phoneHeading .roomPermissionTabs button[aria-pressed=true] {
+  color: var(--sheet-accent, #087854); border-color: currentColor; opacity: 1;
+}
+.blockSummary { font-size: 12px; line-height: 1.6; margin: 8px 0 0; opacity: .8; }
+.permissionBadge.blocked { color: #b13c30; background: #fff0ed; }
 .resourceIcon {
   width: 36px;
   height: 36px;
@@ -2442,14 +2655,15 @@ export default {
   display: flex;
   flex-direction: column;
   width: calc(100vw - 32px) !important;
-  max-width: 1080px;
+  max-width: 980px;
 
-  height: 96vh;
-  max-height: 96vh;
+  height: auto;
+  max-height: 92vh;
 
-  margin: 2vh auto 0 !important;
-  border-radius: 12px;
+  margin: 4vh auto 0 !important;
+  border-radius: 16px;
   overflow: hidden;
+  box-shadow: 0 18px 50px rgba(15, 23, 42, 0.12);
 }
 .folderPermissionDialog .el-dialog__header {
   display: none;
@@ -2457,24 +2671,38 @@ export default {
 .folderPermissionDialog .el-dialog__body {
   flex: 1;
   min-height: 0;
-  padding: 16px 18px 0;
+  display: flex;
+  flex-direction: column;
+  padding: 20px 24px 0;
   overflow: hidden;
 }
 .folderPermissionDialog .permissionDialogBody {
   display: flex;
   flex-direction: column;
-  height: 100%;
+  flex: 1 1 auto;
+  height: auto;
   min-height: 0;
+  overflow: hidden;
 }
 .folderPermissionDialog .permissionWorkspace {
-  flex:1;
-  min-height:0;
-  overflow:hidden;
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
+  overflow: hidden;
+}
+.folderPermissionDialog .organizationPane,
+.folderPermissionDialog .permissionDetailPane {
+  min-height: 0;
+  max-height: 100%;
+}
+.folderPermissionDialog .permissionDetailPane {
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 .folderPermissionDialog .el-dialog__footer {
   flex: 0 0 auto;
-  padding: 10px 18px 14px;
-  border-top: 1px solid #e7ece9;
+  padding: 14px 24px 18px;
+  border-top: 0;
   background: #fff;
 }
 @media (max-width: 900px) {
@@ -2485,7 +2713,9 @@ export default {
     overflow: hidden;
   }
   .folderPermissionDialog .permissionDialogBody {
-    height: 100%;
+    flex: 1 1 auto;
+    height: auto;
+    min-height: 0;
   }
   .folderPermissionDialog .permissionWorkspace {
     display: flex;
@@ -2525,6 +2755,7 @@ export default {
 // Keep at least five complete member rows visible, even when grant settings
 // fill the pane. Short windows scroll the pane instead of crushing the list.
 .existingList { flex: 1 0 300px; min-height: 300px; overflow: auto; border: 1px solid #e7ece9; }
+.permissionDetailPane.withBlacklist .existingList { flex-basis: 120px; min-height: 120px; }
 .existingHead { position: sticky; top: 0; z-index: 1; }
 .existingRow { min-height: 52px; }
 .existingIdentity strong { font-size: 13px; }
@@ -2925,4 +3156,64 @@ body.isDark, .productShell--dark {
     button:focus-visible { outline-color: #74dfbd; }
   }
 }
+</style>
+<style lang="less" scoped>
+.permissionDialogBody { color: #1f2328; }
+.permissionHeader { align-items: flex-start; padding: 0 0 16px; border-bottom: 0; }
+.permissionHeader h2 { font-size: 20px; font-weight: 650; letter-spacing: -0.02em; color: #1f2328; }
+.permissionHeader p { margin-top: 4px; color: #8b919a; font-size: 13px; }
+.resourceIcon, .resourceIcon.room, .resourceIcon.team { width: 36px; height: 36px; border-radius: 10px; background: #f3f4f6; color: #4b5563; }
+.closeBtn { color: #9aa1aa; font-size: 22px; }
+.accessTabs { display: flex; gap: 22px; margin: 0 0 16px; border-bottom: 1px solid #eceef1; }
+.accessTabs button { position: relative; border: 0; background: transparent; padding: 0 0 12px; color: #8b919a; font-size: 14px; cursor: pointer; }
+.accessTabs button[aria-selected="true"] { color: #1f2328; font-weight: 650; }
+.accessTabs button[aria-selected="true"]::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: #1f2328; }
+.modeSwitch { display: flex; align-items: center; gap: 8px; margin-left: 12px; color: #1f2328; font-size: 13px; white-space: nowrap; }
+.modeSwitch /deep/ .el-switch.is-checked .el-switch__core { border-color: #1f2328; background: #1f2328; }
+.configHeader { align-items: flex-start; }
+.permissionWorkspace { grid-template-columns: minmax(0, 1fr) minmax(320px, 0.92fr); gap: 16px; height: auto; min-height: 0; margin-top: 0; border: 0; border-radius: 0; overflow: hidden; background: transparent; }
+.organizationPane, .permissionDetailPane { border: 1px solid #eceef1; border-radius: 12px; background: #fff; }
+.organizationPane { border-right: 1px solid #eceef1; }
+.paneHeader { padding: 16px 16px 8px; border-bottom: 0; background: transparent; }
+.paneHeader h3, .detailSection h3 { font-size: 14px; font-weight: 650; color: #1f2328; }
+.paneHeader span, .paneAction { color: #8b919a; font-size: 12px; }
+.paneAction { margin-left: auto; }
+.treeToolbar { padding: 8px 16px 12px; border-bottom: 0; }
+.treeToolbar /deep/ .el-input__inner, .existingSearch /deep/ .el-input__inner, .roomBlacklist /deep/ .el-input__inner { height: 36px; border-color: #e5e7eb; border-radius: 8px; }
+.organizationTree { padding: 0 8px 8px; }
+.treeRow { min-height: 56px; padding-top: 6px; padding-bottom: 6px; border-radius: 8px; color: #1f2328; }
+.treeRow:hover { background: #f7f8fa; }
+.treeRow.selected { background: #f3f4f6; }
+.treeLabel { flex-direction: column; align-items: flex-start; gap: 2px; }
+.treeLabel strong { font-size: 13px; font-weight: 600; }
+.treeLabel small { color: #8b919a; }
+.memberAvatar, .treeIcon { border-radius: 8px; background: #f3f4f6; color: #4b5563; }
+.departmentMemberToggle { display: none; }
+.permissionBadge, .permissionBadge.blocked { border: 0; background: #f3f4f6; color: #6b7280; padding: 3px 8px; border-radius: 999px; }
+.permissionBadge i { display: none; }
+.treeFooter { display: flex; justify-content: space-between; align-items: center; padding: 10px 16px 12px; color: #8b919a; font-size: 12px; }
+.treeFooter button { border: 0; background: transparent; color: #6b7280; cursor: pointer; }
+.permissionDetailPane { min-height: 0; overflow-x: hidden; overflow-y: auto; }
+.configHeader { padding-bottom: 4px; }
+.detailSection { padding: 8px 16px 12px; }
+.selectionCount { background: transparent; color: #8b919a; padding: 0; font-weight: 400; }
+.selectionEmpty { min-height: 88px; border: 1px solid #eceef1; border-radius: 10px; background: #fafafa; }
+.detailTitle { align-items: center; }
+.roleOptions /deep/ .el-radio-button__orig-radio:checked + .el-radio-button__inner { color: #1f2328; }
+.permissionFilter.active, .permissionFilters .active { background: #1f2328; color: #fff; }
+.transferBtn, .removeBtn, .paneHeader button, .detailTitle button { color: #6b7280; }
+.selectedList { max-height: 96px; }
+.whitelistList { border: 1px solid #eceef1; border-radius: 10px; min-height: 148px; }
+.whitelistPerson { display: flex; align-items: center; gap: 10px; padding: 12px; }
+.whitelistPerson span:nth-child(2) { flex: 1; min-width: 0; }
+.whitelistPerson strong, .whitelistPerson small { display: block; }
+.whitelistPerson small { margin-top: 2px; color: #8b919a; font-size: 12px; }
+.whitelistPerson button { border: 0; background: transparent; color: #8b919a; cursor: pointer; }
+.whitelistPerson .memberRoleSelect { width: 92px; flex: 0 0 92px; }
+.blockSummary { color: #8b919a; }
+.permissionFooter { display: flex; align-items: center; justify-content: space-between; width: 100%; }
+.footerHint { color: #8b919a; font-size: 12px; }
+.permissionFooter /deep/ .el-button--primary { background: #1f2328; border-color: #1f2328; }
+.permissionFooter /deep/ .el-button--primary.is-disabled { background: #e5e7eb; border-color: #e5e7eb; color: #fff; }
+.permissionFooter /deep/ .el-button--default { border-color: #e5e7eb; color: #1f2328; }
 </style>

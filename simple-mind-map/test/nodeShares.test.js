@@ -73,12 +73,13 @@ test('a valid share link grants full-room view or edit only to its recipients', 
   const token = 'test_share_token_with_enough_length_123'
   const cookie = `${roomAcl.nodeShareCookieName('room-test')}=${id}.${token}`
   const hash = crypto.createHash('sha256').update(token).digest('hex')
+  let blocked = false
   let active = true
   let role = 'viewer'
   const db = {
     async query(sql, params) {
       if (sql.includes('from room_tombstones')) return { rows: [] }
-      if (sql.includes('from rooms')) return { rows: [{ room_key: 'room-test' }] }
+      if (sql.includes('from rooms')) return { rows: [{ room_key: 'room-test', blocked }] }
       if (sql.includes('from room_members')) return { rows: [{ user_id: 'owner', role: 'owner' }] }
       if (sql.includes('from node_shares')) {
         return { rows: active && params[2] === hash
@@ -94,6 +95,9 @@ test('a valid share link grants full-room view or edit only to its recipients', 
   role = 'editor'
   assert.equal((await roomAcl.assertRoomAccess(db, req('recipient'), 'room-test', 'edit')).canEdit, true)
   await assert.rejects(roomAcl.assertRoomAccess(db, req('outsider'), 'room-test', 'view'), { code: 'FORBIDDEN' })
+  blocked = true
+  await assert.rejects(roomAcl.assertRoomAccess(db, req('recipient'), 'room-test', 'view'), { code: 'FORBIDDEN' })
+  blocked = false
   active = false
   await assert.rejects(roomAcl.assertRoomAccess(db, req('recipient'), 'room-test', 'view'), { code: 'FORBIDDEN' })
 })

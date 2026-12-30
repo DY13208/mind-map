@@ -189,7 +189,7 @@ function memoryDb() {
         )
         return { rows: share ? [share] : [] }
       }
-      if (text.includes('select room_key from rooms')) {
+      if (text.includes('as org_viewer from rooms')) {
         return { rows: rooms.has(params[0]) ? [{ room_key: params[0] }] : [] }
       }
       if (

@@ -1254,7 +1254,18 @@ export default {
       try {
         const state = this.captureCurrentListState()
         const roomKey = room.roomKey || room.id
-        await roomService.markOpened(roomKey)
+        try {
+          await roomService.markOpened(roomKey)
+        } catch (markError) {
+          // 鉴权/权限/业务错误照常拦截；仅网络瞬断时不阻塞打开脑图
+          const hasBusinessError = !!(
+            markError &&
+            (markError.statusCode || markError.status || markError.code)
+          )
+          const isOffline =
+            typeof navigator !== 'undefined' && navigator.onLine === false
+          if (hasBusinessError || isOffline) throw markError
+        }
         // A slow recent-open request must not undo the user's later navigation.
         if (this._isDestroyed || this.$route !== sourceRoute) return
         await this.navigateToEditor(room, state, sourceRoute)

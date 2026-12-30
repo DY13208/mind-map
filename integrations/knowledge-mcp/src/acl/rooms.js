@@ -56,6 +56,19 @@ function isSuperAdmin(userId, env = process.env) {
   return !!id && allow.includes(id);
 }
 
+// The MCP container has its own build context. Mirror roomAcl.sqlVisibleRoom here.
+const readableRoomsSql = `select r.room_key as "roomId", coalesce(m.role, 'viewer') as role
+  from rooms r
+  left join room_members m on m.room_key=r.room_key and m.user_id=$1
+  where r.deleted_at is null and not exists (select 1 from room_tombstones t where t.room_key=r.room_key)
+    and (m.role='owner' or not (r.view_all and $1=any(r.view_blocked)))
+    and (m.role is not null or (r.view_all and exists (
+      select 1 from wecom_users v where v.user_id=$1 and v.corp_id<>''
+      and (not exists (select 1 from wecom_users x where x.corp_id<>'' and x.corp_id<>v.corp_id)
+        or exists (select 1 from room_members o join wecom_users u on u.user_id=o.user_id
+          where o.room_key=r.room_key and o.role='owner' and u.corp_id=v.corp_id))
+    )))`;
+
 async function listReadableRooms(userId, env = process.env) {
   return withAclDb(async () => {
     const db = getPool(env);
@@ -69,9 +82,7 @@ async function listReadableRooms(userId, env = process.env) {
       return rows;
     }
     const { rows } = await db.query(
-      `select room_key as "roomId", role
-         from room_members
-        where user_id = $1`,
+      readableRoomsSql,
       [String(userId)],
     );
     return rows.filter((r) => READ_ROLES.has(String(r.role)));
@@ -85,10 +96,7 @@ async function getMembership(userId, roomId, env = process.env) {
     }
     const db = getPool(env);
     const { rows } = await db.query(
-      `select room_key as "roomId", role
-         from room_members
-        where user_id = $1 and room_key = $2
-        limit 1`,
+      `${readableRoomsSql} and r.room_key = $2 limit 1`,
       [String(userId), String(roomId)],
     );
     return rows[0] || null;

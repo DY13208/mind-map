@@ -38,7 +38,7 @@ function relatedFixture() {
     { room_key: 'note', title: '备忘', nodes: { a: { data: { note: '请张三跟进' } } } },
     { room_key: 'other', title: '李四', folder_id: 'empty' },
     { room_key: 'trash', title: '张三', deleted_at: new Date().toISOString() },
-    { room_key: 'private', title: '张三' }
+    { room_key: 'private', title: '张三', view_all: false }
   ]
   const members = rooms.slice(0, -1).map(r => ({
     room_key: r.room_key, user_id: 'me', role: r.room_key === 'title' ? 'owner' : 'viewer'
@@ -170,6 +170,11 @@ function mockRes() {
   assert.ok(searched.list.every(item => /销售/.test(item.title)))
 
   const hidden = await fs.createRoom({ title: 'secret', userId: OTHER })
+  const defaultView = await fs.getRoom(hidden.room.roomKey, { userId: OWNER })
+  assert.equal(defaultView.role, 'viewer')
+  assert.equal(defaultView.canEdit, false)
+  store.rooms.get(hidden.room.roomKey).view_blocked = [OWNER]
+  await assert.rejects(fs.getRoom(hidden.room.roomKey, { userId: OWNER }), { code: 'FORBIDDEN' })
   const ownerList = await fs.listRooms({ userId: OWNER, limit: 100 })
   assert.ok(!ownerList.list.some(item => item.roomKey === hidden.room.roomKey))
 
@@ -249,7 +254,12 @@ function mockRes() {
     1
   )
   await folderAccess.store.insertMember({ room_key: sharedRoom.room.roomKey, user_id: OTHER, role: 'editor' })
-  assert.deepStrictEqual((await folderAccess.fs.listFolders({ userId: OTHER })).list, [], 'file access must not disclose its folder')
+  assert.ok((await folderAccess.fs.listFolders({ userId: OTHER })).list.some(item => item.id === sharedParent.id), 'default folder visibility includes company members')
+  await folderAccess.store.setFolderViewing(sharedParent.id, false, [], 0)
+  assert.equal((await folderAccess.fs.listFolders({ userId: OTHER })).list.some(item => item.id === sharedParent.id), false, 'whitelist mode hides folders from members without a grant')
+  await folderAccess.store.setFolderViewing(sharedParent.id, true, [OTHER], 1)
+  assert.equal((await folderAccess.fs.listFolders({ userId: OTHER })).list.some(item => item.id === sharedParent.id), false, 'blacklist hides the folder')
+  await folderAccess.store.setFolderViewing(sharedParent.id, true, [], 2)
   for (const userId of [VIEWER, OTHER]) {
     await assert.rejects(
       folderAccess.fs.createFolder({ name: 'denied-' + userId, parentId: sharedParent.id, userId }),
@@ -397,7 +407,7 @@ function mockRes() {
   assert.ok(!ownerShared.list.some(item => item.roomKey === created.room.roomKey))
   assert.strictEqual(ownerShared.total, ownerShared.list.length)
   const sharedFolders = await fs.listFolders({ userId: VIEWER })
-  assert.ok(!sharedFolders.list.some(item => item.id === folder.id), 'direct file membership does not grant directory visibility')
+  assert.ok(sharedFolders.list.some(item => item.id === folder.id), 'default folder visibility includes company members')
 
   const resShared = mockRes()
   await handleFileSystemApi(
@@ -483,6 +493,7 @@ function mockRes() {
   assert.ok(ownerFav.list.some(item => item.roomKey === owned.room.roomKey))
   assert.ok(!editorFav.list.some(item => item.roomKey === owned.room.roomKey))
   assert.ok(!otherFav.list.some(item => item.roomKey === owned.room.roomKey))
+  c1.store.rooms.get(owned.room.roomKey).view_blocked = [OTHER]
   let favAcl = ''
   try {
     await c1.fs.setFavorite(owned.room.roomKey, OTHER, true)

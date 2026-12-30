@@ -384,7 +384,19 @@ function createPgFileStore(pool) {
            ${team.sql}
            and (
              f.created_by = $1
-             or fm.user_id is not null
+             or (fm.user_id is not null and not (f.view_all and $1 = any(f.view_blocked)))
+             or (
+               f.view_all
+               and not ($1 = any(f.view_blocked))
+               and exists (
+                 select 1 from wecom_users v
+                 where v.user_id = $1 and v.corp_id <> ''
+                 and (
+                   not exists (select 1 from wecom_users x where x.corp_id <> '' and x.corp_id <> v.corp_id)
+                   or exists (select 1 from wecom_users c where c.user_id = f.created_by and c.corp_id = v.corp_id)
+                 )
+               )
+             )
            )
          order by f.name asc`,
         team.params

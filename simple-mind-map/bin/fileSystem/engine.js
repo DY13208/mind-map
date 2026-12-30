@@ -37,9 +37,10 @@ function createFileSystem(options = {}) {
     return publicFile(row, summary)
   }
 
-  function memberRoleFromRow(mine) {
-    if (!mine) return { role: null }
-    return { role: roomAcl.resolveMemberRole(mine) || null }
+  function memberRoleFromRow(mine, row, userId, bypass) {
+    const role = mine && roomAcl.resolveMemberRole(mine)
+    if (bypass || !userId || !row.view_all || role === 'owner') return { role: role || null }
+    return { role: (row.view_blocked || []).includes(userId) ? null : role || 'viewer' }
   }
 
   function notifyStorage(roomKey, action) {
@@ -287,7 +288,7 @@ function createFileSystem(options = {}) {
       const list = byRoom[row.room_key] || []
       const mine = userId ? list.find(item => item.user_id === userId) : null
       const owner = list.find(item => item.role === 'owner')
-      const { role } = memberRoleFromRow(mine)
+      const { role } = memberRoleFromRow(mine, row, userId, bypass)
       return {
         ...row,
         role,
@@ -384,11 +385,14 @@ function createFileSystem(options = {}) {
         userParam = stateParam
         const roles = kind === 'trash' ? "('owner')" : opts.shared
           ? "('manager', 'editor', 'viewer')" : "('owner', 'manager', 'editor', 'viewer')"
-        where += ` and exists (
+        const granted = `exists (
           select 1 from room_members m
           where m.room_key = r.room_key and m.user_id = $${userParam}
             and m.role in ${roles}
         )`
+        where += ' and ' + (kind === 'trash' ? granted : roomAcl.sqlVisibleRoom(`$${userParam}`, granted))
+        if (opts.shared) where += ` and not exists (select 1 from room_members o
+          where o.room_key=r.room_key and o.user_id=$${userParam} and o.role='owner')`
       } else if (opts.shared) {
         where += ' and false'
       }
@@ -442,14 +446,14 @@ function createFileSystem(options = {}) {
       ? `left join room_members my on my.room_key = r.room_key and my.user_id = $${stateParam}`
       : ''
     const roleSelect = stateParam
-      ? `, ${roomAcl.sqlResolveMemberRole(
+      ? `, coalesce(${roomAcl.sqlResolveMemberRole(
           'my.direct_role',
           'my.team_role',
           'my.folder_role',
           'my.role',
           'my.override_role',
           'my.acl_v2'
-        )} as role,
+        )}, ${opts.bypass ? 'null' : "'viewer'"}) as role,
          false as legacy_open`
       : `, null::text as role, false as legacy_open`
     const stateSelect = stateParam
@@ -514,7 +518,7 @@ function createFileSystem(options = {}) {
       const members = await store.listMembersForRooms([roomKey])
       legacyOpen = false
       const mine = members.find(item => item.user_id === userId)
-      role = memberRoleFromRow(mine).role
+      role = memberRoleFromRow(mine, row, userId, bypass).role
       const owner = members.find(item => item.role === 'owner')
       row.owner_user_id = (owner && owner.user_id) || row.owner_id
       row.owner_name = row.owner_user_id
@@ -751,7 +755,9 @@ function createFileSystem(options = {}) {
     const visible = rows.filter(row => {
       if (bypass || teamId || store.kind === 'pg') return true
       if (row.created_by === userId) return true
-      return accessibleFolderIds && accessibleFolderIds.has(row.id)
+      const blocked = (row.view_blocked || []).includes(userId)
+      if (row.view_all !== false) return !blocked
+      return !blocked && accessibleFolderIds && accessibleFolderIds.has(row.id)
     })
     const canManageTeam = !!input.canManage
     return {
@@ -822,7 +828,7 @@ function createFileSystem(options = {}) {
     return { ok: true, id }
   }
 
-  async function annotateMembers(rows, userId) {
+  async function annotateMembers(rows, userId, bypass) {
     const memberRows = await store.listMembersForRooms(rows.map(item => item.room_key))
     const byRoom = {}
     memberRows.forEach(item => {
@@ -833,7 +839,7 @@ function createFileSystem(options = {}) {
       const list = byRoom[row.room_key] || []
       const mine = userId ? list.find(item => item.user_id === userId) : null
       const owner = list.find(item => item.role === 'owner')
-      const { role } = memberRoleFromRow(mine)
+      const { role } = memberRoleFromRow(mine, row, userId, bypass)
       return {
         ...row,
         role,
@@ -925,7 +931,7 @@ function createFileSystem(options = {}) {
       })
     }
     let rows = await store.listTrashedRooms()
-    rows = await annotateMembers(rows, userId)
+    rows = await annotateMembers(rows, userId, bypass)
     rows = await overlayUserState(rows, userId)
     if (!bypass) {
       rows = rows.filter(row => {

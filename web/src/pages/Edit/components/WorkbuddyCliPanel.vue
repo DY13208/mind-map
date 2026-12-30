@@ -1,8 +1,8 @@
 <template>
   <aside
-    v-if="visible" class="wcpdCliDock" :class="{ cliDark: dark, isCompact: minimized }"
+    v-if="visible && !probing" class="wcpdCliDock" :class="{ cliDark: dark, isCompact: minimized, isPairing: pairing && !minimized, isDrawer: !pairing && !minimized }"
     data-testid="cli-panel" aria-label="WorkBuddy CLI 运行任务"
-    @keydown.stop @keyup.stop @wheel.stop @mousedown.stop @pointerdown.stop @click.stop
+    @keydown.stop @keyup.stop @wheel.stop @mousedown.stop @pointerdown.stop @click.stop="onDockClick"
   >
     <button v-if="minimized" type="button" class="cliCompact" data-testid="cli-restore"
       :aria-label="approvalCount ? '展开运行面板，' + waitingSummary : '展开运行面板'" @click="open">
@@ -13,34 +13,87 @@
       <i class="el-icon-arrow-up" aria-hidden="true"></i>
     </button>
     <div v-else class="cliPanel">
-      <header class="cliHeading">
+    <svg class="cliSprite" xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" focusable="false" style="position:absolute">
+      <defs>
+        <symbol id="wcpd-cli-i-terminal" viewBox="0 0 24 24"><path d="m7 7 5 5-5 5m7 0h5"/></symbol>
+        <symbol id="wcpd-cli-i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+        <symbol id="wcpd-cli-i-play" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4z"/></symbol>
+        <symbol id="wcpd-cli-i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+        <symbol id="wcpd-cli-i-monitor" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="14" rx="2"/><path d="M8 21h8m-4-4v4"/></symbol>
+        <symbol id="wcpd-cli-i-windows" viewBox="0 0 24 24"><path d="M3 5 10 4v7H3zm10-1 8-1v8h-8zM3 13h7v7l-7-1zm10 0h8v8l-8-1z"/></symbol>
+        <symbol id="wcpd-cli-i-apple" viewBox="0 0 24 24"><path d="M12 6c-2-3-7-1-8 3-2 5 2 12 5 12 2 0 2-1 3-1s2 1 3 1c3 0 5-5 5-6-4-2-4-6-1-8-2-2-5-2-7-1zm0-1c0-2 2-4 4-4 0 2-2 4-4 4z"/></symbol>
+        <symbol id="wcpd-cli-i-linux" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/></symbol>
+        <symbol id="wcpd-cli-i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h3"/></symbol>
+        <symbol id="wcpd-cli-i-eye" viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
+        <symbol id="wcpd-cli-i-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
+        <symbol id="wcpd-cli-i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+        <symbol id="wcpd-cli-i-key" viewBox="0 0 24 24"><circle cx="8" cy="8" r="5"/><path d="m12 12 9 9m-4-4 3-3m-6 0 3-3"/></symbol>
+        <symbol id="wcpd-cli-i-shield" viewBox="0 0 24 24"><path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6z"/><path d="m9 12 2 2 4-4"/></symbol>
+        <symbol id="wcpd-cli-i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></symbol>
+      </defs>
+    </svg>
+      <header v-if="pairing" class="cliHeading cliPairHead">
+        <span class="cliPairLogo" aria-hidden="true">
+          <svg class="cliSvg" aria-hidden="true"><use href="#wcpd-cli-i-terminal" xlink:href="#wcpd-cli-i-terminal" /></svg>
+        </span>
+        <div class="cliHeadingText">
+          <strong>连接 WorkBuddy CLI</strong>
+          <small>配对后直接在导图中调用本机任务</small>
+        </div>
+        <button type="button" class="cliPairIconBtn cliPairClose" title="关闭面板，已提交的任务继续运行" aria-label="关闭运行面板"
+          data-testid="cli-close" @click="dismiss">
+          <svg class="cliSvg" aria-hidden="true"><use href="#wcpd-cli-i-close" xlink:href="#wcpd-cli-i-close" /></svg>
+        </button>
+      </header>
+      <header v-else class="cliHeading">
         <span class="cliMark" aria-hidden="true">
           <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor"
             stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <path d="m4 5 5 5-5 5M11 15h5" />
           </svg>
         </span>
-        <strong>WorkBuddy CLI</strong>
+        <div class="cliHeadingText">
+          <strong>{{ pairing ? '连接本机 WorkBuddy CLI' : 'WorkBuddy CLI' }}</strong>
+          <small v-if="pairing">一次性配对后，可直接在导图节点上调用本机任务</small>
+        </div>
+        <span v-if="!pairing" class="cliConnBadge" :class="{ on: cliConnected }">{{ cliConnected ? '本机已连接' : '未连接' }}</span>
         <button v-if="!pairing" type="button" class="cliIcon" title="收起" aria-label="收起运行面板"
           data-testid="cli-minimize" @click="minimized = true"><i class="el-icon-minus"></i></button>
         <button type="button" class="cliIcon" title="关闭面板，已提交的任务继续运行" aria-label="关闭运行面板"
           data-testid="cli-close" @click="dismiss"><i class="el-icon-close"></i></button>
       </header>
-      <div class="cliBody">
-        <form v-if="pairing" @submit.prevent="pair">
-          <strong>{{ pending ? '运行「' + pending.title + '」' : '连接本机 CLI' }}</strong>
+        <form v-if="pairing" class="cliPairForm" @submit.prevent="pair">
+          <div class="cliBody cliPairContent">
+          <div v-if="pending" class="cliPendingBanner" role="status">
+            <svg class="cliSvg" aria-hidden="true"><use href="#wcpd-cli-i-play" xlink:href="#wcpd-cli-i-play" /></svg>
+            <span>配对后自动运行</span>
+            <strong>{{ pending.title }}</strong>
+            <svg class="cliSvg cliPendingArrow" aria-hidden="true"><use href="#wcpd-cli-i-arrow" xlink:href="#wcpd-cli-i-arrow" /></svg>
+          </div>
           <section class="cliSetup">
-            <div class="cliSystem">
-              <label for="cliSetupSystem"><strong>安装系统</strong></label>
-              <select id="cliSetupSystem" v-model="setupPlatform" data-testid="cli-setup-system">
+            <div class="cliStepHead">
+              <svg class="cliSvg" aria-hidden="true"><use href="#wcpd-cli-i-monitor" xlink:href="#wcpd-cli-i-monitor" /></svg>
+              <strong class="cliStepTitle">配置本机环境</strong>
+              <div class="cliSystemSeg" role="group" aria-label="选择操作系统">
+                <button type="button" :class="{ active: setupPlatform === 'windows' }" :aria-pressed="String(setupPlatform === 'windows')" @click="setupPlatform = 'windows'">
+                  <svg class="cliSvg" aria-hidden="true"><use href="#wcpd-cli-i-windows" xlink:href="#wcpd-cli-i-windows" /></svg>Windows
+                </button>
+                <button type="button" :class="{ active: setupPlatform === 'macos' }" :aria-pressed="String(setupPlatform === 'macos')" @click="setupPlatform = 'macos'">
+                  <svg class="cliSvg" aria-hidden="true"><use href="#wcpd-cli-i-apple" xlink:href="#wcpd-cli-i-apple" /></svg>macOS
+                </button>
+                <button type="button" :class="{ active: setupPlatform === 'linux' }" :aria-pressed="String(setupPlatform === 'linux')" @click="setupPlatform = 'linux'">
+                  <svg class="cliSvg" aria-hidden="true"><use href="#wcpd-cli-i-linux" xlink:href="#wcpd-cli-i-linux" /></svg>Linux
+                </button>
+              </div>
+              <select id="cliSetupSystem" v-model="setupPlatform" class="cliSystemNative" data-testid="cli-setup-system" tabindex="-1" aria-hidden="true">
                 <option disabled value="">选择电脑系统</option>
                 <option value="windows">Windows</option>
                 <option value="macos">macOS（苹果电脑）</option>
                 <option value="linux">Linux</option>
               </select>
             </div>
-            <p v-if="!setupSystem">请选择要安装的电脑系统。请在那台电脑的浏览器中配对。</p>
-            <p v-else>把指令发给本机 WorkBuddy，在可信项目中执行。{{ setupPlatform === 'macos' ? '支持 Apple 芯片和 Intel。' : '' }}它会检查并补装 CLI，设置登录自启动，沿用本机企微授权。</p>
+            <p v-if="!setupSystem" class="cliPairDesc">请选择要安装的电脑系统。请在那台电脑的浏览器中配对。</p>
+            <p v-else class="cliPairDesc">将配置指令发送给本机 WorkBuddy，在可信项目中执行。自动检查 CLI、配置登录自启，并沿用本机企微授权。<template v-if="setupPlatform === 'macos'">支持 Apple 芯片和 Intel。</template></p>
             <div v-if="lanOrigin" class="cliSite">
               <template v-if="lanOrigin !== currentOrigin">
                 <label for="cliPairSite">配对站点</label>
@@ -52,18 +105,29 @@
               </template>
               <span v-else>局域网站点 · {{ lanOrigin }}</span>
             </div>
-            <div class="cliSetupActions">
-              <button type="button" class="primary" data-testid="cli-copy-setup" :disabled="!setupSystem" @click="copySetup">
-                <i class="el-icon-document-copy" aria-hidden="true"></i> 复制 WorkBuddy 配置指令
+            <div class="cliCommandBar">
+              <svg class="cliSvg" aria-hidden="true"><use href="#wcpd-cli-i-terminal" xlink:href="#wcpd-cli-i-terminal" /></svg>
+              <span class="cliCommandLabel">{{ setupSystem ? setupSystem.name + ' 配置指令' : '请选择操作系统' }}</span>
+              <button type="button" class="cliPairIconBtn" :disabled="!setupSystem" :aria-expanded="String(showSetup)" aria-controls="cliSetupText"
+                aria-label="查看指令" title="查看指令" @click="showSetup = !showSetup">
+                <svg class="cliSvg" aria-hidden="true"><use href="#wcpd-cli-i-eye" xlink:href="#wcpd-cli-i-eye" /></svg>
               </button>
-              <button type="button" class="inline" :disabled="!setupSystem" :aria-expanded="String(showSetup)" aria-controls="cliSetupText"
-                @click="showSetup = !showSetup">{{ showSetup ? '收起指令' : '查看指令' }}</button>
+              <button type="button" class="cliPairSecondary cliPairCmdCopy" data-testid="cli-copy-setup" :disabled="!setupSystem" @click="copySetup">
+                <svg class="cliSvg" aria-hidden="true"><use href="#wcpd-cli-i-copy" xlink:href="#wcpd-cli-i-copy" /></svg><span>复制指令</span>
+              </button>
+              <button type="button" class="cliPairPrimary" data-testid="cli-open-workbuddy" :disabled="!setupSystem || !setupWorkbuddyUrl" @click="openSetupInWorkbuddy">
+                <span>打开 WorkBuddy</span><svg class="cliSvg" aria-hidden="true"><use href="#wcpd-cli-i-arrow" xlink:href="#wcpd-cli-i-arrow" /></svg>
+              </button>
             </div>
             <textarea v-show="showSetup" id="cliSetupText" ref="setupText" :value="setupPrompt"
               aria-label="WorkBuddy 配置指令" readonly spellcheck="false"></textarea>
           </section>
-          <details v-if="setupSystem" class="cliManual">
-            <summary>手动配置与脚本下载</summary>
+          <div v-if="setupSystem" class="cliManual" :class="{ open: showManual }">
+            <button type="button" class="cliManualToggle" :aria-expanded="String(showManual)" aria-controls="cliManualDetail" @click="showManual = !showManual">
+              <span><svg class="cliSvg" aria-hidden="true"><use href="#wcpd-cli-i-download" xlink:href="#wcpd-cli-i-download" /></svg>手动配置与脚本下载</span>
+              <svg class="cliSvg cliManualChevron" aria-hidden="true"><use href="#wcpd-cli-i-chevron" xlink:href="#wcpd-cli-i-chevron" /></svg>
+            </button>
+            <div v-show="showManual" id="cliManualDetail" class="cliManualDetail">
             <ol>
               <li>使用 Node.js 20 或更高版本，安装完整版 CodeBuddy CLI。<template v-if="setupPlatform === 'macos'">在 Mac 终端用 <code>uname -m</code> 检查架构，优先选择原生版本。</template></li>
               <li><a :href="downloadUrl" download="wcpd-local-cli.cjs">下载本机服务脚本</a>，保存在下载目录。首次使用可先<button type="button" class="inline" @click="copy(loginCommand)">复制登录命令</button>，在终端登录后退出 CLI。</li>
@@ -73,30 +137,53 @@
               <code>{{ command }}</code>
               <button type="button" @click="copy(command)">复制</button>
             </div>
-          </details>
-          <label for="cliPairToken">输入终端显示的配对码</label>
-          <input id="cliPairToken" v-model.trim="token" type="password" autocomplete="off"
-            data-testid="cli-pair-token" placeholder="仅在这里填写，请勿发到聊天中" />
-          <label class="cliRemember">
-            <input v-model="remember" data-testid="cli-remember" type="checkbox" :disabled="!deviceAvailable || busy">
-            记住这台电脑
-          </label>
+            </div>
+          </div>
+          <section class="cliPairStep">
+            <div class="cliStepHead">
+              <svg class="cliSvg" aria-hidden="true"><use href="#wcpd-cli-i-key" xlink:href="#wcpd-cli-i-key" /></svg>
+              <label class="cliStepTitle" for="cliPairToken">输入配对码</label>
+            </div>
+            <div class="cliPairInput">
+              <input id="cliPairToken" v-model.trim="token" type="password" autocomplete="off" spellcheck="false"
+                data-testid="cli-pair-token" placeholder="输入终端中显示的配对码" aria-describedby="cliPairTokenHelp" />
+              <svg class="cliSvg" aria-hidden="true"><use href="#wcpd-cli-i-shield" xlink:href="#wcpd-cli-i-shield" /></svg>
+            </div>
+            <p id="cliPairTokenHelp" class="cliPairHelper">仅在此处输入配对码，请勿发送到聊天中。</p>
+            <p v-if="!deviceAvailable" class="cliPairHelper">当前浏览器只能临时配对。记住设备需要 HTTPS 和浏览器本地存储。</p>
+            <div class="cliPairOptions">
+              <label class="cliRemember">
+                <input v-model="remember" data-testid="cli-remember" type="checkbox" :disabled="!deviceAvailable || busy">
+                记住此设备，自动重连
+              </label>
+              <button type="button" class="cliPermToggle" :aria-expanded="String(showPerm)" aria-controls="cliPermDetail" @click="showPerm = !showPerm">
+                <svg class="cliSvg" aria-hidden="true"><use href="#wcpd-cli-i-info" xlink:href="#wcpd-cli-i-info" /></svg>权限说明
+              </button>
+            </div>
+          <p class="cliPermMirror" aria-hidden="true">配对后，运行节点可读写文件、执行命令、发送企业微信消息和修改文档。沿用本机 WorkBuddy 的权限设置，部分操作会直接执行。需要确认时会在这里显示详情。</p>
+          <div v-show="showPerm" id="cliPermDetail" class="cliPerm cliPermDetail">
           <p v-if="deviceAvailable">个人电脑可自动重连。公共电脑请取消勾选，保留终端，用完后关闭。</p>
           <p v-else>当前浏览器只能临时配对。记住设备需要 HTTPS 和浏览器本地存储。</p>
           <p v-if="pending && pending.autoAttach">仅发送当前 D 分支的要求与挂载资料。其他节点和历史任务默认不参与本次运行。</p>
           <p v-else-if="pending">运行时，所选节点、上游结果和挂载资料会发给本机 CLI 使用的模型。</p>
           <p>配对后，运行节点可读写文件、执行命令、发送企业微信消息和修改文档。沿用本机 WorkBuddy 的权限设置，部分操作会直接执行。需要确认时会在这里显示详情。</p>
           <p v-if="pending && pending.autoAttach">本次 D 节点完成后会自动挂载一个附件，导图成员可见。</p>
+          </div>
+          </section>
           <p v-if="error" role="alert">{{ error }}</p>
           <p v-if="taskStorageError" role="status">浏览器未能保存任务编号，刷新前请保留此页面。</p>
-          <footer>
-            <button v-if="tasks.length" type="button" @click="closePanel">返回任务</button>
-            <button class="primary" type="submit" data-testid="cli-pair-submit" :disabled="!token || busy">
-              {{ busy ? '正在连接…' : pending ? '配对并运行' : '配对' }}
+          </div>
+          <footer class="cliPairFoot">
+            <button v-if="tasks.length" type="button" class="cliPairSecondary" @click="closePanel">返回任务</button>
+            <button v-else type="button" class="cliPairSecondary" data-testid="cli-pair-cancel" @click="dismiss">取消</button>
+            <button class="cliPairPrimary" type="submit" data-testid="cli-pair-submit" :disabled="!token || busy">
+              <span>{{ busy ? '正在连接…' : pending ? '配对并运行' : '配对' }}</span>
+              <svg class="cliSvg" aria-hidden="true"><use href="#wcpd-cli-i-arrow" xlink:href="#wcpd-cli-i-arrow" /></svg>
             </button>
           </footer>
         </form>
-        <template v-else>
+        <div v-else class="cliBody">
+        <template>
           <p v-if="error" role="alert">{{ error }}</p>
           <div v-if="retryConnect" class="cliRetry">
             <button type="button" class="primary" :disabled="busy" @click="retryConnection">{{ pending ? '重新连接并运行' : '重新连接' }}</button>
@@ -120,7 +207,7 @@
             <p v-if="outputFormat === 'html'">默认保留任务所需的明细和图表，省略执行过程和固定总结。</p>
             <p>{{ storageError ? '浏览器未允许保存设置，本页内有效。' : '设置仅保存在本机浏览器。' }}从下次运行 D 节点起生效。</p>
           </details>
-          <p v-if="!tasks.length && !retryConnect" role="status">{{ busy ? '正在连接本机 CLI…' : '选中一个节点，点击工具栏的「运行」。' }}</p>
+          <p v-if="!tasks.length && !retryConnect" role="status">{{ busy ? '正在连接本机 CLI…' : '选中一个节点，点击节点下方的「运行节点」。' }}</p>
           <template v-else-if="active">
             <div class="cliState" role="status" :class="active.state">
               <select v-if="tasks.length > 1" v-model="selected" aria-label="切换本机任务">
@@ -349,7 +436,8 @@ export default {
   },
   data() {
     return {
-      visible: false, pairing: false, showSetup: false, token: '', error: '', busy: false, cwd: '',
+      visible: false,
+      probing: false, pairing: false, showSetup: false, showManual: false, showPerm: false, token: '', error: '', busy: false, cwd: '',
       setupPlatform: detectCliPlatform(window.navigator),
       useCurrent: preferCurrentSite(), minimized: false, streaming: false, workbuddy: false, interactions: false,
       deviceAvailable: canRememberCli(), remember: canRememberCli(), deviceTrusted: false, deviceNotice: '', retryConnect: false,
@@ -442,6 +530,7 @@ export default {
       return '任务已提交，等待模型输出…'
     },
     setupSystem() { return cliSetupSystems[this.setupPlatform] },
+    cliConnected() { return !!this.cwd && !this.retryConnect },
     currentOrigin() { return window.location.origin },
     runtime() { return window.__MIND_MAP_RUNTIME__ || {} },
     lanOrigin() { return cliLanOrigin(this.runtime.workbuddyCliLanOrigin) },
@@ -459,6 +548,13 @@ export default {
         platform: this.setupPlatform, lanOrigin: this.lanOrigin, tlsHost: this.runtime.workbuddyCliTlsHost, useCurrent: this.useCurrent
       })
     },
+    setupWorkbuddyUrl() {
+      if (!this.setupPrompt) return ''
+      const url = new URL('workbuddy://task')
+      url.searchParams.set('action', 'start')
+      url.searchParams.set('prompt', this.setupPrompt)
+      return url.href
+    },
     count() { return this.tasks.filter(this.running).length }
   },
   watch: {
@@ -473,6 +569,7 @@ export default {
     },
     approvalCount: { immediate: true, handler(value) { this.$emit('approvals', value) } },
     count: { immediate: true, handler(value) { this.$emit('count', value) } },
+    cliConnected: { immediate: true, handler(value) { this.$emit('connection', value) } },
     selected() { this.followOutput() }
   },
   created() {
@@ -632,6 +729,9 @@ export default {
         if (el && !this._paused) el.scrollTop = el.scrollHeight
       })
     },
+    onDockClick(event) {
+      if (this.pairing && !this.minimized && event.target === event.currentTarget) this.dismiss()
+    },
     expand() {
       this.visible = true
       this.minimized = false
@@ -640,17 +740,18 @@ export default {
     dismiss() {
       this.clearWecomAuth()
       this.visible = false
+      this.probing = false
       this.closePanel()
     },
     open() {
       if (!this._owner) return this.$message.warning('请先登录 WCPD 再配对本机 CLI')
       this.restoreTasks()
       if (this.approvalCount && !this.waiting(this.active)) this.selected = this.tasks.find(this.waiting).key
+      const willConnect = !this.pairing && !this.count && !this.qrPending && (!this.tasks.length ||
+          this.tasks.some(item => item.state === 'interrupted' && !this._readers.has(item.key)) || this.deviceTrusted)
+      this.probing = willConnect && !this._client && !this.tasks.length
       this.expand()
-      if (!this.pairing && !this.count && !this.qrPending && (!this.tasks.length ||
-          this.tasks.some(item => item.state === 'interrupted' && !this._readers.has(item.key)) || this.deviceTrusted)) {
-        return this.connect('', null)
-      }
+      if (willConnect) return this.connect('', null)
     },
     closePanel() {
       this.pairing = false
@@ -665,7 +766,10 @@ export default {
       this.pending = request
       this.retryConnect = false
       this.showSetup = false
+      this.showManual = false
+      this.showPerm = false
       this.minimized = false
+      this.probing = false
       this.pairing = this.visible = true
       this.token = this.error = ''
     },
@@ -772,6 +876,7 @@ export default {
         return this.open()
       }
       if (this.busy || this.readonly) return
+      this.probing = !this._client
       this.expand()
       this.closePanel()
       return this.connect('', request)
@@ -868,7 +973,10 @@ export default {
         }
         this.error = err.message
       } finally {
-        if (this.valid(epoch)) this.busy = false
+        if (this.valid(epoch)) {
+          this.busy = false
+          this.probing = false
+        }
       }
     },
     newTask(request) {
@@ -1189,6 +1297,15 @@ export default {
         this.$refs.setupText.select()
         this.$message.info('浏览器未允许自动复制，请手动复制已选中的指令')
       }
+    },
+    openSetupInWorkbuddy() {
+      const url = this.setupWorkbuddyUrl
+      if (!url) return
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(this.setupPrompt).catch(() => {})
+      }
+      window.location.href = url
+      this.$message.info('正在打开 WorkBuddy 并带入配置指令，如未自动填入可直接粘贴')
     },
     async copy(value) {
       try {
@@ -1523,4 +1640,569 @@ export default {
   }
 }
 @keyframes cliBlink { 50% { opacity: .15; } }
+</style>
+<style lang="less">
+/* ===== UI 改版：配对居中弹窗 + 日常任务右侧抽屉 ===== */
+@keyframes cliBackdropIn { from { opacity: 0; } to { opacity: 1; } }
+@keyframes cliModalIn { from { opacity: 0; transform: translateY(8px) scale(0.97); } to { opacity: 1; transform: none; } }
+@keyframes cliDrawerIn { from { opacity: 0; transform: translateX(16px); } to { opacity: 1; transform: none; } }
+.wcpdCliDock.isPairing {
+  inset: 0;
+  animation: cliBackdropIn 140ms ease-out;
+  right: 0;
+  bottom: 0;
+  width: auto;
+  max-width: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 16px;
+  border: 0;
+  border-radius: 0;
+  background: rgba(15, 23, 42, 0.28);
+  backdrop-filter: blur(2px);
+  box-shadow: none;
+  overflow: auto;
+  z-index: 1990;
+  .cliPanel {
+    width: 488px;
+    max-width: 100%;
+    margin: auto;
+    border: 1px solid var(--cli-line);
+    border-radius: 16px;
+    background: var(--cli-bg);
+    box-shadow: 0 24px 60px rgba(15, 23, 42, 0.22), 0 2px 8px rgba(15, 23, 42, 0.08);
+    overflow: hidden;
+    animation: cliModalIn 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .cliHeading {
+    align-items: flex-start;
+    padding: 18px 18px 14px 20px;
+    border-bottom: 0;
+    .cliMark { width: 34px; height: 34px; border-radius: 10px; margin-top: 1px; }
+    .cliHeadingText { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+    strong { font-size: 17px; }
+    small { color: var(--cli-muted); font-size: 12px; line-height: 1.5; }
+  }
+  .cliBody { padding: 4px 20px 18px; max-height: calc(100vh - 120px); max-height: calc(100dvh - 120px); }
+  .cliPendingBanner {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0 0 12px;
+    padding: 9px 12px;
+    border-radius: 10px;
+    background: var(--cli-soft);
+    color: var(--cli-accent);
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .cliSetup { margin-top: 0; padding: 14px; border: 1px solid var(--cli-line); background: var(--cli-field); border-radius: 12px; }
+  .cliStepHead {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
+    strong, label { font-size: 14px; font-weight: 600; color: var(--cli-text); }
+  }
+  .cliStepNo {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: #087854;
+    color: #fff;
+    font-size: 12px;
+    font-weight: 600;
+    flex: none;
+  }
+  .cliSystemSeg {
+    margin-left: auto;
+    display: inline-flex;
+    padding: 2px;
+    border-radius: 8px;
+    background: rgba(100, 125, 160, 0.12);
+    button {
+      border: 0;
+      background: transparent;
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      color: var(--cli-muted);
+      &.active { background: var(--cli-bg); color: var(--cli-text); box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12); font-weight: 600; }
+    }
+  }
+  .cliSystemNative {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: 0;
+    padding: 0;
+    opacity: 0;
+    overflow: hidden;
+    pointer-events: none;
+    border: 0;
+  }
+  .cliStepHead { position: relative; }
+  .cliManual { margin: 8px 0 14px; padding: 0 2px 10px; }
+  .cliManual summary { text-align: right; }
+  .cliPairStep { margin-top: 4px; }
+  .cliPairStep > input { margin-top: 0; height: 38px; border-radius: 9px; }
+  .cliPerm { margin-top: 10px; }
+  .cliPerm summary {
+    display: inline-flex;
+    cursor: pointer;
+    color: var(--cli-accent);
+    font-size: 12px;
+    list-style: none;
+    &::-webkit-details-marker { display: none; }
+    &::after { content: ' ▸'; }
+  }
+  .cliPerm[open] summary::after { content: ' ▾'; }
+  .cliPerm p { margin: 6px 0 0; font-size: 12px; }
+  form footer { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--cli-line); }
+  form footer button { min-width: 76px; height: 34px; border-radius: 8px; }
+  &.cliDark .cliStepNo { background: #1f8f68; }
+}
+
+.wcpdCliDock.isDrawer {
+  top: 56px;
+  animation: cliDrawerIn 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  right: 12px;
+  bottom: 58px;
+  width: 384px;
+  border-radius: 16px;
+  display: flex;
+  flex-direction: column;
+  .cliPanel { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+  .cliHeading {
+    padding: 12px 12px 12px 14px;
+    .cliHeadingText { flex: 1; min-width: 0; }
+    strong { font-size: 15px; }
+  }
+  .cliBody { flex: 1; min-height: 0; max-height: none; padding: 12px 14px 14px; }
+  .cliState {
+    padding: 10px 12px;
+    border: 1px solid var(--cli-line);
+    border-radius: 12px;
+    background: var(--cli-field);
+  }
+  .cliPermission { border: 1px solid #f3d59a; background: #fff8ea; border-radius: 12px; }
+  .cliActivity, .cliJoin { border-radius: 12px; }
+  .cliOutputSettings { margin-top: 4px; }
+  @media (max-width: 520px) {
+    top: 52px;
+    right: 8px;
+    left: 8px;
+    bottom: calc(58px + env(safe-area-inset-bottom, 0px));
+    width: auto;
+  }
+}
+.wcpdCliDock.isDrawer.cliDark .cliPermission { background: rgba(230, 162, 60, 0.12); border-color: rgba(230, 162, 60, 0.35); }
+
+.wcpdCliDock.isCompact {
+  top: 56px;
+  right: 12px;
+  bottom: auto;
+  border-radius: 999px;
+}
+
+.wcpdCliDock .cliHeadingText { flex: 1; min-width: 0; }
+.wcpdCliDock .cliConnBadge {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--cli-muted);
+  background: var(--cli-field);
+  white-space: nowrap;
+  &.on { color: var(--cli-accent); background: var(--cli-soft); }
+}
+.wcpdCliDock .cliPermMirror { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+/* ===== 配对弹窗：按用户参考稿的黑白极简样式 ===== */
+.wcpdCliDock .cliSprite { position: absolute; width: 0; height: 0; overflow: hidden; }
+.wcpdCliDock.isPairing {
+  --pd-ink: #18181b;
+  --pd-muted: #71717a;
+  --pd-border: #e4e4e7;
+  --pd-surface: #fafafa;
+  background: rgba(24, 24, 27, 0.32);
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Microsoft YaHei", sans-serif;
+  color: var(--pd-ink);
+  .cliPanel {
+    width: 510px;
+    max-width: 510px;
+    display: flex;
+    flex-direction: column;
+    max-height: calc(100vh - 48px);
+    max-height: calc(100dvh - 48px);
+    border: 1px solid #d8d8dc;
+    border-radius: 15px;
+    background: #fff;
+    box-shadow: 0 18px 54px rgba(0, 0, 0, 0.13);
+    color: var(--pd-ink);
+  }
+  .cliSvg {
+    width: 17px;
+    height: 17px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.65;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    flex-shrink: 0;
+  }
+  .cliPanel .cliPairHead {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 24px;
+    border-bottom: 0;
+    .cliPairLogo {
+      background: #18181b;
+      color: #fff;
+      width: 43px;
+      height: 43px;
+      border-radius: 11px;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+      .cliSvg { width: 23px; height: 23px; }
+    }
+    .cliHeadingText { flex: 1; min-width: 0; display: block; }
+    strong { display: block; flex: none; margin: 0; font-size: 18px; font-weight: 650; letter-spacing: -0.5px; color: var(--pd-ink); line-height: 1.4; }
+    small { display: block; font-size: 12px; color: var(--pd-muted); margin: 5px 0 0; line-height: 1.5; }
+    .cliPairClose { align-self: flex-start; }
+  }
+  .cliPairIconBtn {
+    border: 0;
+    background: transparent;
+    color: #85858c;
+    display: grid;
+    place-items: center;
+    padding: 6px;
+    border-radius: 5px;
+    &:hover:not(:disabled) { background: #f0f0f2; color: var(--pd-ink); border-color: transparent; }
+    &:disabled { opacity: 0.45; }
+  }
+  .cliPairForm { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+  .cliPanel .cliPairContent {
+    padding: 0 24px 20px;
+    max-height: none;
+    flex: 1;
+    min-height: 0;
+  }
+  .cliPendingBanner {
+    padding: 11px 12px;
+    background: #f6f7f6;
+    border: 1px solid #e7e9e7;
+    border-radius: 8px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
+    font-weight: 400;
+    color: var(--pd-muted);
+    margin: 0 0 22px;
+    .cliSvg { color: #4a8869; }
+    span { white-space: nowrap; }
+    strong { font-size: 12px; color: #30332f; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cliPendingArrow { margin-left: auto; color: #888; }
+  }
+  .cliSetup { margin: 0; padding: 0; border: 0; background: transparent; border-radius: 0; }
+  .cliStepHead {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    margin: 0 0 10px;
+    position: relative;
+    > .cliSvg { color: #52525b; }
+    .cliStepTitle, strong, label { font-size: 13px; font-weight: 650; white-space: nowrap; color: var(--pd-ink); margin: 0; }
+  }
+  .cliSystemSeg {
+    margin-left: auto;
+    display: flex;
+    padding: 3px;
+    gap: 2px;
+    background: #f4f4f5;
+    border-radius: 7px;
+    button {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      border: 0;
+      border-radius: 5px;
+      background: transparent;
+      padding: 6px 8px;
+      font-size: 11px;
+      color: var(--pd-muted);
+      line-height: 1.4;
+      .cliSvg { width: 13px; height: 13px; }
+      &.active { background: #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.07); color: var(--pd-ink); font-weight: 600; }
+      &:hover:not(.active) { border-color: transparent; color: var(--pd-ink); }
+    }
+  }
+  .cliPanel .cliPairDesc { color: var(--pd-muted); font-size: 12px; line-height: 1.7; margin: 0 0 13px; }
+  .cliSite {
+    margin: 0 0 13px;
+    padding: 9px 12px;
+    font-size: 12px;
+    color: var(--pd-muted);
+    background: var(--pd-surface);
+    border: 1px solid var(--pd-border);
+    border-radius: 8px;
+    label { display: block; font-size: 11px; margin-bottom: 4px; }
+    select { margin: 0; font-size: 12px; padding: 6px 8px; border-color: #d4d4d8; border-radius: 6px; background: #fff; }
+    p { margin: 6px 0 0; font-size: 11px; }
+  }
+  .cliCommandBar {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    background: var(--pd-surface);
+    border: 1px solid var(--pd-border);
+    padding: 8px 9px 8px 12px;
+    border-radius: 8px;
+    color: #52525b;
+    .cliPairCmdCopy {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 8px 10px;
+    white-space: nowrap;
+    .cliSvg { width: 14px; height: 14px; }
+  }
+  .cliCommandLabel { flex: 1; min-width: 0; font-size: 12px; font-weight: 550; }
+  }
+  .cliPairPrimary {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    background: #18181b;
+    color: #fff;
+    border: 0;
+    border-radius: 6px;
+    padding: 9px 12px;
+    font-size: 12px;
+    font-weight: 550;
+    white-space: nowrap;
+    line-height: 1.4;
+    .cliSvg { width: 15px; height: 15px; }
+    &:hover:not(:disabled) { background: #35353a; border-color: transparent; }
+    &:disabled { background: #d4d4d8; border-color: #d4d4d8; color: #fff; opacity: 1; }
+  }
+  .cliPanel .cliSetup textarea {
+    display: block;
+    width: 100%;
+    margin: 7px 0;
+    padding: 10px;
+    background: #f4f4f5;
+    color: #52525b;
+    font: 11px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    border: 0;
+    border-radius: 6px;
+    height: 22vh;
+    min-height: 110px;
+    resize: vertical;
+  }
+  .cliManual { margin: 0; padding: 0; border: 0; }
+  .cliManualToggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: none;
+    border: 0;
+    width: 100%;
+    padding: 13px 0;
+    color: var(--pd-muted);
+    font-size: 11px;
+    span { display: flex; align-items: center; gap: 7px; }
+    .cliSvg { width: 14px; height: 14px; }
+    .cliManualChevron { transition: transform 160ms ease; }
+    &:hover { color: var(--pd-ink); border-color: transparent; }
+  }
+  .cliManual.open .cliManualChevron { transform: rotate(180deg); }
+  .cliManualDetail {
+    padding: 10px 12px;
+    background: #f4f4f5;
+    color: #52525b;
+    font-size: 11px;
+    border-radius: 6px;
+    line-height: 1.6;
+    margin: 0 0 7px;
+    overflow-wrap: anywhere;
+    ol { margin: 0; padding-left: 18px; font-size: 11px; color: #52525b; }
+    li { margin: 2px 0; }
+    a, button.inline { color: var(--pd-ink); font-size: 11px; }
+    .cliCommand {
+      margin: 8px 0 0;
+      padding: 8px 10px;
+      background: #fff;
+      border: 1px solid var(--pd-border);
+      border-radius: 6px;
+      code { font-size: 11px; }
+      button { padding: 4px 9px; font-size: 11px; border-color: #e0e0e3; border-radius: 6px; }
+    }
+  }
+  .cliPairStep { margin: 0; border-top: 1px solid #ededee; padding-top: 18px; }
+  .cliPairInput {
+    border: 1px solid #d4d4d8;
+    border-radius: 8px;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 0 12px;
+    color: #a1a1aa;
+    background: #fff;
+    &:focus-within { border-color: #71717a; box-shadow: 0 0 0 3px rgba(0, 0, 0, 0.03); }
+    input {
+      border: 0;
+      background: transparent;
+      width: 100%;
+      outline: 0;
+      margin: 0;
+      padding: 12px 0;
+      font-size: 13px;
+      color: var(--pd-ink);
+      border-radius: 0;
+      &:focus-visible { outline: 0; }
+      &::placeholder { color: #a1a1aa; }
+    }
+  }
+  .cliPanel .cliPairHelper { font-size: 11px; color: #71717a; margin: 7px 0 0; }
+  .cliPanel .cliPairHelper + .cliPairHelper { margin-top: 3px; }
+  .cliPairOptions { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 15px; }
+  .cliPanel .cliRemember {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    font-size: 12px;
+    color: var(--pd-ink);
+    cursor: pointer;
+    input { accent-color: #18181b; width: 15px; height: 15px; margin: 0; padding: 0; flex: none; }
+  }
+  .cliPermToggle {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    background: none;
+    border: 0;
+    color: var(--pd-muted);
+    padding: 4px 0;
+    .cliSvg { width: 14px; height: 14px; }
+    &:hover { color: var(--pd-ink); border-color: transparent; }
+  }
+  .cliPermDetail {
+    margin: 7px 0 0;
+    padding: 10px;
+    background: #f4f4f5;
+    color: #52525b;
+    font-size: 11px;
+    border-radius: 6px;
+    line-height: 1.6;
+    p { margin: 0; font-size: 11px; color: #52525b; }
+    p + p { margin-top: 4px; }
+  }
+  .cliPanel .cliPairContent > [role=alert] { margin: 10px 0 0; font-size: 12px; }
+  .cliPanel .cliPairFoot {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 9px;
+    margin: 0;
+    border-top: 1px solid #eaeaec;
+    background: var(--pd-surface);
+    padding: 15px 24px;
+    flex: none;
+    button { min-width: 0; height: auto; }
+    .cliPairPrimary { padding: 9px 14px; }
+  }
+  .cliPairSecondary {
+    background: #fff;
+    border: 1px solid #e0e0e3;
+    border-radius: 6px;
+    font-size: 12px;
+    padding: 8px 16px;
+    color: #52525b;
+    line-height: 1.4;
+    &:hover { background: #f4f4f5; border-color: #e0e0e3; }
+  }
+  .cliPanel button:focus-visible, .cliPanel input:focus-visible, .cliPanel select:focus-visible, .cliPanel textarea:focus-visible { outline: 2px solid #71717a; outline-offset: 3px; }
+  .cliPanel .cliPairInput input:focus-visible { outline: 0; }
+  @media (max-width: 520px) {
+    padding: 12px 10px calc(12px + env(safe-area-inset-bottom, 0px));
+    .cliStepHead { flex-wrap: wrap; row-gap: 8px; }
+    .cliCommandBar {
+      flex-wrap: wrap;
+      row-gap: 8px;
+      .cliCommandLabel { flex: 1 1 calc(100% - 68px); }
+      .cliPairCmdCopy, .cliPairPrimary { flex: 1 1 0; min-width: 112px; }
+    }
+    .cliPairOptions { flex-wrap: wrap; row-gap: 6px; }
+  }
+  @media (max-width: 410px) {
+    .cliPanel .cliPairHead, .cliPanel .cliPairContent, .cliPanel .cliPairFoot { padding-left: 16px; padding-right: 16px; }
+    .cliPanel .cliPairHead strong { font-size: 16px; }
+    .cliSystemSeg button { padding: 5px 6px; .cliSvg { display: none; } }
+    .cliPanel .cliPairDesc { font-size: 11px; }
+    .cliStepHead .cliStepTitle { font-size: 12px; }
+  }
+}
+.wcpdCliDock.isPairing.cliDark {
+  --pd-ink: #f4f4f5;
+  --pd-muted: #a1a1aa;
+  --pd-border: #3f3f46;
+  --pd-surface: #1f1f23;
+  .cliPanel { background: #18181b; border-color: #3f3f46; color: #f4f4f5; }
+  .cliPanel .cliPairHead {
+    .cliPairLogo { background: #f4f4f5; color: #18181b; }
+    strong { color: #f4f4f5; }
+  }
+  .cliPairIconBtn { color: #a1a1aa; &:hover:not(:disabled) { background: #27272a; color: #f4f4f5; } }
+  .cliPendingBanner {
+    background: #1f2421; border-color: #2f3833;
+    strong { color: #e4e4e7; }
+    .cliSvg { color: #6fb08d; }
+    .cliPendingArrow { color: #a1a1aa; }
+  }
+  .cliStepHead > .cliSvg { color: #d4d4d8; }
+  .cliSystemSeg {
+    background: #27272a;
+    button { color: #a1a1aa; &.active { background: #3f3f46; color: #f4f4f5; box-shadow: none; } }
+  }
+  .cliSite { select { background: #232a35; border-color: #3f3f46; color: #f4f4f5; } }
+  .cliCommandBar { color: #d4d4d8; }
+  .cliPairPrimary {
+    background: #f4f4f5;
+    color: #18181b;
+    &:hover:not(:disabled) { background: #e4e4e7; }
+    &:disabled { background: #3f3f46; border-color: #3f3f46; color: #71717a; }
+  }
+  .cliPanel .cliSetup textarea, .cliManualDetail, .cliPermDetail { background: #232a35; color: #d4d4d8; }
+  .cliManualDetail {
+    ol { color: #d4d4d8; }
+    a, button.inline { color: #f4f4f5; }
+    .cliCommand { background: #18181b; border-color: #3f3f46; button { background: #232a35; border-color: #3f3f46; color: #f4f4f5; } }
+  }
+  .cliPermDetail p { color: #d4d4d8; }
+  .cliPairStep { border-top-color: #2f2f33; }
+  .cliPairInput {
+    background: #18181b;
+    border-color: #3f3f46;
+    color: #71717a;
+    &:focus-within { border-color: #a1a1aa; box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.05); }
+    input { color: #f4f4f5; &::placeholder { color: #71717a; } }
+  }
+  .cliPanel .cliRemember input { accent-color: #f4f4f5; }
+  .cliPanel .cliPairFoot { border-top-color: #2f2f33; }
+  .cliPairSecondary { background: #232a35; border-color: #3f3f46; color: #d4d4d8; &:hover { background: #27272a; border-color: #52525b; } }
+}
 </style>
