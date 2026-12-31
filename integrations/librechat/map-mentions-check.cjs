@@ -43,10 +43,20 @@ test('references preserve exact room and node identities for duplicate names', (
   assert.doesNotMatch(text, /room-a/)
 })
 
-test('browser search, native @ compatibility, scoped send and failed-send recovery', async t => {
+test('only verified WCPD super admins can write base model configuration', async () => {
+  const { canManageAgentRequest } = await import('./sso/agentPolicy.mjs')
+  for (const [method, suffix] of [['POST', '/changes'], ['PUT', ''], ['PATCH', '/fields'], ['DELETE', '']]) {
+    const uri = '/ai-workspace/api/admin/config/role/__base__' + suffix
+    assert.equal(canManageAgentRequest({ superAdmin: false, role: 'ADMIN' }, uri, method), false)
+    assert.equal(canManageAgentRequest({ superAdmin: true }, uri, method), true)
+  }
+})
+
+test('browser search, native @ compatibility, scoped send and model key permissions', async t => {
   const { chromium } = require('../../simple-mind-map/node_modules/playwright')
   const requests = [], searches = [], keyWrites = []
   let failSend = false
+  let admin = true, configStatus = 200, tokenNumber = 0
   const script = fs.readFileSync(path.join(__dirname, 'map-mentions.js'))
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://local')
@@ -59,8 +69,21 @@ test('browser search, native @ compatibility, scoped send and failed-send recove
     if (url.pathname === '/api/files/room-b/outline') { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ outline: '# 根节点  [root]\n- 目标节点  [node-b]' })); return }
     if (url.pathname === '/api/auth/me') {
       res.setHeader('Content-Type', 'application/json')
-      res.end(JSON.stringify({ authenticated: true, user: { superAdmin: true } }))
+      res.end(JSON.stringify({ authenticated: true, user: { superAdmin: admin } }))
       return
+    }
+    if (url.pathname === '/ai-workspace/api/auth/refresh' && req.method === 'POST') {
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify({ token: 'test-' + (++tokenNumber) }))
+      return
+    }
+    if (url.pathname.startsWith('/ai-workspace/api/admin/config/')) {
+      if (!tokenNumber || req.headers.authorization !== 'Bearer test-' + tokenNumber) { res.writeHead(401).end(); return }
+      if (!admin || configStatus !== 200) {
+        res.writeHead(admin ? configStatus : 403, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ code: configStatus === 404 ? 'CONFIG_NOT_FOUND' : 'denied' }))
+        return
+      }
     }
     if (url.pathname === '/ai-workspace/api/wcpd-model-key/audit') {
       res.setHeader('Content-Type', 'application/json')
@@ -75,7 +98,7 @@ test('browser search, native @ compatibility, scoped send and failed-send recove
       const chunks = []; for await (const chunk of req) chunks.push(chunk)
       keyWrites.push(JSON.parse(Buffer.concat(chunks).toString()))
       res.setHeader('Content-Type', 'application/json')
-      res.end(JSON.stringify({ config: { overrides: { endpoints: { custom: [{ name: 'DeepSeek', apiKeyPreview: 'sk-…abcd', apiKey: 'should-not-show' }] } } } })); return
+      res.end(JSON.stringify({ written: true, config: { overrides: { endpoints: { custom: [{ name: 'DeepSeek', apiKeyPreview: 'sk-…abcd', apiKey: 'should-not-show' }] } } } })); return
     }
     if (url.pathname === '/ai-workspace/api/agents/chat/DeepSeek') {
       const chunks = []; for await (const chunk of req) chunks.push(chunk)
@@ -140,7 +163,7 @@ test('browser search, native @ compatibility, scoped send and failed-send recove
   assert.equal(await area.inputValue(), '前面的要求 @WCPD ')
   assert.equal(await area.evaluate(e => e.selectionStart), (await area.inputValue()).length)
   assert.deepEqual(errors, [])
-  await page.evaluate(() => {
+  const openSettings = () => page.evaluate(() => {
     const dialog = document.createElement('div')
     dialog.setAttribute('role', 'dialog')
     dialog.style.cssText = 'position:fixed;left:80px;top:40px;width:720px;height:480px'
@@ -165,6 +188,7 @@ test('browser search, native @ compatibility, scoped send and failed-send recove
     dialog.append(title, search, tabs, panel, icon)
     document.body.append(dialog)
   })
+  await openSettings()
   const modelKey = page.getByRole('button', { name: '模型密钥', exact: true })
   await modelKey.waitFor()
   assert.equal(await modelKey.getAttribute('data-state'), 'inactive')
@@ -184,9 +208,27 @@ test('browser search, native @ compatibility, scoped send and failed-send recove
   await page.getByRole('button', { name: '保存', exact: true }).click()
   await saved
   assert.equal(keyWrites[0].ops[0].entry.apiKey, 'sk-replaced-secret')
+  await keyStatus.filter({ hasText: '已更新' }).waitFor()
   const status = await keyStatus.innerText()
   assert.match(status, /sk-…abcd/)
   assert.equal(status.includes('sk-replaced-secret'), false)
   assert.equal(status.includes('should-not-show'), false)
+  assert.ok(tokenNumber >= 2)
+  for (const [code, text] of [[401, '登录已失效'], [403, '无权修改'], [404, '服务器配置']]) {
+    configStatus = code
+    await modelKey.click()
+    await keyStatus.filter({ hasText: text }).waitFor()
+    assert.equal(await page.getByLabel('新的 API Key').isDisabled(), code !== 404)
+  }
+  admin = false
+  await page.getByLabel('新的 API Key').fill('sk-test-denied')
+  page.once('dialog', dialog => dialog.accept())
+  await page.getByRole('button', { name: '保存', exact: true }).click()
+  await keyStatus.filter({ hasText: '无权修改' }).waitFor()
+  assert.equal(keyWrites.length, 1)
+  await page.reload()
+  await openSettings()
+  await page.waitForFunction(() => document.querySelector('.wcpd-model-key-nav')?.dataset.allowed === '0')
+  assert.equal(await modelKey.count(), 0)
   assert.deepEqual(errors, [])
 })
