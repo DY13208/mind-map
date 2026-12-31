@@ -299,7 +299,7 @@ function inferRoomAcl(pathname, method) {
   if (rest === '/members' || rest.startsWith('/members/')) {
     return { roomKey, action: verb === 'GET' ? 'view' : 'manage' }
   }
-  if (rest === '/transfer-ownership') {
+  if (rest === '/viewing-policy' || rest === '/transfer-ownership') {
     return { roomKey, action: 'manage' }
   }
   if (rest === '/presence' || rest.startsWith('/presence/')) {
@@ -386,7 +386,73 @@ function accessSummary(role, options = {}) {
   }
 }
 
+// Default visibility is limited to accounts in the owner's organization.
+function sqlOrganizationViewer(uid) {
+  return `(r.view_all and exists (
+    select 1 from wecom_users v where v.user_id = ${uid} and v.corp_id <> ''
+    and (
+      -- Single-company deployments also have legacy rooms without an owner.
+      not exists (select 1 from wecom_users x where x.corp_id <> '' and x.corp_id <> v.corp_id)
+      or exists (select 1 from room_members o join wecom_users u on u.user_id = o.user_id
+        where o.room_key = r.room_key and o.role = 'owner' and u.corp_id = v.corp_id)
+    )
+  ))`
+}
+
+// All callers use rooms r. Keep filtering ahead of counts and pagination.
+function sqlVisibleRoom(uid, granted) {
+  return `(case when r.view_all and ${uid} = any(r.view_blocked) then
+    exists (select 1 from room_members o where o.room_key=r.room_key and o.user_id=${uid} and o.role='owner')
+    else (${granted}) or ${sqlOrganizationViewer(uid)} end)`
+}
+
+// Fallback for listing queries only: existing grants always take precedence.
+function sqlDefaultOrganizationRole(uid) {
+  return `(case when ${sqlOrganizationViewer(uid)} and not coalesce(${uid} = any(r.view_blocked), false)
+    then 'editor' else 'viewer' end)`
+}
+
+async function viewingPolicy(db, key, actor, body) {
+  if (body) {
+    const { enabled, blocked, revision } = body
+    if (typeof enabled !== 'boolean' || !Number.isInteger(revision) ||
+        !Array.isArray(blocked) || blocked.some(id => typeof id !== 'string' || !id || normalizeUserId(id) !== id)) {
+      throw aclError(400, 'BAD_REQUEST', '查看范围参数无效')
+    }
+    let ids = [...new Set(blocked)]
+    if (actor.corpId && ids.length) {
+      // Directory searches may return an external WeCom ID instead of the internal ID.
+      const users = await db.query(`select user_id, wecom_userid from wecom_users
+        where corp_id=$1 and (user_id=any($2::text[]) or wecom_userid=any($2::text[]))`,
+        [actor.corpId, ids])
+      const lookup = new Map(users.rows.map(u => [u.wecom_userid, u.user_id]))
+      users.rows.forEach(u => lookup.set(u.user_id, u.user_id))
+      ids = [...new Set(ids.map(id => lookup.get(id)))]
+      if (ids.includes(undefined)) throw aclError(400, 'BAD_REQUEST', '请选择企业通讯录中的成员')
+    }
+    if (ids.includes(actor.id)) throw aclError(400, 'BAD_REQUEST', '不能禁止自己查看')
+    const result = await db.query(`update rooms r set view_all=$2, view_blocked=$3, view_revision=view_revision+1
+      where room_key=$1 and view_revision=$4 and deleted_at is null
+      and ($5 or exists (select 1 from room_members o where o.room_key=r.room_key and o.role='owner' and o.user_id=$6))
+      and not exists (select 1 from room_members o where o.room_key=r.room_key and o.role='owner' and o.user_id=any($3::text[]))`,
+      [key, enabled, ids, revision, actor.bypass, actor.id])
+    if (!result.rowCount) throw aclError(409, 'CONFLICT', '请确认未选择所有者，并重新打开权限设置后重试')
+    notifyAclChanged(key)
+  }
+  const result = await db.query(`select view_all as enabled, view_revision as revision,
+    array(select json_build_object('id', b.id, 'wecomUserId', u.wecom_userid, 'name', coalesce(nullif(u.name,''), b.id))
+      from unnest(view_blocked) b(id) left join wecom_users u on u.user_id=b.id) as blocked
+    from rooms where room_key=$1`, [key])
+  return result.rows[0]
+}
+
 async function initSchema(db) {
+  // ADD COLUMN applies the default to old and new rooms once. Repeated startup
+  // must preserve an owner's decision to switch back to grants.
+  await db.query(`alter table rooms
+    add column if not exists view_all boolean not null default true,
+    add column if not exists view_blocked text[] not null default '{}',
+    add column if not exists view_revision integer not null default 0`)
   await db.query(`
     create table if not exists room_members (
       room_key text not null references rooms(room_key) on delete cascade,
@@ -636,8 +702,9 @@ async function getAccess(db, roomKey, userId) {
     return { ...empty, deleted: true }
   }
   const room = await db.query(
-    `select room_key from rooms where room_key = $1`,
-    [key]
+    `select room_key, view_all and $2 = any(view_blocked) as blocked,
+      ${normalizeUserId(userId) ? sqlOrganizationViewer('$2') : 'false'} as org_viewer from rooms r where room_key = $1`,
+    [key, normalizeUserId(userId)]
   )
   if (!room.rows.length) {
     return { ...empty }
@@ -649,13 +716,18 @@ async function getAccess(db, roomKey, userId) {
   )
   const uid = normalizeUserId(userId)
   const mine = members.rows.find(row => row.user_id === uid)
+  const granted = mine && resolveMemberRole(mine)
+  const blocked = room.rows[0].blocked && granted !== 'owner'
+  // All-members-visible mode grants edit access only to members without a grant.
+  // Any resolved room, folder or team grant is preserved, including viewer.
+  const fallback = uid && room.rows[0].org_viewer ? 'editor' : null
   return {
     exists: true,
     deleted: false,
-    role: mine ? resolveMemberRole(mine) || null : null,
+    role: blocked ? null : granted || fallback,
     aclV2: mine ? !!mine.acl_v2 : false,
     overrideRole: mine ? normalizeOverrideRole(mine.override_role) || null : null,
-    overrideActive: mine ? overrideLocksShare(mine) : false,
+    overrideActive: blocked || (mine ? overrideLocksShare(mine) : false),
     source: mine ? memberAccessSource(mine) : null,
     legacyOpen: false,
     members: members.rows.length
@@ -779,12 +851,10 @@ async function listAccessibleRooms(db, options = {}) {
   if (userId) {
     params.push(userId)
     userParam = params.length
-    where += ` and (
-      exists (
+    where += ` and ${sqlVisibleRoom(`$${userParam}`, `exists (
         select 1 from room_members m
         where m.room_key = r.room_key and m.user_id = $${userParam}
-      )
-    )`
+      )`)}`
   }
   const countRes = await db.query(
     `select count(*)::int as total
@@ -799,14 +869,14 @@ async function listAccessibleRooms(db, options = {}) {
     ? `left join room_members my on my.room_key = r.room_key and my.user_id = $${userParam}`
     : ''
   const roleSelect = userParam
-    ? `, ${sqlResolveMemberRole(
+    ? `, coalesce(${sqlResolveMemberRole(
         'my.direct_role',
         'my.team_role',
         'my.folder_role',
         'my.role',
         'my.override_role',
         'my.acl_v2'
-      )} as role,
+      )}, ${sqlDefaultOrganizationRole('$' + String(userParam))}) as role,
        false as legacy_open`
     : `, null::text as role, false as legacy_open`
   const listSql = `select r.room_key, r.title, r.cos_key, r.version, r.created_at, r.updated_at
@@ -1068,7 +1138,7 @@ async function transferOwnership(
     }
 
     await conn.query(
-      `update rooms set owner_id = $2, updated_at = now() where room_key = $1`,
+      `update rooms set owner_id = $2, view_blocked = array_remove(view_blocked, $2), view_revision = view_revision + 1, updated_at = now() where room_key = $1`,
       [key, target]
     )
 
@@ -1532,6 +1602,9 @@ module.exports = {
   sqlEffectiveRole,
   sqlResolveMemberRole,
   sqlPrimarySource,
+  sqlVisibleRoom,
+  sqlDefaultOrganizationRole,
+  viewingPolicy,
   normalizeActorId,
   parseSuperAdminIds,
   isSuperAdminUser,

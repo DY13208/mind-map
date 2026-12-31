@@ -17,6 +17,7 @@ import VueViewer from 'v-viewer'
 import i18n from './i18n'
 import { getLang, getLocalConfig } from '@/api'
 import { shellTheme } from '@/utils/shellTheme'
+import { handleChunkLoadError } from '@/utils/chunkLoadGuard'
 // import VConsole from 'vconsole'
 // const vConsole = new VConsole()
 
@@ -36,6 +37,23 @@ const bus = new Vue()
 Vue.prototype.$bus = bus
 Vue.use(ElementUI)
 Vue.use(VueViewer)
+
+// 组件内 `import()`（不经过路由守卫）失败同样属于资源加载失败：
+// 统一走 chunk 兜底，避免只挂 router.onError 时异步加载失败无人处理。
+// 防抖窗口内再次失败时不再重载，这里给出可见提示，避免页面静默卡住。
+if (typeof window !== 'undefined') {
+  window.addEventListener('unhandledrejection', event => {
+    handleChunkLoadError({
+      error: event && event.reason,
+      onLimit: message => {
+        Vue.prototype.$message && Vue.prototype.$message.warning({
+          message,
+          duration: 5000
+        })
+      }
+    })
+  })
+}
 
 const initApp = () => {
   store.commit('setLocalConfig', { ...(getLocalConfig() || {}), appearanceMode: shellTheme.mode, isDark: shellTheme.theme === 'dark' })

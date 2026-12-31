@@ -126,11 +126,14 @@ async function assertShareManager(req, row) {
 
 async function loadShare(req, id, token, action = 'view') {
   await ensureSchema()
-  const result = await getPool().query('select * from node_shares where id = $1', [id])
+  const result = await getPool().query(`select s.*, r.view_all and $2=any(r.view_blocked) as blocked
+    from node_shares s join rooms r on r.room_key=s.room_key where s.id=$1`,
+    [id, roomAcl.normalizeUserId(actor(req))])
   const row = result.rows[0]
   if (!row || row.revoked_at || (row.expires_at && new Date(row.expires_at) <= new Date())) {
     fail(404, 'SHARE_UNAVAILABLE', '分享不存在或已失效')
   }
+  if (row.blocked) fail(403, 'FORBIDDEN', '无权查看此脑图')
   const given = Buffer.from(digest(token), 'hex')
   const expected = Buffer.from(row.token_hash, 'hex')
   if (given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) {
@@ -326,9 +329,11 @@ async function downloadAttachment(row, id, res) {
 
 async function assertOperationScope(client, row, op) {
   const fresh = await client.query(
-    `select role, recipient_user_id, recipient_user_ids, created_by from node_shares where id = $1 and revoked_at is null
-     and (expires_at is null or expires_at > now()) for share`,
-    [row.id]
+    `select s.role, s.recipient_user_id, s.recipient_user_ids, s.created_by
+     from node_shares s join rooms r on r.room_key=s.room_key
+     where s.id=$1 and s.revoked_at is null and not (r.view_all and $2=any(r.view_blocked))
+     and (s.expires_at is null or s.expires_at > now()) for share`,
+    [row.id, roomAcl.normalizeUserId(op.userId)]
   )
   if (!fresh.rows.length) fail(403, 'SHARE_UNAVAILABLE', '分享已撤销或过期')
   const creatorCanEdit = row.creatorCanEdit && row.created_by === op.userId && fresh.rows[0].created_by === op.userId

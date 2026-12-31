@@ -55,6 +55,11 @@ function folderItem(pathname) {
   return match ? decodeURIComponent(match[1]) : ''
 }
 
+function folderViewingPolicy(pathname) {
+  const match = String(pathname || '').match(/^\/api\/folders\/([^/]+)\/viewing-policy$/)
+  return match ? decodeURIComponent(match[1]) : ''
+}
+
 function folderMembers(pathname) {
   const match = String(pathname || '').match(/^\/api\/folders\/([^/]+)\/members(?:\/([^/]+))?$/)
   return match
@@ -178,6 +183,7 @@ async function handleFileSystemApi(req, res, options = {}) {
       namedCollection(pathname, 'favorites') ||
       namedCollection(pathname, 'trash') ||
       folderCollection(pathname) ||
+      folderViewingPolicy(pathname) ||
       folderMembers(pathname) ||
       folderMembersBulk(pathname) ||
       folderTransferOwnership(pathname) ||
@@ -361,6 +367,68 @@ async function handleFileSystemApi(req, res, options = {}) {
       })
       return true
     }
+    const policyFolderId = folderViewingPolicy(pathname)
+    if (policyFolderId && (method === 'GET' || method === 'PATCH')) {
+      const folder = await fs.store.getFolder(policyFolderId)
+      if (!folder) throw Object.assign(new Error('文件夹不存在'), { code: 'FOLDER_NOT_FOUND', statusCode: 404 })
+      const folderMember = !bypass && userId && fs.store.listFolderMembers
+        ? (await inheritedMembers(fs.store, policyFolderId)).find(item => item.user_id === userId)
+        : null
+      const canManage = bypass || folder.created_by === userId || (folderMember && folderMember.role === 'manager')
+      if (!canManage) throw Object.assign(new Error('只有文件夹所有者可以设置查看范围'), { code: 'FORBIDDEN', statusCode: 403 })
+      if (method === 'PATCH') {
+        const body = options.body || (await readBody(req)) || {}
+        const enabled = body.enabled
+        const revision = body.revision
+        let ids = Array.isArray(body.blocked) ? [...new Set(body.blocked.map(id => String(id || '').trim()).filter(Boolean))] : null
+        if (typeof enabled !== 'boolean' || !Number.isInteger(revision) || !ids) {
+          throw Object.assign(new Error('查看范围参数无效'), { code: 'BAD_REQUEST', statusCode: 400 })
+        }
+        if (req.authUser && req.authUser.corpId && ids.length && typeof fs.store.query === 'function') {
+          const users = await fs.store.query(
+            `select user_id, wecom_userid from wecom_users where corp_id=$1 and (user_id=any($2::text[]) or wecom_userid=any($2::text[]))`,
+            [req.authUser.corpId, ids]
+          )
+          const lookup = new Map(users.rows.map(user => [user.wecom_userid, user.user_id]))
+          users.rows.forEach(user => lookup.set(user.user_id, user.user_id))
+          ids = [...new Set(ids.map(id => lookup.get(id)))]
+          if (ids.includes(undefined)) throw Object.assign(new Error('请选择企业通讯录中的成员'), { code: 'BAD_REQUEST', statusCode: 400 })
+        }
+        if (ids.includes(folder.created_by) || ids.includes(userId)) {
+          throw Object.assign(new Error('不能禁止所有者查看'), { code: 'BAD_REQUEST', statusCode: 400 })
+        }
+        if (typeof fs.store.query === 'function') {
+          const updated = await fs.store.query(
+            `update folders set view_all=$2, view_blocked=$3, view_revision=view_revision+1, updated_at=now()
+             where id=$1 and view_revision=$4 and deleted_at is null`,
+            [policyFolderId, enabled, ids, revision]
+          )
+          if (!updated.rowCount) throw Object.assign(new Error('请重新打开权限设置后重试'), { code: 'CONFLICT', statusCode: 409 })
+        } else if (!fs.store.setFolderViewing || !(await fs.store.setFolderViewing(policyFolderId, enabled, ids, revision))) {
+          throw Object.assign(new Error('请重新打开权限设置后重试'), { code: 'CONFLICT', statusCode: 409 })
+        }
+      }
+      const current = await fs.store.getFolder(policyFolderId)
+      const blocked = current.view_blocked || []
+      let people = blocked.map(id => ({ id, name: id }))
+      if (blocked.length && typeof fs.store.query === 'function') {
+        const users = await fs.store.query(
+          `select user_id, wecom_userid, name from wecom_users where user_id=any($1::text[])`,
+          [blocked]
+        )
+        const byId = new Map(users.rows.map(user => [user.user_id, user]))
+        people = blocked.map(id => {
+          const user = byId.get(id)
+          return { id, wecomUserId: user && user.wecom_userid, name: (user && user.name) || id }
+        })
+      }
+      sendJson(res, 200, {
+        enabled: current.view_all !== false,
+        revision: Number(current.view_revision || 0),
+        blocked: people
+      })
+      return true
+    }
     const folderAcl = folderMembers(pathname)
     if (folderAcl) {
       const folder = await fs.store.getFolder(folderAcl.id)
@@ -369,13 +437,10 @@ async function handleFileSystemApi(req, res, options = {}) {
         ? (await inheritedMembers(fs.store, folderAcl.id)).find(item => item.user_id === userId)
         : null
       const canManage = bypass || folder.created_by === userId || (folderMember && folderMember.role === 'manager')
-      if (!canManage && method !== 'GET') {
-        throw Object.assign(new Error('只有文件夹所有者可以设置权限'), { code: 'FORBIDDEN', statusCode: 403 })
+      if (!canManage) {
+        throw Object.assign(new Error('只有文件夹所有者或管理者可以管理权限'), { code: 'FORBIDDEN', statusCode: 403 })
       }
       if (method === 'GET' && !folderAcl.userId) {
-        if (!canManage && !folderMember) {
-          throw Object.assign(new Error('没有权限查看此文件夹'), { code: 'FORBIDDEN', statusCode: 403 })
-        }
         const list = await listFolderMembersWithOwner(fs.store, folderAcl.id)
         const directIds = new Set(list.map(member => member.user_id))
         const inheritedMemberCount = (await inheritedMembers(fs.store, folderAcl.id))

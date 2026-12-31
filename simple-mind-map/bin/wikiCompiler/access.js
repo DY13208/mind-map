@@ -1,5 +1,20 @@
 const crypto = require('node:crypto')
 
+// knowledge-mcp and wiki-graph copy only this file, so visibility SQL stays local.
+function sqlVisibleRoom(uid, granted) {
+  const orgViewer = `(r.view_all and exists (
+    select 1 from wecom_users v where v.user_id = ${uid} and v.corp_id <> ''
+    and (
+      not exists (select 1 from wecom_users x where x.corp_id <> '' and x.corp_id <> v.corp_id)
+      or exists (select 1 from room_members o join wecom_users u on u.user_id = o.user_id
+        where o.room_key = r.room_key and o.role = 'owner' and u.corp_id = v.corp_id)
+    )
+  ))`
+  return `(case when r.view_all and ${uid} = any(r.view_blocked) then
+    exists (select 1 from room_members o where o.room_key=r.room_key and o.user_id=${uid} and o.role='owner')
+    else (${granted}) or ${orgViewer} end)`
+}
+
 function secret(env) {
   const value = String(env.WIKI_COMPILER_INTERNAL_SECRET || '')
   if (value.length < 32) throw Object.assign(new Error('wiki_compiler_unconfigured'), { code: 'wiki_compiler_unconfigured' })
@@ -37,8 +52,8 @@ async function readableRooms(pool, userId, env = process.env) {
   const rows = (await pool.query(`select r.room_key from rooms r
     left join room_tombstones t using(room_key)
     where r.deleted_at is null and t.room_key is null
-    and ($2::boolean or exists (
-      select 1 from room_members m where m.room_key=r.room_key and m.user_id=$1 and m.role in ('owner','manager','editor','viewer')))
+    and ($2::boolean or ${sqlVisibleRoom('$1', `exists (
+      select 1 from room_members m where m.room_key=r.room_key and m.user_id=$1 and m.role in ('owner','manager','editor','viewer'))`)})
     order by r.room_key`, [userId, admin])).rows
   return new Set(rows.map(r => r.room_key))
 }

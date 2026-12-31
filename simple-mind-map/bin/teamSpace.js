@@ -395,7 +395,7 @@ async function listRooms(db, who, id, filters = {}) {
   const offset = roomPageNumber(filters.offset, 0, false)
   const params = [id, who.userId, who.corpId]
   const conditions = ['r.team_id = $1', 'r.deleted_at is null', 'rt.room_key is null']
-  if (!who.superAdmin) conditions.push("m.role in ('owner', 'manager', 'editor', 'viewer')")
+  if (!who.superAdmin) conditions.push(roomAcl.sqlVisibleRoom('$2', "m.role in ('owner', 'manager', 'editor', 'viewer')"))
   if (filters.folderId != null && filters.folderId !== '') {
     if (filters.folderId === 'root') conditions.push('r.folder_id is null')
     else {
@@ -404,7 +404,7 @@ async function listRooms(db, who, id, filters = {}) {
       conditions.push(`r.folder_id = $${params.length}::uuid`)
     }
   }
-  const memberRoleExpr = roomAcl.sqlResolveMemberRole(
+  const grantedRole = roomAcl.sqlResolveMemberRole(
     'm.direct_role',
     'm.team_role',
     'm.folder_role',
@@ -412,6 +412,7 @@ async function listRooms(db, who, id, filters = {}) {
     'm.override_role',
     'm.acl_v2'
   )
+  const memberRoleExpr = who.superAdmin ? grantedRole : `coalesce(${grantedRole}, ${roomAcl.sqlDefaultOrganizationRole('$2')})`
   if (filters.role) {
     params.push(String(filters.role).toLowerCase())
     conditions.push(`${memberRoleExpr} = $${params.length}`)
@@ -689,20 +690,22 @@ async function handleApi(req, res, options) {
         return true
       }
       if (req.method === 'POST' && !target) {
-        manager(team)
         const body = await readBody(req)
         if (body.folderId || body.folder_id) {
+          manager(team)
           sendJson(res, 200, await assignFolder(db, who, id, body.folderId || body.folder_id))
           return true
         }
+        const parentId = require('./fileSystem/model').parseFolderId(body.parentId || body.parent_id)
+        if (!parentId) manager(team)
         const folder = await fs.createFolder({
           name: body.name,
-          parentId: body.parentId || body.parent_id,
+          parentId,
           userId: who.userId,
           teamId: id,
           bypass: true
         })
-        sendJson(res, 201, { ok: true, folder: { ...folder, canManage: true } })
+        sendJson(res, 201, { ok: true, folder: { ...folder, canManage } })
         return true
       }
       if (target && req.method === 'PATCH') {

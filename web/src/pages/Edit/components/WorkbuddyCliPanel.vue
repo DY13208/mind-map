@@ -1,8 +1,8 @@
 <template>
   <aside
-    v-if="visible" class="wcpdCliDock" :class="{ cliDark: dark, isCompact: minimized }"
+    v-if="visible && !probing" class="wcpdCliDock" :class="{ cliDark: dark, isCompact: minimized, isPairing: pairing && !minimized, isDrawer: !pairing && !minimized }"
     data-testid="cli-panel" aria-label="WorkBuddy CLI 运行任务"
-    @keydown.stop @keyup.stop @wheel.stop @mousedown.stop @pointerdown.stop @click.stop
+    @keydown.stop @keyup.stop @wheel.stop @mousedown.stop @pointerdown.stop @click.stop="onDockClick"
   >
     <button v-if="minimized" type="button" class="cliCompact" data-testid="cli-restore"
       :aria-label="approvalCount ? '展开运行面板，' + waitingSummary : '展开运行面板'" @click="open">
@@ -20,11 +20,12 @@
             <path d="m4 5 5 5-5 5M11 15h5" />
           </svg>
         </span>
-        <strong>WorkBuddy CLI</strong>
+        <div class="cliHeadingText"><strong>WorkBuddy CLI</strong></div>
         <label v-if="pairing && deviceAvailable" class="cliRemember" title="下次自动连接，公共电脑请取消勾选">
           <input v-model="remember" data-testid="cli-remember" type="checkbox" :disabled="busy">
           记住这台电脑
         </label>
+        <span v-if="!pairing" class="cliConnBadge" :class="{ on: cliConnected }">{{ cliConnected ? '本机已连接' : '未连接' }}</span>
         <button v-if="!pairing" type="button" class="cliIcon" title="收起" aria-label="收起运行面板"
           data-testid="cli-minimize" @click="minimized = true"><i class="el-icon-minus"></i></button>
         <button type="button" class="cliIcon" title="关闭面板，已提交的任务继续运行" aria-label="关闭运行面板"
@@ -33,7 +34,11 @@
       <div class="cliBody">
         <form v-if="pairing" @submit.prevent="pair">
           <template v-if="pending">
-            <strong>运行「{{ pending.title }}」</strong>
+            <div class="cliPendingBanner" role="status">
+              <i class="el-icon-video-play" aria-hidden="true"></i>
+              <span>配对后自动运行</span>
+              <strong :title="pending.title">{{ pending.title }}</strong>
+            </div>
             <p v-if="pending.autoAttach">仅发送当前 D 分支的要求和挂载资料。完成后自动挂载附件，导图成员可见。</p>
             <p v-else>所选节点、上游结果和挂载资料将发给本机 CLI 使用的模型。</p>
             <p>运行沿用本机 WorkBuddy 权限，可能直接执行命令、读写文件或发送企微消息。</p>
@@ -41,7 +46,7 @@
           <div class="cliPairRow">
             <input ref="pairToken" v-model.trim="token" type="password" autocomplete="off" :readonly="busy"
               data-testid="cli-pair-token" aria-label="配对码" placeholder="输入配对码" />
-            <button class="primary" type="submit" data-testid="cli-pair-submit" :disabled="!token || busy">
+            <button class="cliPairPrimary" type="submit" data-testid="cli-pair-submit" :disabled="!token || busy">
               {{ busy ? '正在连接…' : pending ? '配对并运行' : '配对' }}
             </button>
           </div>
@@ -75,7 +80,7 @@
             <p v-if="outputFormat === 'html'">默认保留任务所需的明细和图表，省略执行过程和固定总结。</p>
             <p>{{ storageError ? '浏览器未允许保存设置，本页内有效。' : '设置仅保存在本机浏览器。' }}从下次运行 D 节点起生效。</p>
           </details>
-          <p v-if="!tasks.length && !retryConnect" role="status">{{ busy ? '正在连接本机 CLI…' : '选中一个节点，点击工具栏的「运行」。' }}</p>
+          <p v-if="!tasks.length && !retryConnect" role="status">{{ busy ? '正在连接本机 CLI…' : '选中一个节点，点击右上角的「运行」。' }}</p>
           <template v-else-if="active">
             <div class="cliState" role="status" :class="active.state">
               <select v-if="tasks.length > 1" v-model="selected" aria-label="切换本机任务">
@@ -300,7 +305,7 @@ export default {
   },
   data() {
     return {
-      visible: false, pairing: false, token: '', error: '', busy: false, cwd: '',
+      visible: false, probing: false, pairing: false, token: '', error: '', busy: false, cwd: '',
       minimized: false, streaming: false, workbuddy: false, interactions: false,
       deviceAvailable: canRememberCli(), remember: canRememberCli(), deviceTrusted: false, deviceNotice: '', retryConnect: false,
       canCheckWecom: false, wecomState: '',
@@ -391,6 +396,7 @@ export default {
       if (this.active.state === 'queued') return '正在排队，等待本机 CLI 空闲…'
       return '任务已提交，等待模型输出…'
     },
+    cliConnected() { return !!this.cwd && !this.retryConnect },
     count() { return this.tasks.filter(this.running).length }
   },
   watch: {
@@ -405,6 +411,7 @@ export default {
     },
     approvalCount: { immediate: true, handler(value) { this.$emit('approvals', value) } },
     count: { immediate: true, handler(value) { this.$emit('count', value) } },
+    cliConnected: { immediate: true, handler(value) { this.$emit('connection', value) } },
     selected() { this.followOutput() }
   },
   created() {
@@ -531,7 +538,7 @@ export default {
       this.deviceTrusted = this.canCheckWecom = false
       this.retryConnect = false
       this.deviceNotice = this.wecomState = ''
-      this.visible = this.pairing = this.busy = false
+      this.visible = this.probing = this.pairing = this.busy = false
       this.minimized = this.streaming = this.workbuddy = this.interactions = false
       this.token = this.error = this.cwd = ''
       this.pending = null
@@ -563,6 +570,9 @@ export default {
         if (el && !this._paused) el.scrollTop = el.scrollHeight
       })
     },
+    onDockClick(event) {
+      if (this.pairing && !this.minimized && event.target === event.currentTarget) this.dismiss()
+    },
     expand() {
       this.visible = true
       this.minimized = false
@@ -571,17 +581,18 @@ export default {
     dismiss() {
       this.clearWecomAuth()
       this.visible = false
+      this.probing = false
       this.closePanel()
     },
     open() {
       if (!this._owner) return this.$message.warning('请先登录 WCPD 再配对本机 CLI')
       this.restoreTasks()
       if (this.approvalCount && !this.waiting(this.active)) this.selected = this.tasks.find(this.waiting).key
+      const willConnect = !this.pairing && !this.count && !this.qrPending && (!this.tasks.length ||
+          this.tasks.some(item => item.state === 'interrupted' && !this._readers.has(item.key)) || this.deviceTrusted)
+      this.probing = willConnect && !this._client && !this.tasks.length
       this.expand()
-      if (!this.pairing && !this.count && !this.qrPending && (!this.tasks.length ||
-          this.tasks.some(item => item.state === 'interrupted' && !this._readers.has(item.key)) || this.deviceTrusted)) {
-        return this.connect('', null)
-      }
+      if (willConnect) return this.connect('', null)
     },
     closePanel() {
       this.pairing = false
@@ -596,6 +607,7 @@ export default {
       this.pending = request
       this.retryConnect = false
       this.minimized = false
+      this.probing = false
       this.pairing = this.visible = true
       this.token = this.error = ''
       this.$nextTick(() => {
@@ -705,6 +717,7 @@ export default {
         return this.open()
       }
       if (this.busy || this.readonly) return
+      this.probing = !this._client
       this.expand()
       this.closePanel()
       return this.connect('', request)
@@ -801,7 +814,10 @@ export default {
         }
         this.error = err.message
       } finally {
-        if (this.valid(epoch)) this.busy = false
+        if (this.valid(epoch)) {
+          this.busy = false
+          this.probing = false
+        }
       }
     },
     newTask(request) {
@@ -1440,4 +1456,165 @@ export default {
   }
 }
 @keyframes cliBlink { 50% { opacity: .15; } }
+</style>
+<style lang="less">
+/* ===== UI 改版：配对居中弹窗 + 日常任务右侧抽屉 ===== */
+@keyframes cliBackdropIn { from { opacity: 0; } to { opacity: 1; } }
+@keyframes cliModalIn { from { opacity: 0; transform: translateY(8px) scale(0.97); } to { opacity: 1; transform: none; } }
+@keyframes cliDrawerIn { from { opacity: 0; transform: translateX(16px); } to { opacity: 1; transform: none; } }
+.wcpdCliDock.isPairing {
+  inset: 0;
+  animation: cliBackdropIn 140ms ease-out;
+  right: 0;
+  bottom: 0;
+  width: auto;
+  max-width: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 16px;
+  border: 0;
+  border-radius: 0;
+  background: rgba(24, 24, 27, 0.32);
+  backdrop-filter: blur(2px);
+  box-shadow: none;
+  overflow: auto;
+  z-index: 1990;
+  box-sizing: border-box;
+  color: #18181b;
+  .cliPanel {
+    width: 464px;
+    max-width: 100%;
+    margin: auto;
+    border: 1px solid #d8d8dc;
+    border-radius: 15px;
+    background: #fff;
+    box-shadow: 0 18px 54px rgba(0, 0, 0, 0.13);
+    overflow: hidden;
+    animation: cliModalIn 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .cliPanel .cliHeading {
+    padding: 18px 16px 14px 20px;
+    border-bottom: 0;
+    .cliMark { background: #18181b; color: #fff; }
+    strong { font-size: 16px; }
+    .cliRemember input { accent-color: #18181b; }
+  }
+  .cliBody { padding: 4px 20px 20px; max-height: calc(100vh - 140px); max-height: calc(100dvh - 140px); }
+  .cliPendingBanner {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: var(--cli-field);
+    font-size: 13px;
+    i { color: var(--cli-accent); }
+    span { color: var(--cli-muted); white-space: nowrap; }
+    strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  }
+  .cliPairRow input {
+    padding: 11px 12px;
+    border-color: #d4d4d8;
+    &:focus-visible { outline: none; border-color: #71717a; box-shadow: 0 0 0 3px rgba(0, 0, 0, 0.04); }
+  }
+  .cliPairPrimary {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    background: #18181b;
+    color: #fff;
+    border: 0;
+    border-radius: 6px;
+    padding: 9px 12px;
+    font-size: 13px;
+    font-weight: 550;
+    white-space: nowrap;
+    line-height: 1.4;
+    &:hover:not(:disabled) { background: #35353a; }
+    &:disabled { background: #e4e4e7; color: #71717a; opacity: 1; }
+  }
+  @media (max-width: 420px) {
+    padding: 16px 10px;
+    .cliPanel .cliHeading { padding: 14px 10px; }
+    .cliBody { padding: 4px 12px 14px; }
+    .cliHeadingText strong { font-size: 14px; }
+  }
+}
+.wcpdCliDock.isPairing.cliDark {
+  color: #f4f4f5;
+  .cliPanel { background: #18181b; border-color: #3f3f46; }
+  .cliPanel .cliHeading {
+    .cliMark { background: #f4f4f5; color: #18181b; }
+    .cliRemember input { accent-color: #f4f4f5; }
+  }
+  .cliPairRow input {
+    border-color: #3f3f46;
+    background: #18181b;
+    &:focus-visible { border-color: #a1a1aa; box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.05); }
+  }
+  .cliPairPrimary {
+    background: #f4f4f5;
+    color: #18181b;
+    &:hover:not(:disabled) { background: #e4e4e7; }
+    &:disabled { background: #3f3f46; border-color: #3f3f46; color: #71717a; }
+  }
+}
+
+.wcpdCliDock.isDrawer {
+  top: 56px;
+  animation: cliDrawerIn 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  right: 12px;
+  bottom: 58px;
+  width: 384px;
+  border-radius: 16px;
+  display: flex;
+  flex-direction: column;
+  .cliPanel { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+  .cliHeading {
+    padding: 12px 12px 12px 14px;
+    .cliHeadingText { flex: 1; min-width: 0; }
+    strong { font-size: 15px; }
+  }
+  .cliBody { flex: 1; min-height: 0; max-height: none; padding: 12px 14px 14px; }
+  .cliState {
+    padding: 10px 12px;
+    border: 1px solid var(--cli-line);
+    border-radius: 12px;
+    background: var(--cli-field);
+  }
+  .cliPermission { border: 1px solid #f3d59a; background: #fff8ea; border-radius: 12px; }
+  .cliActivity, .cliJoin { border-radius: 12px; }
+  .cliOutputSettings { margin-top: 4px; }
+  @media (max-width: 520px) {
+    top: 52px;
+    right: 8px;
+    left: 8px;
+    bottom: calc(58px + env(safe-area-inset-bottom, 0px));
+    width: auto;
+  }
+}
+.wcpdCliDock.isDrawer.cliDark .cliPermission { background: rgba(230, 162, 60, 0.12); border-color: rgba(230, 162, 60, 0.35); }
+
+.wcpdCliDock.isCompact {
+  top: 56px;
+  right: 12px;
+  bottom: auto;
+  border-radius: 999px;
+}
+
+.wcpdCliDock .cliHeadingText { flex: 1; min-width: 0; }
+.wcpdCliDock .cliConnBadge {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--cli-muted);
+  background: var(--cli-field);
+  white-space: nowrap;
+  &.on { color: var(--cli-accent); background: var(--cli-soft); }
+}
 </style>

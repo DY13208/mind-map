@@ -82,6 +82,46 @@ async function main() {
       insert into folder_members(folder_id,user_id,role,updated_at) values('62e90c76-0312-4c02-8804-f1cb105d4089','manager','manager','2020-01-01'),('62e90c76-0312-4c02-8804-f1cb105d4089','editor','viewer','2020-01-01');
       insert into wecom_users(user_id,wecom_userid,corp_id,name) values('owner','wx-owner','corp','Owner'),('manager','wx-manager','corp','Manager'),('editor','wx-editor','corp','Editor'),('new','wx-new','corp','New');`)
     await acl.ensureOwner(db,'bulk-room','owner')
+    await db.query(`alter table rooms add title text, add cos_key text, add created_at timestamptz,
+      add content_updated_at timestamptz, add version integer, add metadata jsonb, add nodes jsonb,
+      add deleted_by text, add deleted_from_folder_id uuid, add node_counts_generation bigint;
+      create table room_user_state(room_key text, user_id text, is_favorite boolean, last_opened_at timestamptz);
+      insert into rooms(room_key) values('ownerless')`)
+    assert.equal((await acl.getAccess(db,'ownerless','new')).role,'viewer')
+    await db.query("insert into wecom_users(user_id,corp_id) values('external','other')")
+    assert.equal((await acl.getAccess(db,'ownerless','external')).role,null)
+    const pg = require('../simple-mind-map/bin/fileSystem/pgStore').createPgFileStore(db)
+    const fs = require('../simple-mind-map/bin/fileSystem/engine').createFileSystem({store:pg})
+    const key = 'visibility-room'
+    await pg.insertRoom({room_key:key, title:'Visibility', owner_id:'owner'})
+    await acl.ensureOwner(db,key,'owner')
+    const owner = {id:'owner',bypass:false,corpId:'corp'}
+    const request = {authUser:{id:'new'},forceAcl:true,headers:{cookie:'share=test'}}
+    const listed = async () => (await fs.listRooms({userId:'new',shared:true})).list.find(r=>r.roomKey===key)
+    const policy = (enabled,blocked,revision) => acl.viewingPolicy(db,key,owner,{enabled,blocked,revision})
+    assert.equal((await acl.getAccess(db,'test-room','new')).role,'viewer')
+    assert.equal((await acl.getAccess(db,key,'external')).role,null)
+    assert.equal((await acl.assertRoomAccess(db,{...request,headers:{}},key,'view')).role,'viewer')
+    await assert.rejects(acl.assertRoomAccess(db,{...request,headers:{}},key,'edit'),{statusCode:403})
+    assert.equal((await listed()).role,'viewer')
+    await acl.setMember(db,key,'new','editor','owner')
+    await assert.rejects(policy(true,['owner'],0),{statusCode:400})
+    await assert.rejects(acl.viewingPolicy(db,key,{id:'new',bypass:false},{enabled:false,blocked:[],revision:0}),{statusCode:409})
+    assert.equal((await policy(true,['wx-new'],0)).blocked[0].name,'New')
+    await assert.rejects(policy(true,[],0),{statusCode:409})
+    await assert.rejects(acl.assertRoomAccess(db,request,key,'view'),{statusCode:403})
+    assert.equal(await listed(),undefined)
+    assert.equal((await acl.listAccessibleRooms(db,{userId:'new'})).list.some(r=>r.room_key===key),false)
+    await policy(false,['new'],1)
+    assert.equal((await listed()).role,'editor')
+    await policy(true,[],2)
+    assert.equal((await acl.getAccess(db,key,'new')).role,'editor')
+    await acl.removeMember(db,key,'new','','owner')
+    assert.equal((await listed()).role,'viewer')
+    await policy(false,[],3)
+    await acl.initSchema(db)
+    assert.equal(await listed(),undefined)
+    assert.equal((await acl.getAccess(db,'test-room','new')).role,'viewer')
     const store = {kind:'pg',query:db.query.bind(db),withTx:fn=>fn(db),setFolderInheritance:(id,flag)=>db.query('update folders set inherit_acl=$2 where id=$1',[id,flag]),getFolder:async()=>({id:'62e90c76-0312-4c02-8804-f1cb105d4089',created_by:'owner'}),listFolderMembers:async id=>(await db.query('select * from folder_members where folder_id=$1',[id])).rows}
     const req={url:'/api/folders/62e90c76-0312-4c02-8804-f1cb105d4089/members/bulk',method:'POST',authUser:{id:'owner',corpId:'corp'}}
     const body={userIds:['wx-owner','wx-manager','wx-editor','wx-new','wx-new'],role:'manager',onlyChanges:true}
@@ -95,7 +135,7 @@ async function main() {
     await acl.transferOwnership({query:db.query.bind(db)},'test-room','editor','owner')
     assert.equal((await acl.getAccess(db,'test-room','editor')).role,'owner')
     assert.equal((await acl.getAccess(db,'test-room','owner')).role,'editor')
-    console.log('Permission ACL PostgreSQL checks passed: migration, role matrix, ownership guards, inheritance, SQL/JS parity, actual bulk changes and duplicate suppression')
+    console.log('Permission ACL PostgreSQL checks passed: visibility, blacklist, migration, role matrix, ownership guards, inheritance, SQL/JS parity, actual bulk changes and duplicate suppression')
   } finally { await db.query('rollback'); await db.end() }
 }
 main().catch(error=>{console.error(error);process.exitCode=1})

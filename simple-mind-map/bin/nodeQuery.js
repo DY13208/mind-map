@@ -80,7 +80,23 @@ function projectedPath(path, request) {
 }
 
 function projectionField(request) {
-  return request.projection === 'summary' ? { projection: 'summary' } : {}
+  return { projection: request.projection === 'summary' ? 'summary' : 'full' }
+}
+
+function queryPageMeta(request, resolved, items, { offset = 0, pendingFragment = null } = {}) {
+  const returned = Array.isArray(items) ? items.length : 0
+  const meta = {
+    ...projectionField(request),
+    returned
+  }
+  if (resolved && Array.isArray(resolved.requested)) {
+    const found = Array.isArray(resolved.uids) ? resolved.uids : []
+    let consumed = offset + returned
+    if (pendingFragment) consumed = Math.max(offset, consumed - 1)
+    meta.requested = resolved.requested.length
+    meta.pending_uids = found.slice(consumed)
+  }
+  return meta
 }
 
 function stableJson(value) {
@@ -106,6 +122,7 @@ function queryFingerprintForRequest(request) {
   if (request.include_subtree_token) value.include_subtree_token = true
   if (request.include_write_hints) value.include_write_hints = true
   if (request.projection === 'summary') value.projection = request.projection
+  if (request.selector && request.selector.search_in) value.search_in = request.selector.search_in
   return queryFingerprint(value)
 }
 
@@ -178,6 +195,10 @@ function coerceQueryInput(input = {}) {
     }
     next.scope = 'self'
   }
+  if (next.search_in && selector && typeof selector === 'object' && !Array.isArray(selector) && !selector.search_in) {
+    selector = { ...selector, search_in: next.search_in }
+  }
+  delete next.search_in
   next.selector = selector
   return next
 }
@@ -186,8 +207,9 @@ function withProjectionUpgradeWarning(result, request) {
   if (!result || !request || !request.projection_upgraded) return result
   return {
     ...result,
+    projection: 'full',
     warnings: [
-      'projection=summary 不能返回写入条件、子树校验值或附件预览，已改用 full。',
+      'projection=summary 不能返回子树校验值或附件预览，已改用 full。',
       ...(Array.isArray(result.warnings) ? result.warnings : [])
     ]
   }
@@ -251,7 +273,7 @@ function normalizeRequest(rawInput = {}) {
     throw queryError('include_write_hints 必须是布尔值', 'INVALID_QUERY')
   }
   let projectionUpgraded = false
-  if (projection === 'summary' && (includeWriteHints || includeSubtreeToken || attachmentContent === 'preview')) {
+  if (projection === 'summary' && (includeSubtreeToken || attachmentContent === 'preview')) {
     projection = 'full'
     projectionUpgraded = true
   }
@@ -292,7 +314,14 @@ function normalizeRequest(rawInput = {}) {
     } else {
       const value = String(selector.value || '').trim()
       if (!value) throw queryError('selector.value 不能为空', 'INVALID_SELECTOR')
-      selector = { type, match, value }
+      const searchIn = String(selector.search_in || input.search_in || 'title')
+      if (!['title', 'note', 'all'].includes(searchIn)) {
+        throw queryError('search_in 仅支持 title、note 或 all', 'INVALID_SELECTOR')
+      }
+      if (searchIn !== 'title' && (type !== 'name' || match !== 'fuzzy')) {
+        throw queryError('search_in 仅支持名称 fuzzy 匹配', 'INVALID_SELECTOR')
+      }
+      selector = { type, match, value, ...(searchIn !== 'title' ? { search_in: searchIn } : {}) }
     }
   }
 
@@ -349,9 +378,11 @@ async function rootUid(db, roomKey) {
 }
 
 function queryDataColumn(request, column = 'data') {
-  return request.projection === 'summary'
-    ? `jsonb_build_object('text', ${column}->'text') as data`
-    : column
+  if (request.projection !== 'summary') return column
+  if (request.include_write_hints) {
+    return `jsonb_build_object('text', ${column}->'text', '__fv', ${column}->'__fv') as data`
+  }
+  return `jsonb_build_object('text', ${column}->'text') as data`
 }
 
 async function nodeRows(db, roomKey, uids, request) {
@@ -443,7 +474,7 @@ async function resolveSelector(db, roomKey, selector, request) {
     const uids = selector.values.filter(uid => found.has(uid))
     const missing = selector.values.filter(uid => !found.has(uid))
     if (!uids.length) throw queryError('节点不存在', 'NODE_NOT_FOUND', 404)
-    return { uid: uids[0], uids, missing }
+    return { uid: uids[0], uids, missing, requested: selector.values }
   }
   if (selector.type === 'path') {
     const parts = selector.segments.map(normalizeName)
@@ -490,8 +521,10 @@ async function resolveSelector(db, roomKey, selector, request) {
   if (selector.match === 'fuzzy') {
     // pg_trgm similarity misses 1-2 character queries, especially Chinese.
     // Short names and empty similarity results fall back to room-scoped contains.
+    const searchIn = selector.search_in || 'title'
+    const noteText = `regexp_replace(coalesce(data->>'note', ''), '<[^>]+>', ' ', 'g')`
     let rows = []
-    if (!shortFuzzyName(name)) {
+    if (searchIn !== 'note' && !shortFuzzyName(name)) {
       const index = await db.query(
         `select coalesce(i.indisvalid, false) as ready
          from pg_class c
@@ -516,16 +549,26 @@ async function resolveSelector(db, roomKey, selector, request) {
     }
     if (!rows.length) {
       const needle = likeContains(name)
-      const result = await db.query(
-        `select uid, parent_uid, data->>'text' as text,
-                case
+      const titleMatch = `search_name like $3 escape '\\'`
+      const noteMatch = `(coalesce(data->>'note', '') ilike $3 escape '\\' or ${noteText} ilike $3 escape '\\')`
+      const whereMatch = searchIn === 'note' ? noteMatch : searchIn === 'all' ? `(${titleMatch} or ${noteMatch})` : titleMatch
+      const scoreSql = searchIn === 'note'
+        ? `case
+                  when lower(${noteText}) = $2 then 1
+                  when ${noteText} ilike $4 escape '\\' then 0.9
+                  else 0.6
+                end`
+        : `case
                   when search_name = $2 then 1
                   when search_name like $4 escape '\\' then 0.9
                   else 0.6
-                end as score
+                end`
+      const result = await db.query(
+        `select uid, parent_uid, data->>'text' as text,
+                ${scoreSql} as score
          from room_nodes
          where room_key = $1 and deleted_at is null
-           and search_name like $3 escape '\\'
+           and ${whereMatch}
          order by score desc, uid
          limit $5`,
         [roomKey, name, '%' + needle + '%', needle + '%', MAX_CANDIDATES]
@@ -752,11 +795,11 @@ function itemFromRow(row, pathInfo, targetDepth, omitted, request) {
     const title = summaryTitle(stripHtml(row.data && row.data.text), SUMMARY_TITLE_BYTES)
     item.data = { text: title.text }
     item.text_truncated = title.text_truncated
-    return item
+  } else {
+    item.data = cleanData(row.data, omitted, request)
   }
-  item.data = cleanData(row.data, omitted, request)
   if (request.include_write_hints) {
-    const result = buildNodeWriteHints(uid, item.data)
+    const result = buildNodeWriteHints(uid, row.data || item.data)
     if (result.writeHints) item.write_hints = result.writeHints
     if (result.warnings.length) item[WRITE_HINT_WARNINGS] = result.warnings
   }
@@ -822,19 +865,20 @@ function fragmentItem(item, state, byteLimit, omitted) {
   }
 }
 
-function createResponseBudget({ roomKey, version, target, request, omitted, warnings = [] }) {
+function createResponseBudget({ roomKey, version, target, request, omitted, warnings = [], resolved = null }) {
   const envelopeBytes = jsonBytes({
     room_key: roomKey,
     version,
     resolved_target: target,
     scope: request.scope,
-    ...projectionField(request),
+    ...queryPageMeta(request, resolved, [], { offset: 0 }),
     items: [],
     has_more: true,
     next_cursor: 'x'.repeat(RESPONSE_CURSOR_RESERVE_BYTES),
     byte_limit: request.byte_limit,
     omitted_fields: [],
-    warnings: []
+    warnings: [],
+    ...(resolved && resolved.missing && resolved.missing.length ? { missing_uids: resolved.missing } : {})
   })
   if (request.projection === 'summary' &&
       envelopeBytes + jsonBytes([...omitted]) + jsonBytes(warnings) - 4 > request.byte_limit) {
@@ -894,6 +938,7 @@ async function queryRoomNodesWithRequest(db, roomKey, request) {
         version,
         scope: request.scope,
         ...projectionField(request),
+        returned: 0,
         match_status: 'candidates',
         candidates: resolved.candidates,
         has_more: false,
@@ -941,6 +986,7 @@ async function queryRoomNodesWithRequest(db, roomKey, request) {
           version,
           resolved_target: target,
           scope: request.scope,
+          ...queryPageMeta(request, resolved, [packed.degraded], { offset }),
           items: [packed.degraded],
           has_more: false,
           next_cursor: null,
@@ -961,6 +1007,7 @@ async function queryRoomNodesWithRequest(db, roomKey, request) {
         version,
         resolved_target: target,
         scope: request.scope,
+        ...queryPageMeta(request, resolved, [fragmented.item], { offset, pendingFragment: fragmented.nextFragment }),
         items: [fragmented.item],
         has_more: true,
         next_cursor: nextCursor,
@@ -974,10 +1021,10 @@ async function queryRoomNodesWithRequest(db, roomKey, request) {
     }
 
     const rows = batchUids
-      ? (offset > 0 ? [] : await nodeRows(client, roomKey, batchUids, request).then(found => {
+      ? await nodeRows(client, roomKey, batchUids, request).then(found => {
         const byUid = new Map(found.map(row => [String(row.uid), row]))
-        return batchUids.map(uid => byUid.get(uid)).filter(Boolean).map(row => ({ ...row, relative_depth: 0 }))
-      }))
+        return batchUids.map(uid => byUid.get(uid)).filter(Boolean).map(row => ({ ...row, relative_depth: 0 })).slice(offset)
+      })
       : await selectScopeRows(client, roomKey, targetUid, request, offset)
     const hasSqlMore = rows.length > request.page_size
     const pageRows = rows.slice(0, request.page_size)
@@ -993,7 +1040,8 @@ async function queryRoomNodesWithRequest(db, roomKey, request) {
       version,
       target,
       request,
-      omitted
+      omitted,
+      resolved
     })
     let pendingFragment = null
     for (let index = 0; index < pageRows.length; index += 1) {
@@ -1027,13 +1075,16 @@ async function queryRoomNodesWithRequest(db, roomKey, request) {
     }
     const emitted = items.length
     const hasMore = !!pendingFragment || hasSqlMore || emitted < pageRows.length
+    if (batchUids && hasMore && !pendingFragment && emitted === 0 && pageRows.length) {
+      throw queryError('批量读取分页未能继续，请从第一页重新读取', 'QUERY_PAGE_STALLED', 500)
+    }
     const nextOffset = offset + emitted
     return {
       room_key: roomKey,
       version,
       resolved_target: target,
       scope: request.scope,
-      ...projectionField(request),
+      ...queryPageMeta(request, resolved, items, { offset, pendingFragment }),
       items,
       has_more: hasMore,
       next_cursor: hasMore ? cursorFor(fingerprint, version, nextOffset, pendingFragment) : null,
@@ -1119,13 +1170,20 @@ function resolveLegacySelector(obj, selector, parents, request) {
     const uids = selector.values.filter(uid => obj[uid])
     const missing = selector.values.filter(uid => !obj[uid])
     if (!uids.length) throw queryError('节点不存在', 'NODE_NOT_FOUND', 404)
-    return { uid: uids[0], uids, missing }
+    return { uid: uids[0], uids, missing, requested: selector.values }
   }
   if (selector.type === 'name') {
     const name = normalizeName(selector.value)
     if (selector.match === 'fuzzy') {
       if (!name) throw queryError('节点名称不能为空', 'INVALID_SELECTOR')
-      const matches = Object.keys(obj).filter(uid => normalizeName(obj[uid].data && obj[uid].data.text).includes(name))
+      const searchIn = selector.search_in || 'title'
+      const matches = Object.keys(obj).filter(uid => {
+        const title = normalizeName(obj[uid].data && obj[uid].data.text)
+        const note = normalizeName(obj[uid].data && obj[uid].data.note)
+        if (searchIn === 'note') return note.includes(name)
+        if (searchIn === 'all') return title.includes(name) || note.includes(name)
+        return title.includes(name)
+      })
       const bounded = legacyCandidates(obj, matches, parents, request)
       return { candidates: bounded.candidates, candidatesTruncated: bounded.truncated }
     }
@@ -1226,6 +1284,7 @@ function queryLegacyNodesWithRequest(obj, roomKey, version, request) {
       version: Number(version || 0),
       scope: request.scope,
       ...projectionField(request),
+      returned: 0,
       match_status: 'candidates',
       candidates: resolved.candidates,
       has_more: false,
@@ -1265,6 +1324,7 @@ function queryLegacyNodesWithRequest(obj, roomKey, version, request) {
         version: Number(version || 0),
         resolved_target: target,
         scope: request.scope,
+        ...queryPageMeta(request, resolved, [packed.degraded], { offset }),
         items: [packed.degraded],
         has_more: false,
         next_cursor: null,
@@ -1286,6 +1346,7 @@ function queryLegacyNodesWithRequest(obj, roomKey, version, request) {
       version: Number(version || 0),
       resolved_target: target,
       scope: request.scope,
+      ...queryPageMeta(request, resolved, [fragmented.item], { offset, pendingFragment: fragmented.nextFragment }),
       items: [fragmented.item],
       has_more: true,
       next_cursor: nextCursor,
@@ -1302,7 +1363,8 @@ function queryLegacyNodesWithRequest(obj, roomKey, version, request) {
     target,
     request,
     omitted,
-    warnings: request.projection === 'summary' || request.include_write_hints ? [LEGACY_SNAPSHOT_WARNING] : []
+    warnings: request.projection === 'summary' || request.include_write_hints ? [LEGACY_SNAPSHOT_WARNING] : [],
+    resolved
   })
   let pendingFragment = null
   for (const row of pageRows) {
@@ -1336,7 +1398,7 @@ function queryLegacyNodesWithRequest(obj, roomKey, version, request) {
     version: Number(version || 0),
     resolved_target: target,
     scope: request.scope,
-    ...projectionField(request),
+    ...queryPageMeta(request, resolved, items, { offset, pendingFragment }),
     items,
     has_more: hasMore,
     next_cursor: hasMore

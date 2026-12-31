@@ -112,22 +112,6 @@
             :is-dark="isDark"
             @select="onFileToolbarAction"
           />
-          <div v-if="!isReadonly" class="cliActions">
-            <button
-              type="button"
-              data-testid="run-node-cli"
-              :disabled="!cliSelectedNode || cliPreparing"
-              :title="cliSelectedNode ? '在本机用 WorkBuddy CLI 运行当前节点' : '请先选中一个节点'"
-              @click="onFileToolbarAction('run')"
-            ><i :class="cliPreparing ? 'el-icon-loading' : 'el-icon-video-play'" aria-hidden="true"></i><span>运行</span></button>
-            <button
-              type="button"
-              data-testid="cli-tasks"
-              :title="cliApprovals ? '查看等待你回答或审批的任务' : '查看当前导图的运行任务和本机 CLI 配对'"
-              :aria-label="cliApprovals ? cliApprovals + ' 个本机任务待处理' : '本机 CLI 任务与配对'"
-              @click="$refs.cliPanel.open()"
-            ><span v-if="cliApprovals">{{ cliApprovals }} 待处理</span><span v-else-if="cliCount">{{ cliCount }}</span><span v-else>任务</span><i class="el-icon-arrow-down" aria-hidden="true"></i></button>
-          </div>
           <button
             v-if="!isReadonly"
             type="button"
@@ -188,6 +172,25 @@
         <NotchWing side="right" position="top" variant="edge" />
         <NotchWing side="right" position="top" variant="side" />
         <div class="toolbarBlock iconOnly">
+          <button
+            v-if="!isReadonly && cliSelectedNode"
+            type="button"
+            class="cliRunPill"
+            data-testid="run-node-cli"
+            :disabled="cliPreparing"
+            title="在本机用 WorkBuddy CLI 运行当前选中节点"
+            @click="onFileToolbarAction('run')"
+          ><i :class="cliPreparing ? 'el-icon-loading' : 'el-icon-video-play'" aria-hidden="true"></i><span>运行</span></button>
+          <button
+            v-if="!isReadonly"
+            type="button"
+            class="cliStatusPill"
+            :class="'is-' + cliStatusKind"
+            data-testid="cli-tasks"
+            :title="cliApprovals ? '查看等待你回答或审批的任务' : '查看当前导图的运行任务和本机 CLI 配对'"
+            :aria-label="cliApprovals ? cliApprovals + ' 个本机任务待处理' : '本机 CLI 任务与配对，' + cliStatusLabel"
+            @click="$refs.cliPanel.open()"
+          ><i class="cliStatusDot" aria-hidden="true"></i><span>{{ cliStatusLabel }}</span></button>
           <div class="collabStatus" data-testid="collab-status" :class="{ cooperating: collabLive }">
             <el-popover placement="bottom" width="240" trigger="click" popper-class="collabPeerPopper">
               <div class="collabPeerPopover">
@@ -581,6 +584,7 @@
       :publish="publishCliResult"
       @count="cliCount = $event"
       @approvals="cliApprovals = $event"
+      @connection="cliLinked = $event"
     />
     <Export></Export>
     <Import ref="ImportRef"></Import>
@@ -980,6 +984,11 @@ export default {
       cliPreparing: false,
       cliCount: 0,
       cliApprovals: 0,
+      cliLinked: false,
+      cliTextEditing: false,
+      cliNodeDragging: false,
+      cliRunPlaced: false,
+      cliRunStyle: { left: '0px', top: '0px' },
       // 运行通道（用哪条路执行）**不在这里选**了 —— 见右侧栏「设置 → AI 执行引擎」，
       // 点运行直接读设置（utils/runChannel.js 落盘）。
       // 这次运行实际用的通道
@@ -1326,6 +1335,19 @@ export default {
       const node = this.activeNodes[0]
       return node.isGeneralization ? this.generalizationOwner(node) : node
     },
+    cliStatusKind() {
+      if (this.cliApprovals > 0) return 'approval'
+      if (this.cliCount > 0) return 'running'
+      return this.cliLinked ? 'connected' : 'offline'
+    },
+    cliStatusLabel() {
+      if (this.cliApprovals > 0) return this.cliApprovals + ' 待处理'
+      if (this.cliCount > 0) return this.cliCount + ' 运行中'
+      return this.cliLinked ? 'CLI 已连接' : 'CLI 未连接'
+    },
+    cliRunShown() {
+      return !!this.cliSelectedNode && this.cliRunPlaced && !this.cliTextEditing && !this.cliNodeDragging
+    },
     cliRoomKey() {
       return roomFromLocation(this.$route) || ''
     },
@@ -1500,6 +1522,7 @@ export default {
       this.setCanvasToolbarsCollapsed
     )
     this.$bus.$on('node_active', this.onNodeActive)
+    this.bindCliRunTracking()
     this.$bus.$on('collab_history', this.onCollabHistory)
     try {
       this.nodeToolsOpen = localStorage.getItem('mindmap.nodeToolsOpen') === '1'
@@ -1561,6 +1584,7 @@ export default {
       this.setCanvasToolbarsCollapsed
     )
     this.$bus.$off('node_active', this.onNodeActive)
+    this.unbindCliRunTracking()
     this.$bus.$off('collab_history', this.onCollabHistory)
     this.$bus.$off('open_workbuddy_job_history', this.openJobHistory)
     this.$bus.$off('run_node_workbuddy_cli', this.runNodeCli)
@@ -1969,6 +1993,91 @@ export default {
 
     onNodeActive(_node, activeNodeList) {
       this.activeNodes = Array.isArray(activeNodeList) ? [...activeNodeList] : []
+      this.cliNodeDragging = false
+      this.scheduleCliRunPosition()
+    },
+
+    // 选中节点下方的「运行节点」浮条：跟随选中、平移、缩放和重新渲染。
+    bindCliRunTracking() {
+      this._cliRunReposition = () => this.scheduleCliRunPosition()
+      this._cliRunEditStart = () => { this.cliTextEditing = true }
+      this._cliRunEditEnd = () => { this.cliTextEditing = false; this.scheduleCliRunPosition() }
+      this._cliRunDragStart = () => { this.cliNodeDragging = true }
+      this._cliRunDragEnd = () => { this.cliNodeDragging = false; this.scheduleCliRunPosition() }
+      ;['view_data_change', 'scale', 'translate', 'node_tree_render_end', 'scrollbar_change', 'data_change']
+        .forEach(event => this.$bus.$on(event, this._cliRunReposition))
+      window.addEventListener('resize', this._cliRunReposition)
+    },
+    unbindCliRunTracking() {
+      if (!this._cliRunReposition) return
+      ;['view_data_change', 'scale', 'translate', 'node_tree_render_end', 'scrollbar_change', 'data_change']
+        .forEach(event => this.$bus.$off(event, this._cliRunReposition))
+      window.removeEventListener('resize', this._cliRunReposition)
+      this.attachCliRunMap(null)
+      if (this._cliRunFrame) cancelAnimationFrame(this._cliRunFrame)
+      this._cliRunFrame = 0
+    },
+    attachCliRunMap(mindMap) {
+      if (this._cliRunMap === mindMap) return
+      const prev = this._cliRunMap
+      if (prev && typeof prev.off === 'function') {
+        prev.off('before_show_text_edit', this._cliRunEditStart)
+        prev.off('hide_text_edit', this._cliRunEditEnd)
+        prev.off('node_dragging', this._cliRunDragStart)
+        prev.off('node_dragend', this._cliRunDragEnd)
+        prev.off('beforeDragEnd', this._cliRunDragEnd)
+      }
+      this._cliRunMap = mindMap || null
+      if (mindMap && typeof mindMap.on === 'function') {
+        mindMap.on('before_show_text_edit', this._cliRunEditStart)
+        mindMap.on('hide_text_edit', this._cliRunEditEnd)
+        mindMap.on('node_dragging', this._cliRunDragStart)
+        mindMap.on('node_dragend', this._cliRunDragEnd)
+        mindMap.on('beforeDragEnd', this._cliRunDragEnd)
+        const edit = mindMap.renderer && mindMap.renderer.textEdit
+        this.cliTextEditing = !!(edit && typeof edit.isShowTextEdit === 'function' && edit.isShowTextEdit())
+      }
+    },
+    scheduleCliRunPosition() {
+      if (this._cliRunFrame) return
+      const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : fn => setTimeout(fn, 16)
+      this._cliRunFrame = raf(() => {
+        this._cliRunFrame = 0
+        this.updateCliRunPosition()
+      })
+    },
+    updateCliRunPosition() {
+      const node = this.cliSelectedNode ? this.activeNodes[0] : null
+      if (!node) {
+        this.cliRunPlaced = false
+        return
+      }
+      this.attachCliRunMap(node.mindMap || null)
+      const el = node.group && node.group.node
+      if (!el || typeof el.getBoundingClientRect !== 'function') {
+        this.cliRunStyle = { left: Math.max(8, Math.round(window.innerWidth / 2 - 60)) + 'px', top: Math.max(8, window.innerHeight - 120) + 'px' }
+        this.cliRunPlaced = true
+        return
+      }
+      const rect = el.getBoundingClientRect()
+      if (!rect || (!rect.width && !rect.height)) {
+        this.cliRunPlaced = false
+        return
+      }
+      const pill = this.$el && this.$el.querySelector ? this.$el.querySelector('.cliNodeRun') : null
+      const width = (pill && pill.offsetWidth) || 68
+      const height = (pill && pill.offsetHeight) || 26
+      const vw = window.innerWidth
+      const vh = window.innerHeight
+      let left = rect.left + rect.width / 2 - width / 2
+      let top = rect.bottom + 6
+      if (top + height > vh - 8) top = rect.top - height - 6
+      left = Math.max(8, Math.min(left, vw - width - 8))
+      top = Math.max(8, Math.min(top, vh - height - 8))
+      const offscreen = rect.bottom < 0 || rect.top > vh || rect.right < 0 || rect.left > vw
+      this.cliRunStyle = { left: Math.round(left) + 'px', top: Math.round(top) + 'px' }
+      this.cliRunPlaced = !offscreen
+      if (!pill && this.cliRunPlaced) this.$nextTick(() => this.scheduleCliRunPosition())
     },
 
     onCollabHistory(state) {
@@ -6432,34 +6541,72 @@ export default {
 // ===== 刘海（Dynamic Island）样式层：左上 / 右上刘海 + 左侧悬浮胶囊 =====
 // 统一挂在 .dockShell 下，选择器比上面浅色/深色旧规则多一层类，保证覆盖。
 .toolbarContainer .toolbar.dockShell {
-  .cliActions {
+  .cliRunPill {
     display: inline-flex;
     flex-shrink: 0;
     align-items: center;
-    border-radius: 7px;
-    background: rgba(49, 124, 234, 0.1);
-    color: var(--mm-notch-text);
-    button {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 4px;
-      height: 28px;
-      padding: 0 8px;
-      color: inherit;
-      font: inherit;
-      font-size: 13px;
-      background: transparent;
-      border: 0;
-      cursor: pointer;
-      border-radius: 6px;
-      & + button { border-left: 1px solid rgba(100, 125, 160, .2); }
-      &:last-child { min-width: 24px; padding: 0 5px; }
-      &:disabled { opacity: .48; cursor: default; }
-      &:not(:disabled):hover { background: rgba(49, 124, 234, .15); }
-      &:focus-visible { outline: 2px solid #409eff; }
+    gap: 5px;
+    height: 28px;
+    margin-right: 6px;
+    padding: 0 11px 0 9px;
+    border: 1px solid #087854;
+    border-radius: 999px;
+    background: #087854;
+    color: #fff;
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 500;
+    line-height: 1;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 140ms ease, border-color 140ms ease, opacity 140ms ease;
+    animation: cliRunPillIn 150ms ease-out;
+    i { font-size: 14px; }
+    &:hover:not(:disabled) { background: #066646; border-color: #066646; }
+    &:disabled { opacity: 0.55; cursor: default; }
+    &:focus-visible { outline: 2px solid #087854; outline-offset: 2px; }
+  }
+  .cliStatusPill {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    margin-right: 4px;
+    padding: 0 10px;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    font: inherit;
+    font-size: 12px;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    color: #3d4d45;
+    background: rgba(100, 125, 160, 0.1);
+    .cliStatusDot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #9aa7a0;
     }
-    .el-icon-video-play { font-size: 17px; color: #3278d5; }
+    &.is-connected {
+      color: #087854;
+      background: rgba(8, 120, 84, 0.1);
+      .cliStatusDot { background: #12a36f; }
+    }
+    &.is-running {
+      color: #fff;
+      background: #087854;
+      .cliStatusDot { background: #b7f0d8; }
+    }
+    &.is-approval {
+      color: #8a5a00;
+      background: #fff4dc;
+      border-color: #f3d59a;
+      .cliStatusDot { background: #e6a23c; }
+    }
+    &:hover { filter: brightness(0.97); }
+    &:focus-visible { outline: 2px solid #087854; outline-offset: 1px; }
   }
   .fileDock,
   .collabDock {
@@ -6635,11 +6782,11 @@ export default {
 @media screen and (max-width: 1280px) {
   .toolbarContainer .toolbar.dockShell {
     .fileDock {
-      max-width: min(520px, calc(100vw - 300px));
+      max-width: min(460px, calc(100vw - 420px));
     }
 
     .fileName {
-      max-width: 110px;
+      max-width: 100px;
     }
   }
 }
@@ -6647,7 +6794,7 @@ export default {
 @media screen and (max-width: 900px) {
   .toolbarContainer .toolbar.dockShell {
     .fileDock {
-      max-width: calc(100vw - 180px);
+      max-width: calc(100vw - 320px);
 
       > .toolbarBlock {
         overflow-x: hidden;
@@ -6655,7 +6802,26 @@ export default {
     }
 
     .fileName {
-      max-width: 80px;
+      max-width: 72px;
+    }
+
+    .cliRunPill {
+      padding: 0 9px 0 7px;
+      margin-right: 4px;
+      font-size: 12px;
+      gap: 4px;
+    }
+
+    .cliStatusPill {
+      padding: 0 8px;
+      margin-right: 2px;
+      font-size: 12px;
+      gap: 5px;
+      max-width: 116px;
+      span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
     }
   }
 }
@@ -7641,5 +7807,25 @@ body.isDark .el-select-dropdown__item.selected {
       background: rgba(255, 255, 255, 0.3);
     }
   }
+}
+</style>
+
+<style lang="less">
+@keyframes cliRunPillIn {
+  from { opacity: 0; transform: translateX(4px); }
+  to { opacity: 1; transform: none; }
+}
+.toolbarContainer.isDark .toolbar.dockShell .cliRunPill {
+  background: #16805b;
+  border-color: #16805b;
+  color: #fff;
+  &:hover:not(:disabled) { background: #1c966b; border-color: #1c966b; }
+}
+.toolbarContainer.isDark .toolbar.dockShell .cliStatusPill {
+  color: #d5ddd8;
+  background: rgba(255, 255, 255, 0.08);
+  &.is-connected { color: #83ddbd; background: rgba(131, 221, 189, 0.12); }
+  &.is-running { color: #fff; background: #087854; }
+  &.is-approval { color: #f6d48a; background: rgba(230, 162, 60, 0.18); border-color: rgba(230, 162, 60, 0.4); }
 }
 </style>

@@ -75,7 +75,7 @@
               >删除</el-dropdown-item
             ></el-dropdown-menu
           ></el-dropdown
-        ><el-dropdown v-if="scope.row.__kind === 'folder' && !scope.row.virtual && !selectMode && (allowShare || (allowDelete && scope.row.canManage !== false))"
+        ><el-dropdown v-if="scope.row.__kind === 'folder' && !scope.row.virtual && !selectMode && scope.row.canManage === true && (allowShare || allowDelete)"
           trigger="click" @command="$emit($event, scope.row)" @click.native.stop>
           <i class="el-icon-more" /><el-dropdown-menu slot="dropdown">
             <el-dropdown-item v-if="allowShare" command="share-folder">分享 / 权限</el-dropdown-item>

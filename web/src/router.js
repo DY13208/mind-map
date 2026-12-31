@@ -10,6 +10,7 @@ import {
 import { resolveNavigationShell } from './utils/shellMode'
 import { normalizeReturnTo, readReturnContext } from './utils/fileNavigation'
 import { ensureEntryNav, buildChildTrail, writeChildEntryNav, consumeChildTabNavigation, consumeFileSwitchNavigation, isValidRoomKey } from './utils/mapNavTrail'
+import { handleChunkLoadError } from './utils/chunkLoadGuard'
 
 Vue.use(VueRouter)
 
@@ -539,6 +540,21 @@ router.beforeEach((to, from, next) => {
     path: '/',
     query: { ...to.query, room: last },
     replace: true
+  })
+})
+
+router.onError(error => {
+  if (typeof window === 'undefined') return
+  const target =
+    (router.history && router.history.pending && router.history.pending.fullPath) ||
+    window.location.href
+  handleChunkLoadError({
+    error,
+    target,
+    onLimit: message => {
+      // 运行时 ElementUI 已挂到 Vue.prototype.$message；路由级二次失败给出可见提示
+      if (Vue.prototype.$message) Vue.prototype.$message.warning({ message, duration: 5000 })
+    }
   })
 })
 

@@ -116,7 +116,22 @@ function okWrite(data, context) {
     }, { code })
   }
   if (data && data.outcome === 'partial') {
-    return ok({ ...data, ok: false })
+    const items = Array.isArray(data.items) ? data.items : []
+    const succeeded = Number.isFinite(Number(data.count))
+      ? Number(data.count)
+      : items.filter(item => item && item.status === 'applied').length
+    const failed = Number.isFinite(Number(data.failed))
+      ? Number(data.failed)
+      : items.filter(item => item && item.status === 'failed').length
+    const warnings = Array.isArray(data.warnings) ? data.warnings : []
+    return ok({
+      ...data,
+      ok: false,
+      warnings: [
+        `部分成功：成功 ${succeeded} 项，失败 ${failed} 项。请逐项检查 items，不能按 items 条数当作全部成功。`,
+        ...warnings
+      ]
+    })
   }
   return ok(data)
 }
@@ -282,6 +297,10 @@ async function apiRequest(pathName, options = {}) {
     error.code = data.code || `HTTP_${res.status}`
     error.statusCode = res.status
     if (data.details) error.details = data.details
+    if (Array.isArray(data.candidates)) {
+      error.candidates = data.candidates
+      error.details = { ...(error.details || {}), candidates: data.candidates }
+    }
     if (Number(data.retryAfterMs) > 0) {
       error.retryAfterMs = Number(data.retryAfterMs)
     }
@@ -897,7 +916,7 @@ function createServer(authorization, { local = false, publicBaseUrl = '', toolse
 
   server.tool(
     'query_nodes',
-    '按 UID、多个 UID、名称或路径定向读取节点、子节点、同级、子树、链路和层级，这类读取不得改用 get_map。只读。多个已知 UID 用 selector {"type":"uids","values":[...]} 且 scope=self，一次最多 50 个；未找到的 UID 在 missing_uids。同级用 scope=siblings，一次返回同一父节点下的全部节点。名称 fuzzy 只返回候选；一两个字按包含匹配，较长名称先按相似度，没有结果再按包含匹配。列清单和找节点用 projection=summary 节省上下文，正文和修改前校验用默认 full。需要写入条件、子树校验或附件预览时，即使传了 summary 也会改用 full。full 会省略内嵌图片，并把过大的 mapRef 收成 mapId/nodeId/type 摘要。元数据仍超预算时返回标题和 uid，并标记 metadata_omitted。has_more=true 时必须原样传 next_cursor 继续读取，直到 false，不能只根据第一页修改或判断总数。include_write_hints=true 返回 items[i].write_hints.update.text/note/hyperlink，可直接用作 expected，不代表有写权限。删除前的 subtree_token 可对多个 UID 一次取得。顶层 version 是房间修订号，字段版本在 data.__fv。',
+    '按 UID、多个 UID、名称或路径定向读取节点、子节点、同级、子树、链路和层级，这类读取不得改用 get_map。只读。多个已知 UID 用 selector {"type":"uids","values":[...]} 且 scope=self，一次最多 50 个；未找到的 UID 在 missing_uids，尚未返回的在 pending_uids。同级用 scope=siblings。名称 fuzzy 只返回候选；默认只搜标题，备注用 search_in=note 或 all。列清单用 projection=summary。写前条件可与 summary 一起取，不必为此改用 full。子树校验或附件预览仍会改用 full。has_more=true 或 pending_uids 非空时必须原样传 next_cursor 继续读取，直到 false。returned 是本页条数。include_write_hints=true 返回 write_hints.update，可直接用作 expected。',
     {
       room_key: z.string().describe('房间号'),
       selector: z.preprocess(normalizeSelector, z
@@ -906,7 +925,8 @@ function createServer(authorization, { local = false, publicBaseUrl = '', toolse
           value: z.string().describe('uid 或节点名称；path 和 uids 不使用').optional(),
           values: z.array(z.string()).max(50).describe('多个节点 UID；仅 uids 使用，scope 必须为 self').optional(),
           segments: z.array(z.string()).describe('从根到目标的完整名称路径；仅 path 使用').optional(),
-          match: z.enum(['exact', 'fuzzy']).describe('名称匹配方式，默认 exact；fuzzy 只返回候选').optional()
+          match: z.enum(['exact', 'fuzzy']).describe('名称匹配方式，默认 exact；fuzzy 只返回候选').optional(),
+          search_in: z.enum(['title', 'note', 'all']).describe('fuzzy 搜索范围，默认 title；note 搜备注，all 搜标题和备注').optional()
         })
         .describe('目标节点，例如 {"type":"uid","value":"<uid>"} 或 {"type":"uids","values":["<uid>"]}。除 scope=level 且 level_mode=absolute 外都必须提供')
         .optional()),
@@ -919,9 +939,10 @@ function createServer(authorization, { local = false, publicBaseUrl = '', toolse
         .describe('absolute=全图层级且不传 selector；relative=目标节点下的层级')
         .optional(),
       projection: z.enum(['full', 'summary'])
-        .describe('默认 full。summary 返回 UID、层级、限长的纯文本标题与路径，省略备注、附件及其他数据。text_truncated/path_truncated 表示对应内容截短。需要写入条件、子树校验或附件正文时用 full。')
+        .describe('默认 full。summary 返回 UID、层级、限长的纯文本标题与路径，省略备注、附件及其他数据。可与 include_write_hints 同时使用。子树校验或附件预览会改用 full。')
         .optional(),
-      include_write_hints: z.boolean().describe('可选写入条件提示，默认关闭；true 时按字段组返回 write_hints.update，续页保持该选项不变').optional(),
+      include_write_hints: z.boolean().describe('可选写入条件提示，默认关闭；true 时按字段组返回 write_hints.update。projection=summary 时仍只返回标题和写入条件，不含备注正文。续页保持该选项不变').optional(),
+      search_in: z.enum(['title', 'note', 'all']).describe('名称 fuzzy 的搜索范围，默认 title。也可写在 selector.search_in').optional(),
       attachment_content: z.enum(['metadata', 'preview']).describe('附件正文返回模式；MCP默认metadata，只返回附件元数据；preview显式返回原节点预览。翻页时保持相同模式').optional(),
       include_subtree_token: z
         .boolean()
@@ -2326,6 +2347,27 @@ function createServer(authorization, { local = false, publicBaseUrl = '', toolse
             }
           } catch (err) {
             if (err.code !== 'NODE_NOT_FOUND') throw err
+          }
+          if (!value.includes('/')) {
+            try {
+              const found = await api(`/api/files/${encodeURIComponent(room_key)}/nodes/query`, {
+                method: 'POST',
+                timeoutMs: 15000,
+                body: JSON.stringify({
+                  selector: { type: 'name', value, match: 'exact' },
+                  scope: 'self',
+                  projection: 'summary',
+                  attachment_content: 'metadata'
+                })
+              })
+              const uid = String((found && found.resolved_target && found.resolved_target.uid) || '').trim()
+              if (uid) {
+                resolved.set(value, uid)
+                return uid
+              }
+            } catch (err) {
+              if (err.code !== 'NODE_NOT_FOUND') throw err
+            }
           }
           const uid = await locateNodeUid(room_key, value)
           resolved.set(value, uid)

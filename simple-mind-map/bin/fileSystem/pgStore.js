@@ -290,6 +290,9 @@ function createPgFileStore(pool) {
       await (db || pool).query('update folders set inherit_acl = $2, updated_at = now() where id = $1', [id, inherit])
     },
     async insertFolder(row) {
+      if (!String(row.created_by || '').trim()) {
+        throw Object.assign(new Error('文件夹必须有创建人'), { code: 'FOLDER_OWNER_REQUIRED', statusCode: 401 })
+      }
       queryCount += 1
       const res = await pool.query(
         `insert into folders (id, parent_id, name, created_by, team_id)
@@ -299,11 +302,17 @@ function createPgFileStore(pool) {
           row.id || randomUUID(),
           row.parent_id || null,
           row.name,
-          row.created_by || '',
+          row.created_by,
           row.team_id || null
         ]
       )
       return res.rows[0]
+    },
+    async isTeamMember(teamId, userId) {
+      const result = await pool.query(
+        `select 1 from teams t join team_members m on m.team_id = t.id and m.corp_id = t.corp_id
+         where t.id = $1 and t.deleted_at is null and m.user_id = $2`, [teamId, userId])
+      return result.rows.length > 0
     },
     async listFolders(opts = {}) {
       const userId = opts.userId || ''
@@ -352,6 +361,7 @@ function createPgFileStore(pool) {
       }
       const params = [userId]
       const team = teamClause(params)
+      const onlyId = opts.onlyId ? ' and f.id = $' + params.push(opts.onlyId) : ''
       const res = await pool.query(
         `with recursive folder_access as (
            select f.id as folder_id, f.team_id, fm.role
@@ -381,10 +391,22 @@ function createPgFileStore(pool) {
          left join effective_members fm on fm.folder_id = f.id
          left join wecom_users cu on cu.user_id = f.created_by
          where f.deleted_at is null
-           ${team.sql}
+           ${team.sql}${onlyId}
            and (
              f.created_by = $1
-             or fm.user_id is not null
+             or (fm.user_id is not null and not (f.view_all and $1 = any(f.view_blocked)))
+             or (
+               f.view_all
+               and not ($1 = any(f.view_blocked))
+               and exists (
+                 select 1 from wecom_users v
+                 where v.user_id = $1 and v.corp_id <> ''
+                 and (
+                   not exists (select 1 from wecom_users x where x.corp_id <> '' and x.corp_id <> v.corp_id)
+                   or exists (select 1 from wecom_users c where c.user_id = f.created_by and c.corp_id = v.corp_id)
+                 )
+               )
+             )
            )
          order by f.name asc`,
         team.params

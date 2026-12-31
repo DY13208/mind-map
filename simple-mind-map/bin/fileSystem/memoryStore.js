@@ -37,13 +37,13 @@ function createMemoryFileStore(seed = {}) {
 
   if (seed.rooms) {
     seed.rooms.forEach(room => {
-      rooms.set(room.room_key, cloneJson(room))
+      rooms.set(room.room_key, { view_all: true, ...cloneJson(room) })
       if (room.nodes) nodes.set(room.room_key, cloneJson(room.nodes))
     })
   }
   if (seed.members) members.push(...seed.members.map(cloneJson))
   if (seed.folders) {
-    seed.folders.forEach(folder => folders.set(folder.id, cloneJson(folder)))
+    seed.folders.forEach(folder => folders.set(folder.id, { view_all: true, view_blocked: [], view_revision: 0, ...cloneJson(folder) }))
   }
 
   return {
@@ -121,6 +121,7 @@ function createMemoryFileStore(seed = {}) {
       }
       const next = {
         room_key: key,
+        view_all: true,
         title: normalizeTitle(row.title),
         cos_key: row.cos_key || key + '.yjs',
         nodes: row.nodes || null,
@@ -255,6 +256,17 @@ function createMemoryFileStore(seed = {}) {
       if (!row || row.deleted_at) return null
       return cloneJson(row)
     },
+    async setFolderViewing(id, enabled, blocked, revision) {
+      bump()
+      const row = folders.get(String(id || ''))
+      if (!row || row.deleted_at) return null
+      if (revision != null && Number(row.view_revision || 0) !== Number(revision)) return null
+      row.view_all = !!enabled
+      row.view_blocked = [...blocked]
+      row.view_revision = Number(row.view_revision || 0) + 1
+      row.updated_at = nowIso()
+      return cloneJson(row)
+    },
     async listFolderMembers(id) {
       bump()
       return folderMembers.filter(item => item.folder_id === id).map(cloneJson)
@@ -311,14 +323,20 @@ function createMemoryFileStore(seed = {}) {
       if (row) row.inherit_acl = inherit
     },
     async insertFolder(row) {
+      if (!String(row.created_by || '').trim()) {
+        throw Object.assign(new Error('文件夹必须有创建人'), { code: 'FOLDER_OWNER_REQUIRED', statusCode: 401 })
+      }
       bump()
       const next = {
         id: row.id || newFolderId(),
         parent_id: row.parent_id || null,
         name: row.name,
-        created_by: row.created_by || '',
+        created_by: row.created_by,
         team_id: row.team_id || null,
         inherit_acl: true,
+        view_all: true,
+        view_blocked: [],
+        view_revision: 0,
         created_at: nowIso(),
         updated_at: nowIso(),
         deleted_at: null

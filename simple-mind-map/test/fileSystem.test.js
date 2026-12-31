@@ -38,15 +38,15 @@ function relatedFixture() {
     { room_key: 'note', title: '备忘', nodes: { a: { data: { note: '请张三跟进' } } } },
     { room_key: 'other', title: '李四', folder_id: 'empty' },
     { room_key: 'trash', title: '张三', deleted_at: new Date().toISOString() },
-    { room_key: 'private', title: '张三' }
+    { room_key: 'private', title: '张三', view_all: false }
   ]
   const members = rooms.slice(0, -1).map(r => ({
     room_key: r.room_key, user_id: 'me', role: r.room_key === 'title' ? 'owner' : 'viewer'
   }))
   return createFileSystem({ store: createMemoryFileStore({ rooms, members, folders: [
-    { id: 'parent', name: '依然' },
-    { id: 'nested', parent_id: 'parent', name: '分销组' },
-    { id: 'empty', parent_id: 'parent', name: '品牌部' }
+    { id: 'parent', name: '依然', created_by: 'me' },
+    { id: 'nested', parent_id: 'parent', name: '分销组', created_by: 'me' },
+    { id: 'empty', parent_id: 'parent', name: '品牌部', created_by: 'me' }
   ] }) })
 }
 
@@ -170,6 +170,12 @@ function mockRes() {
   assert.ok(searched.list.every(item => /销售/.test(item.title)))
 
   const hidden = await fs.createRoom({ title: 'secret', userId: OTHER })
+  const defaultView = await fs.getRoom(hidden.room.roomKey, { userId: OWNER })
+  assert.equal(defaultView.role, 'editor')
+  assert.equal(defaultView.canEdit, true)
+  assert.equal(defaultView.canManage, false)
+  store.rooms.get(hidden.room.roomKey).view_blocked = [OWNER]
+  await assert.rejects(fs.getRoom(hidden.room.roomKey, { userId: OWNER }), { code: 'FORBIDDEN' })
   const ownerList = await fs.listRooms({ userId: OWNER, limit: 100 })
   assert.ok(!ownerList.list.some(item => item.roomKey === hidden.room.roomKey))
 
@@ -196,6 +202,14 @@ function mockRes() {
   }
   assert.strictEqual(badName, 'INVALID_FOLDER_NAME')
 
+  let missingOwner = ''
+  try {
+    await fs.createFolder({ name: '无主文件夹' })
+  } catch (err) {
+    missingOwner = err.code
+  }
+  assert.strictEqual(missingOwner, 'FOLDER_OWNER_REQUIRED')
+
   const folder = await fs.createFolder({ name: 'Q4', userId: OWNER })
   assert.strictEqual(folder.parentId, null)
   const folders = await fs.listFolders({ userId: OWNER })
@@ -217,7 +231,7 @@ function mockRes() {
   assert.ok(nestedFolders.list.some(item => item.id === child.id))
   assert.ok(nestedFolders.list.some(item => item.id === grandchild.id))
 
-  // Folder editors may create children; file access alone does not grant this right.
+  // Placement follows folder visibility, independently of file editing and folder management.
   const folderAccess = engineWith()
   const sharedParent = await folderAccess.fs.createFolder({ name: 'shared-parent', userId: OWNER })
   await folderAccess.store.setFolderMember(sharedParent.id, EDITOR, 'editor')
@@ -249,25 +263,37 @@ function mockRes() {
     1
   )
   await folderAccess.store.insertMember({ room_key: sharedRoom.room.roomKey, user_id: OTHER, role: 'editor' })
-  assert.deepStrictEqual((await folderAccess.fs.listFolders({ userId: OTHER })).list, [], 'file access must not disclose its folder')
-  for (const userId of [VIEWER, OTHER]) {
-    await assert.rejects(
-      folderAccess.fs.createFolder({ name: 'denied-' + userId, parentId: sharedParent.id, userId }),
-      { code: 'FORBIDDEN', statusCode: 403 }
-    )
-  }
-  await folderAccess.store.setFolderMember(sharedParent.id, EDITOR, 'viewer')
-  await assert.rejects(
-    folderAccess.fs.createFolder({ name: 'downgraded-child', parentId: sharedParent.id, userId: EDITOR }),
-    { code: 'FORBIDDEN', statusCode: 403 }
-  )
-  await folderAccess.store.removeFolderMember(sharedParent.id, EDITOR)
-  await assert.rejects(
-    folderAccess.fs.createFolder({ name: 'revoked-child', parentId: sharedParent.id, userId: EDITOR }),
-    { code: 'FORBIDDEN', statusCode: 403 }
-  )
-  assert.strictEqual(await folderAccess.store.countChildFolders(sharedParent.id), 1)
+  assert.ok((await folderAccess.fs.listFolders({ userId: OTHER })).list.some(item => item.id === sharedParent.id), 'default folder visibility includes company members')
+  await folderAccess.store.setFolderViewing(sharedParent.id, false, [], 0)
+  assert.equal((await folderAccess.fs.listFolders({ userId: OTHER })).list.some(item => item.id === sharedParent.id), false, 'whitelist mode hides folders from members without a grant')
+  await folderAccess.store.setFolderViewing(sharedParent.id, true, [OTHER], 1)
+  assert.equal((await folderAccess.fs.listFolders({ userId: OTHER })).list.some(item => item.id === sharedParent.id), false, 'blacklist hides the folder')
 
+  const ownedByOther = await folderAccess.fs.createRoom({ title: 'movable', userId: OTHER })
+  const moveOther = () => folderAccess.fs.moveRoom(ownedByOther.room.roomKey, sharedParent.id, {
+    userId: OTHER, access: { canEdit: true }
+  })
+  const forbidden = { code: 'FORBIDDEN', statusCode: 403 }
+  const createMap = userId => folderAccess.fs.createRoom({ title: 'new', userId, folderId: sharedParent.id })
+  const createChild = userId => folderAccess.fs.createFolder({ name: 'child-' + userId, parentId: sharedParent.id, userId })
+  for (const action of [moveOther, () => createMap(OTHER), () => createChild(OTHER)]) {
+    await assert.rejects(action(), forbidden)
+  }
+  await folderAccess.store.setFolderViewing(sharedParent.id, false, [], 2)
+  await assert.rejects(createChild(OTHER), forbidden)
+  await assert.rejects(createMap(OTHER), forbidden)
+  await assert.rejects(moveOther(), forbidden)
+  await createChild(VIEWER)
+  await createMap(VIEWER)
+  await folderAccess.store.setFolderViewing(sharedParent.id, true, [], 3)
+  await createChild(OTHER)
+  await createMap(OTHER)
+  await moveOther()
+  await assert.rejects(folderAccess.fs.renameFolder(sharedParent.id, 'no', { userId: VIEWER }), forbidden)
+  await assert.rejects(folderAccess.fs.deleteFolder(sharedParent.id, { userId: OTHER }), forbidden)
+  await folderAccess.store.removeFolderMember(sharedParent.id, EDITOR)
+  await createChild(EDITOR)
+  assert.strictEqual(await folderAccess.store.countChildFolders(sharedParent.id), 4)
   let childNotEmpty = ''
   try {
     await fs.deleteFolder(folder.id, { userId: OWNER })
@@ -312,7 +338,7 @@ function mockRes() {
   }
   assert.strictEqual(notEmpty, 'FOLDER_NOT_EMPTY')
 
-  // Folder ACL: move requires target-folder edit; folder_role sync on move-in/out
+  // Folder ACL: move requires source edit and target visibility; folder_role sync on move-in/out
   const aclFolder = await fs.createFolder({ name: 'acl-folder', userId: OWNER })
   await store.setFolderMember(aclFolder.id, EDITOR, 'editor')
   await store.setFolderMember(aclFolder.id, VIEWER, 'viewer')
@@ -324,7 +350,7 @@ function mockRes() {
   })
   await assert.rejects(
     fs.moveRoom(solo.room.roomKey, aclFolder.id, {
-      access: { canEdit: true, role: 'editor' },
+      access: { canEdit: false, role: 'viewer' },
       userId: OTHER
     }),
     { code: 'FORBIDDEN', statusCode: 403 }
@@ -397,7 +423,7 @@ function mockRes() {
   assert.ok(!ownerShared.list.some(item => item.roomKey === created.room.roomKey))
   assert.strictEqual(ownerShared.total, ownerShared.list.length)
   const sharedFolders = await fs.listFolders({ userId: VIEWER })
-  assert.ok(!sharedFolders.list.some(item => item.id === folder.id), 'direct file membership does not grant directory visibility')
+  assert.ok(sharedFolders.list.some(item => item.id === folder.id), 'default folder visibility includes company members')
 
   const resShared = mockRes()
   await handleFileSystemApi(
@@ -483,6 +509,7 @@ function mockRes() {
   assert.ok(ownerFav.list.some(item => item.roomKey === owned.room.roomKey))
   assert.ok(!editorFav.list.some(item => item.roomKey === owned.room.roomKey))
   assert.ok(!otherFav.list.some(item => item.roomKey === owned.room.roomKey))
+  c1.store.rooms.get(owned.room.roomKey).view_blocked = [OTHER]
   let favAcl = ''
   try {
     await c1.fs.setFavorite(owned.room.roomKey, OTHER, true)
@@ -581,6 +608,7 @@ function mockRes() {
 
   const folderHome = await c1.fs.createFolder({ name: 'c1-home', userId: OWNER })
   await c1.fs.moveRoom(owned.room.roomKey, folderHome.id, {
+    userId: OWNER,
     access: { canEdit: true, canManage: true, role: 'owner' }
   })
   const c1VersionBefore = Number(c1.store.rooms.get(owned.room.roomKey).version)
@@ -892,6 +920,28 @@ function mockRes() {
   const bulkFolder = await bulk.fs.createFolder({ name: 'bulk-root', userId: OWNER })
   await bulk.store.setFolderMember(bulkFolder.id, EDITOR, 'manager')
   await bulk.store.setFolderMember(bulkFolder.id, VIEWER, 'viewer')
+  await bulk.store.setFolderMember(bulkFolder.id, 'folder-editor', 'editor')
+  const nested = await bulk.fs.createFolder({ name: 'nested', parentId: bulkFolder.id, userId: OWNER })
+  const checkMembers = async (id, userId, allowed) => {
+    const res = mockRes()
+    await handleFileSystemApi(
+      { method: 'GET', url: `/api/folders/${id}/members`, authUser: { id: userId } },
+      res, { engine: bulk.fs }
+    )
+    assert.strictEqual(res.code, allowed || !isAuthEnabled() ? 200 : 403)
+    if (res.code === 403) assert.strictEqual(res.body.list, undefined)
+    else assert.strictEqual(res.body.canManage, true)
+  }
+  for (const id of [bulkFolder.id, nested.id]) {
+    await checkMembers(id, OWNER, true)
+    await checkMembers(id, EDITOR, true) // direct or inherited manager
+    for (const userId of [VIEWER, 'folder-editor', OTHER]) {
+      await checkMembers(id, userId, false)
+    }
+  }
+  await bulk.store.setFolderMember(bulkFolder.id, EDITOR, 'editor')
+  await checkMembers(nested.id, EDITOR, false)
+  await bulk.store.setFolderMember(bulkFolder.id, EDITOR, 'manager')
   const bulkUrl = `/api/folders/${bulkFolder.id}/members/bulk`
   const viewerBulk = mockRes()
   await handleFileSystemApi(
@@ -934,6 +984,31 @@ function mockRes() {
   assert.strictEqual(adminList.list.filter(row => row.role === 'owner').length, 1)
 
   await checkRelatedRooms()
+  const policyFixture = engineWith()
+  const policyRoom = await policyFixture.fs.createRoom({ title: 'policy defaults', userId: OWNER })
+  const policyKey = policyRoom.room.roomKey
+  await policyFixture.store.insertMember({ room_key: policyKey, user_id: VIEWER, role: 'viewer' })
+  const policyLookup = async userId => {
+    const list = await policyFixture.fs.listRooms({ userId, limit: 100 })
+    return list.list.find(item => item.roomKey === policyKey)
+  }
+  assert.strictEqual((await policyLookup(OTHER)).role, 'editor')
+  assert.strictEqual((await policyLookup(OTHER)).canEdit, true)
+  assert.strictEqual((await policyLookup(VIEWER)).role, 'viewer')
+  assert.strictEqual((await policyFixture.fs.getRoom(policyKey, { userId: VIEWER })).canEdit, false)
+  const policyState = policyFixture.store.rooms.get(policyKey)
+  policyState.view_blocked = [OTHER, VIEWER]
+  assert.strictEqual(await policyLookup(OTHER), undefined)
+  assert.strictEqual(await policyLookup(VIEWER), undefined)
+  await assert.rejects(policyFixture.fs.getRoom(policyKey, { userId: OTHER }), { code: 'FORBIDDEN' })
+  await assert.rejects(policyFixture.fs.getRoom(policyKey, { userId: VIEWER }), { code: 'FORBIDDEN' })
+  policyState.view_blocked = []
+  policyState.view_all = false
+  assert.strictEqual(await policyLookup(OTHER), undefined)
+  await assert.rejects(policyFixture.fs.getRoom(policyKey, { userId: OTHER }), { code: 'FORBIDDEN' })
+  assert.strictEqual((await policyLookup(VIEWER)).role, 'viewer')
+  assert.strictEqual((await policyLookup(OWNER)).role, 'owner')
+
   console.log('fileSystem.test.js ok')
 })().catch(err => {
   console.error(err)

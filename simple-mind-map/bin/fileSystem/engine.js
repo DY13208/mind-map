@@ -37,9 +37,10 @@ function createFileSystem(options = {}) {
     return publicFile(row, summary)
   }
 
-  function memberRoleFromRow(mine) {
-    if (!mine) return { role: null }
-    return { role: roomAcl.resolveMemberRole(mine) || null }
+  function memberRoleFromRow(mine, row, userId, bypass) {
+    const role = mine && roomAcl.resolveMemberRole(mine)
+    if (bypass || !userId || !row.view_all || role === 'owner') return { role: role || null }
+    return { role: (row.view_blocked || []).includes(userId) ? null : role || 'editor' }
   }
 
   function notifyStorage(roomKey, action) {
@@ -140,7 +141,7 @@ function createFileSystem(options = {}) {
         throw fsError('FOLDER_TEAM_MISMATCH', '不能将个人脑图放入团队文件夹', 400)
       }
       if (!input.bypass) {
-        await assertFolderEditable(folderId, userId, false)
+        await assertFolderDestination(folder, userId, false)
       }
     }
     const graph = defaultRootGraph(title)
@@ -287,7 +288,7 @@ function createFileSystem(options = {}) {
       const list = byRoom[row.room_key] || []
       const mine = userId ? list.find(item => item.user_id === userId) : null
       const owner = list.find(item => item.role === 'owner')
-      const { role } = memberRoleFromRow(mine)
+      const { role } = memberRoleFromRow(mine, row, userId, bypass)
       return {
         ...row,
         role,
@@ -384,11 +385,14 @@ function createFileSystem(options = {}) {
         userParam = stateParam
         const roles = kind === 'trash' ? "('owner')" : opts.shared
           ? "('manager', 'editor', 'viewer')" : "('owner', 'manager', 'editor', 'viewer')"
-        where += ` and exists (
+        const granted = `exists (
           select 1 from room_members m
           where m.room_key = r.room_key and m.user_id = $${userParam}
             and m.role in ${roles}
         )`
+        where += ' and ' + (kind === 'trash' ? granted : roomAcl.sqlVisibleRoom(`$${userParam}`, granted))
+        if (opts.shared) where += ` and not exists (select 1 from room_members o
+          where o.room_key=r.room_key and o.user_id=$${userParam} and o.role='owner')`
       } else if (opts.shared) {
         where += ' and false'
       }
@@ -442,14 +446,14 @@ function createFileSystem(options = {}) {
       ? `left join room_members my on my.room_key = r.room_key and my.user_id = $${stateParam}`
       : ''
     const roleSelect = stateParam
-      ? `, ${roomAcl.sqlResolveMemberRole(
+      ? `, coalesce(${roomAcl.sqlResolveMemberRole(
           'my.direct_role',
           'my.team_role',
           'my.folder_role',
           'my.role',
           'my.override_role',
           'my.acl_v2'
-        )} as role,
+        )}, ${opts.bypass ? 'null' : kind === 'trash' ? "'viewer'" : roomAcl.sqlDefaultOrganizationRole('$' + stateParam)}) as role,
          false as legacy_open`
       : `, null::text as role, false as legacy_open`
     const stateSelect = stateParam
@@ -514,7 +518,7 @@ function createFileSystem(options = {}) {
       const members = await store.listMembersForRooms([roomKey])
       legacyOpen = false
       const mine = members.find(item => item.user_id === userId)
-      role = memberRoleFromRow(mine).role
+      role = memberRoleFromRow(mine, row, userId, bypass).role
       const owner = members.find(item => item.role === 'owner')
       row.owner_user_id = (owner && owner.user_id) || row.owner_id
       row.owner_name = row.owner_user_id
@@ -564,37 +568,28 @@ function createFileSystem(options = {}) {
     }, access || {})
   }
 
-  function folderMemberCanWrite(role) {
-    const value = String(role || '').trim().toLowerCase()
-    return value === 'editor' || value === 'manager'
-  }
-
-  async function assertFolderEditable(folderId, userId, bypass) {
-    if (!folderId || bypass || !userId) return
-    const folder = await assertFolderExists(folderId)
-    // Team folders are organized by team membership; room ACL still gates the move.
-    // Callers must still enforce FOLDER_TEAM_MISMATCH so personal rooms cannot enter team folders.
-    if (folder.team_id) return
-    if (folder.created_by && folder.created_by === userId) return
-    const members = await inheritedMembers(store, folderId)
-    const mine = members.find(member => member.user_id === userId)
-    if (mine && folderMemberCanWrite(mine.role)) return
-    // Ancestor owners can still write into descendant folders created by collaborators.
-    let parentId = folder.parent_id
-    while (parentId) {
-      const parent = await store.getFolder(parentId)
-      if (!parent || parent.deleted_at) break
-      if (parent.created_by && parent.created_by === userId) return
-      parentId = parent.parent_id
+  // Visibility grants placement only. Management and file ACLs are independent.
+  async function assertFolderDestination(folder, userId, bypass) {
+    if (bypass) return
+    if (!userId) throw fsError('FORBIDDEN', '请先登录', 403)
+    if (folder.team_id) {
+      // Team creation is membership-gated by the team API. Moves also enter
+      // through the personal file API, where a room grant alone is insufficient.
+      if (!store.isTeamMember || await store.isTeamMember(folder.team_id, userId)) return
+    } else {
+      const rows = store.kind === 'pg'
+        ? await store.listFolders({ userId, onlyId: folder.id })
+        : (await listFolders({ userId })).list
+      if (rows.some(row => row.id === folder.id)) return
     }
-    throw fsError('FORBIDDEN', '没有目标文件夹的编辑权限', 403)
+    throw fsError('FORBIDDEN', '没有目标文件夹的访问权限', 403)
   }
 
   async function moveRoom(roomKey, targetFolderId, input = {}) {
     const access = input.access
     const userId = roomAcl.normalizeUserId(input.userId || '')
     const bypass = !!(input.bypass || (access && access.bypass))
-    if (access && !access.canEdit && !bypass) {
+    if (!bypass && (!access || !access.canEdit)) {
       throw fsError('FORBIDDEN', '没有权限执行该操作', 403)
     }
     const folderId = parseFolderId(targetFolderId)
@@ -613,7 +608,7 @@ function createFileSystem(options = {}) {
           400
         )
       }
-      await assertFolderEditable(folderId, userId, bypass)
+      await assertFolderDestination(folder, userId, bypass)
     }
     const moved = await withInheritanceTransaction(store, async (db, refresh) => {
       const result = await store.updateFolder(roomKey, folderId, db)
@@ -642,6 +637,9 @@ function createFileSystem(options = {}) {
     const parentId = parseFolderId(input.parentId || input.parent_id)
     const userId = roomAcl.normalizeUserId(input.userId || '')
     const teamId = String(input.teamId || input.team_id || '').trim() || null
+    if (!userId) {
+      throw fsError('FOLDER_OWNER_REQUIRED', '文件夹必须有创建人', 401)
+    }
     if (teamId && !input.bypass) {
       throw fsError('FORBIDDEN', '没有权限创建团队文件夹', 403)
     }
@@ -651,19 +649,16 @@ function createFileSystem(options = {}) {
       if ((parentTeamId || null) !== (teamId || null)) {
         throw fsError('FOLDER_TEAM_MISMATCH', '父文件夹不属于当前空间', 400)
       }
+      if (!parent.created_by) {
+        throw fsError('FOLDER_OWNER_REQUIRED', '文件夹必须有创建人', 409)
+      }
       if (teamId) {
         // Team folder writes are gated by the team API (owner/admin + bypass).
         if (!input.bypass) {
           throw fsError('FORBIDDEN', '没有权限在该文件夹中创建子文件夹', 403)
         }
-      } else if (userId && parent.created_by && parent.created_by !== userId && !input.bypass) {
-        const members = await inheritedMembers(store, parentId)
-        const canEdit = members.some(
-          member => member.user_id === userId && folderMemberCanWrite(member.role)
-        )
-        if (!canEdit) {
-          throw fsError('FORBIDDEN', '没有权限在该文件夹中创建子文件夹', 403)
-        }
+      } else {
+        await assertFolderDestination(parent, userId, input.bypass)
       }
     }
     if (await store.folderNameTaken(name, parentId, null, teamId)) {
@@ -751,7 +746,9 @@ function createFileSystem(options = {}) {
     const visible = rows.filter(row => {
       if (bypass || teamId || store.kind === 'pg') return true
       if (row.created_by === userId) return true
-      return accessibleFolderIds && accessibleFolderIds.has(row.id)
+      const blocked = (row.view_blocked || []).includes(userId)
+      if (row.view_all !== false) return !blocked
+      return !blocked && accessibleFolderIds && accessibleFolderIds.has(row.id)
     })
     const canManageTeam = !!input.canManage
     return {
@@ -780,13 +777,18 @@ function createFileSystem(options = {}) {
     if (teamId && !input.bypass) {
       throw fsError('FORBIDDEN', '没有权限执行该操作', 403)
     }
-    if (!teamId && userId && folder.created_by && folder.created_by !== userId && !input.bypass) {
-      const members = await inheritedMembers(store, id)
-      const canManage = members.some(
-        member => member.user_id === userId && member.role === 'manager'
-      )
-      if (!canManage) {
+    if (!teamId && !input.bypass) {
+      if (!userId || !folder.created_by) {
         throw fsError('FORBIDDEN', '没有权限执行该操作', 403)
+      }
+      if (folder.created_by !== userId) {
+        const members = await inheritedMembers(store, id)
+        const canManage = members.some(
+          member => member.user_id === userId && member.role === 'manager'
+        )
+        if (!canManage) {
+          throw fsError('FORBIDDEN', '没有权限执行该操作', 403)
+        }
       }
     }
     const nextName = normalizeFolderName(name)
@@ -808,7 +810,7 @@ function createFileSystem(options = {}) {
     if (teamId && !input.bypass) {
       throw fsError('FORBIDDEN', '没有权限执行该操作', 403)
     }
-    if (!teamId && userId && folder.created_by && folder.created_by !== userId && !input.bypass) {
+    if (!teamId && !input.bypass && (!userId || !folder.created_by || folder.created_by !== userId)) {
       throw fsError('FORBIDDEN', '没有权限执行该操作', 403)
     }
     const count = await store.countRoomsInFolder(id)
@@ -822,7 +824,7 @@ function createFileSystem(options = {}) {
     return { ok: true, id }
   }
 
-  async function annotateMembers(rows, userId) {
+  async function annotateMembers(rows, userId, bypass) {
     const memberRows = await store.listMembersForRooms(rows.map(item => item.room_key))
     const byRoom = {}
     memberRows.forEach(item => {
@@ -833,7 +835,7 @@ function createFileSystem(options = {}) {
       const list = byRoom[row.room_key] || []
       const mine = userId ? list.find(item => item.user_id === userId) : null
       const owner = list.find(item => item.role === 'owner')
-      const { role } = memberRoleFromRow(mine)
+      const { role } = memberRoleFromRow(mine, row, userId, bypass)
       return {
         ...row,
         role,
@@ -925,7 +927,7 @@ function createFileSystem(options = {}) {
       })
     }
     let rows = await store.listTrashedRooms()
-    rows = await annotateMembers(rows, userId)
+    rows = await annotateMembers(rows, userId, bypass)
     rows = await overlayUserState(rows, userId)
     if (!bypass) {
       rows = rows.filter(row => {

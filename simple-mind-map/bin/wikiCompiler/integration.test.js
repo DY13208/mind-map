@@ -23,7 +23,7 @@ test('PostgreSQL: independent sync, contracts, attachment changes, deletes, reco
       options: '-c search_path=' + schema, max: 8 })
     let activeService
     t.after(async () => { await activeService?.stop(); await pool.end(); await database.query('drop schema ' + schema + ' cascade'); await database.end() })
-    await pool.query(`create table rooms(room_key text primary key,title text,owner_id text,version bigint default 0,
+    await pool.query(`create table rooms(room_key text primary key,title text,owner_id text,view_all boolean default false,view_blocked text[] default '{}',version bigint default 0,
       nodes jsonb default '{}',updated_at timestamptz default now(),deleted_at timestamptz);
       create table room_tombstones(room_key text primary key);
       create table room_nodes(room_key text,uid text,parent_uid text,position text,is_root boolean,data jsonb,deleted_at timestamptz);
@@ -31,7 +31,7 @@ test('PostgreSQL: independent sync, contracts, attachment changes, deletes, reco
         extracted_text text,content_hash text,source_kind text);
       create table room_operations(room_key text,version bigint,operation_type text,payload jsonb,event jsonb,inverse_payload jsonb);
       create table room_members(room_key text,user_id text,role text);
-      create table wecom_users(user_id text,wecom_userid text);`)
+      create table wecom_users(user_id text,wecom_userid text,corp_id text);`)
     const output = await fs.mkdtemp(path.join(os.tmpdir(), 'wiki-pg-'))
     t.after(() => fs.rm(output, { recursive: true, force: true }))
     const contracts = path.join(output, 'contracts'); await fs.mkdir(contracts)

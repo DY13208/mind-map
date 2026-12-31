@@ -299,13 +299,13 @@
       return dialog.querySelector('[role="tablist"]') || dialog.querySelector('[aria-label="设置"], [aria-label="Settings"]')
     }
     function settingsPanel(dialog) {
-      return dialog.querySelector('[role="tabpanel"]')
+      return dialog.querySelector('[role="tabpanel"][data-state="active"], [role="tabpanel"]:not([hidden]), [aria-live="polite"][aria-label]')
     }
     function keyPreview(payload, secret) {
       const found = []
       const walk = value => {
         if (!value || typeof value !== 'object') return
-        if (typeof value.apiKeyPreview === 'string') found.push(value.apiKeyPreview)
+        if (value.name === 'DeepSeek' && typeof value.apiKeyPreview === 'string') found.push(value.apiKeyPreview)
         for (const item of Object.values(value)) walk(item)
       }
       walk(payload)
@@ -334,7 +334,7 @@
       modelNav.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); showModelKey() })
       win.fetch('/api/auth/me', { credentials: 'same-origin', cache: 'no-store' }).then(response => response.ok ? response.json() : null).then(profile => {
         modelNav.dataset.allowed = profile && profile.user && profile.user.superAdmin === true ? '1' : '0'
-        if (modelNav.dataset.allowed !== '1') modelNav.hidden = true
+        placeModelKey()
       }).catch(() => { modelNav.dataset.allowed = '0'; modelNav.hidden = true })
       modelPanel = el('section', '', 'wcpd-model-key-panel')
       modelPanel.hidden = true
@@ -375,6 +375,7 @@
     }
     function hideModelKey() {
       modelActive = false
+      if (modelInput) modelInput.value = ''
       if (modelNav) modelNav.setAttribute('data-state', 'inactive')
       if (modelPanel) modelPanel.hidden = true
       const dialog = settingsDialog()
@@ -386,7 +387,7 @@
     }
     function showModelKey() {
       const dialog = settingsDialog()
-      if (!dialog) return
+      if (!dialog || modelNav.dataset.allowed !== '1' || modelSaving) return
       modelActive = true
       modelLoaded = false
       paintModelNav(dialog)
@@ -425,24 +426,52 @@
       }
       modelPanel.hidden = false
     }
+    let modelSaving = false
+    async function workspaceRequest(path, body) {
+      const refresh = await win.fetch('/ai-workspace/api/auth/refresh', {
+        method: 'POST', credentials: 'same-origin', cache: 'no-store',
+        headers: { 'X-Requested-With': 'XMLHttpRequest' }
+      })
+      if (!refresh.ok) return refresh
+      const session = await refresh.json()
+      if (!session?.token) throw new Error('Missing workspace session')
+      return win.fetch('/ai-workspace/api/' + path, {
+        method: body ? 'POST' : 'GET', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+        headers: {
+          Authorization: 'Bearer ' + session.token, 'X-Requested-With': 'XMLHttpRequest',
+          ...(body ? { 'Content-Type': 'application/json' } : {})
+        },
+        ...(body ? { body: JSON.stringify(body) } : {})
+      })
+    }
+    function denied(response) {
+      if (response.status !== 401 && response.status !== 403) return false
+      modelInput.disabled = modelSave.disabled = true
+      modelInput.value = ''
+      modelNote.textContent = response.status === 401 || response.url.endsWith('/auth/refresh')
+        ? 'AI 工作台登录已失效，请重新登录后再试。'
+        : '当前账号无权修改模型密钥，请确认超级管理员权限。'
+      return true
+    }
     async function loadModelKey() {
       if (modelLoaded) return
       modelLoaded = true
+      modelInput.disabled = modelSave.disabled = true
+      modelNote.textContent = '正在核对管理员权限…'
+      modelAudit.textContent = ''
       try {
-        const response = await win.fetch('/ai-workspace/api/admin/config/role/__base__', { credentials: 'same-origin' })
-        if (response.status === 403 || response.status === 401) {
-          modelInput.disabled = true
-          modelSave.disabled = true
-          modelNote.textContent = '只有超级管理员可以修改模型密钥。'
-          return
-        }
-        const payload = response.ok ? await response.json() : {}
+        const response = await workspaceRequest('admin/config/role/__base__')
+        if (denied(response)) return
+        const payload = await response.json()
+        // A fresh installation has no __base__ override until the first save.
+        if (!response.ok && !(response.status === 404 && payload.code === 'CONFIG_NOT_FOUND')) throw new Error('Config unavailable')
+        modelInput.disabled = modelSave.disabled = false
         const preview = keyPreview(payload, '')
         modelNote.textContent = preview ? '当前密钥 ' + preview + '。填写新密钥可以替换它。' : '当前使用服务器配置的密钥，原文不会显示。填写新密钥可以替换它。'
         await loadModelKeyAudit()
       } catch {
         modelLoaded = false
-        modelNote.textContent = '暂时读不到当前密钥状态。保存时会再试一次。'
+        modelNote.textContent = '暂时读不到当前密钥状态，请重新打开模型密钥。'
       }
     }
     async function loadModelKeyAudit() {
@@ -453,26 +482,21 @@
       } catch { modelAudit.textContent = '' }
     }
     async function saveModelKey() {
+      if (modelSaving || modelInput.disabled || modelNav.dataset.allowed !== '1') return
       const request = modelKeyRequest(modelInput.value)
       if (!request) { modelNote.textContent = '请输入 8 到 500 位、不含空格的密钥。'; return }
       if (!win.confirm('保存后，所有人的下一轮对话都会使用这把新密钥。确定替换吗？')) return
       const secret = request.ops[0].entry.apiKey
+      modelSaving = true
       modelSave.disabled = true
+      modelInput.readOnly = true
       modelNote.textContent = '正在保存'
       try {
-        const response = await win.fetch('/ai-workspace/api/admin/config/role/__base__/changes', {
-          method: 'POST', credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(request)
-        })
-        const payload = await response.json().catch(() => ({}))
-        if (response.status === 403 || response.status === 401) {
-          modelInput.disabled = true
-          modelNote.textContent = '只有超级管理员可以修改模型密钥。'
-          return
-        }
-        if (!response.ok) {
-          modelNote.textContent = '没有保存成功，请稍后再试。'
+        const response = await workspaceRequest('admin/config/role/__base__/changes', request)
+        if (denied(response)) return
+        const payload = await response.json()
+        if (!response.ok || !payload.written || payload.skipped?.length || payload.ignored?.length) {
+          modelNote.textContent = payload.unchanged?.length ? '密钥未发生变化。' : '未确认密钥生效，请检查模型配置后再试。'
           return
         }
         modelInput.value = ''
@@ -487,6 +511,8 @@
       } catch {
         modelNote.textContent = '没有保存成功，请稍后再试。'
       } finally {
+        modelSaving = false
+        modelInput.readOnly = false
         modelSave.disabled = modelInput.disabled
       }
     }
@@ -531,13 +557,7 @@
       }
     }
     async function searchConversations(query) {
-      const refresh = await win.fetch('/ai-workspace/api/auth/refresh', { method: 'POST', credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' } })
-      const session = refresh.ok ? await refresh.json() : null
-      if (!session || !session.token) throw new Error('login')
-      const response = await win.fetch('/ai-workspace/api/convos?limit=25&search=' + encodeURIComponent(query), {
-        credentials: 'same-origin', cache: 'no-store',
-        headers: { Authorization: 'Bearer ' + session.token, 'X-Requested-With': 'XMLHttpRequest' }
-      })
+      const response = await workspaceRequest('convos?limit=25&search=' + encodeURIComponent(query))
       const data = response.ok ? await response.json() : {}
       if (!response.ok) throw new Error('search')
       return data.conversations || []

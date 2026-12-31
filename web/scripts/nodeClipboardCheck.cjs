@@ -182,7 +182,7 @@ async function main() {
   await context.renderer.applyClipboardPaste({ text: '外部节点\n\t不同子节点' })
   assert.equal(context.commands[0][1][0].data.text, '外部节点', 'unrelated external outline must not paste a stale internal copy')
 
-  const copyStart = renderer.indexOf('  async copyNow()')
+  const copyStart = renderer.indexOf('  async copyNow(')
   const copyNow = renderer.slice(copyStart, renderer.indexOf('  // 剪切节点', copyStart))
   const cutNow = renderer.slice(renderer.indexOf('  async cutNow()'), renderer.indexOf('  isClipboardPasteTargetBlocked('))
   Object.assign(context, {

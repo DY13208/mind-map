@@ -140,6 +140,14 @@ export function createKbAclAdapter({ api, target, contacts, currentUser } = {}) 
       primed = acl
       return acl
     },
+    visibility() {
+      if (typeof acl?.companyEdit !== 'boolean') return null
+      const inherited = acl.canInherit && acl.companyEditMode == null
+      return { enabled: acl.companyEdit, canInherit: acl.canInherit, mode: inherited ? null : acl.companyEdit }
+    },
+    async setVisibility(mode) {
+      acl = await api.setCompanyEdit(kind, target.id, mode)
+    },
     capabilities() {
       return Array.isArray(acl && acl.capabilities) ? acl.capabilities.slice() : []
     },

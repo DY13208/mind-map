@@ -5,6 +5,10 @@ import { displayRole, normalizeMemberDto, normalizeRole } from './roomDto'
 
 export default {
   backendStatus: C3_SERVICE_STATUS_MATRIX.Share,
+  viewingPolicy: (roomKey, policy) => productRequest(
+    `/api/files/${encodeURIComponent(roomKey)}/viewing-policy`,
+    policy ? { method: 'PATCH', body: JSON.stringify(policy) } : {}
+  ),
   getMembers: async roomKey => {
     try {
       const data = await productRequest(

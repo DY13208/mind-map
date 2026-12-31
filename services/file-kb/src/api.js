@@ -926,6 +926,11 @@ function createApi({ pool, storage, queue, config, limiter, geekcloud = null }) 
         cursor: url.searchParams.get('cursor') || undefined
       }).then(body => send(res, 200, body))
     }
+    if ((m = /^\/api\/kb\/acl\/(file|folder)\/([^/]+)\/visibility$/.exec(pathname)) && method === 'PUT') {
+      const type = m[1]
+      const id = decodeURIComponent(m[2])
+      return readJson(req).then(body => access.setCompanyEdit(pool, user, type, id, body)).then(body => send(res, 200, body))
+    }
     if ((m = /^\/api\/kb\/acl\/(file|folder)\/([^/]+)\/transfer$/.exec(pathname)) && method === 'POST') {
       const type = m[1]
       const id = decodeURIComponent(m[2])

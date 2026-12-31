@@ -6,7 +6,7 @@ const SECTIONS = [
   ['core',
     '【定位】未提供房间号时先 list_maps，翻完页再判断总数；只有一张图可直接使用，多张图必须让用户确认。同名或 fuzzy 结果只展示候选和路径，不可擅自选择。'],
   ['core',
-    '【读取】问到节点、子节点、同级、子树、链路、层级或“上下文”时必须用 query_nodes；get_map 只用于用户明确要求的整图概览/完整大纲。多个已知 UID 用 selector.type=uids 一次读取。上级链路 scope=path；同级 scope=siblings；下级 scope=children，全部后代 scope=subtree。has_more=true 时原样传 next_cursor，直到 false。' +
+    '【读取】问到节点、子节点、同级、子树、链路、层级或“上下文”时必须用 query_nodes；get_map 只用于用户明确要求的整图概览/完整大纲。多个已知 UID 用 selector.type=uids 一次读取。上级链路 scope=path；同级 scope=siblings；下级 scope=children，全部后代 scope=subtree。has_more=true 或 pending_uids 非空时原样传 next_cursor，直到 false。备注关键词用 search_in=note。' +
     '完整读取整图只调用一次 export_room_tree，禁止用 query_nodes 拼整图；超过 500 节点时内容在 export_path，打不开再用 read_room_export。complete=true 才算读完，否则说明 incomplete_reason。'],
   ['core',
     '跨全部脑图找含“自动”的 D 节点直接用 list_automatic_d_nodes，翻完页并检查 complete 与 coverage。它只给候选，标题含“自动”不等于执行授权；执行前用 room_key 和 uid 调 query_nodes 复核，执行范围与频率遵循用户授权。'],

@@ -455,6 +455,7 @@ async function main() {
       await openEditor()
       const byId = name => page.getByTestId(name)
       const run = byId('run-node-cli')
+      const cliStatus = byId('cli-tasks')
       const panel = byId('cli-panel')
       const stream = byId('cli-stream')
       const draft = byId('cli-draft')
@@ -473,32 +474,35 @@ async function main() {
           await panel.screenshot({ path: path.join(screenshotDir, name + '-panel.png'), animations: 'disabled' })
         }
       }
-      const checkPanel = async () => {
-        await panel.waitFor()
+      const checkDrawer = async () => {
+        await page.locator('[data-testid="cli-panel"].isDrawer').waitFor()
         assert.equal(await page.locator('.v-modal:visible,.el-dialog__wrapper:visible,[aria-modal="true"]:visible').count(), 0)
         await page.waitForFunction(() => {
-          const box = document.querySelector('[data-testid="cli-panel"]').getBoundingClientRect()
+          const box = document.querySelector('[data-testid="cli-panel"].isDrawer').getBoundingClientRect()
           const right = innerWidth - box.right
           const bottom = innerHeight - box.bottom
           return box.left > innerWidth / 2 && right >= -1 && right < 100 &&
-            box.top >= 0 && bottom >= -1 && bottom < 135
+            box.top >= 0 && box.top < 135 && bottom >= -1 && bottom < 135
         })
       }
       const closePanel = async () => {
         await byId('cli-close').click()
         await panel.waitFor({ state: 'hidden' })
       }
-      await run.waitFor()
-      assert.ok(await run.isDisabled(), '未选节点时不应运行')
-      await page.evaluate(() => window.selectNode(-1))
-      assert.ok(await run.isDisabled(), '多选不应运行')
-      await page.locator('#target').click()
-      await run.click()
-      await checkPanel()
       const pairingCode = byId('cli-pair-token')
       const pairSubmit = byId('cli-pair-submit')
       const checkPairing = async submitLabel => {
         await pairingCode.waitFor()
+        await page.waitForFunction(() => {
+          const overlay = document.querySelector('[data-testid="cli-panel"].isPairing')
+          if (!overlay) return false
+          const mask = overlay.getBoundingClientRect()
+          const box = overlay.querySelector('.cliPanel').getBoundingClientRect()
+          return mask.width >= innerWidth - 1 && mask.height >= innerHeight - 1 &&
+            box.width < innerWidth && box.height < innerHeight &&
+            Math.abs(box.left + box.right - innerWidth) < 2 && Math.abs(box.top + box.bottom - innerHeight) < 2
+        })
+        assert.ok(await pairingCode.evaluate(el => document.activeElement === el), '打开弹窗后可直接输入配对码')
         assert.equal(await panel.locator('input:not([type="checkbox"]), textarea, select').count(), 1, '只需输入配对码')
         assert.equal(await pairingCode.getAttribute('type'), 'password')
         assert.equal(await panel.locator('a[download], [data-testid="cli-copy-setup"], .cliSetup, .cliManual').count(), 0)
@@ -508,6 +512,18 @@ async function main() {
         assert.ok(await pairSubmit.isDisabled(), '未填写配对码时不能提交')
         assert.ok(await panel.locator('.cliBody').evaluate(el => el.scrollWidth <= el.clientWidth + 1))
       }
+      await cliStatus.filter({ hasText: 'CLI 未连接' }).waitFor()
+      assert.ok(await run.isHidden(), '未选节点时隐藏运行入口')
+      await cliStatus.click()
+      await checkPairing('配对')
+      await pairingCode.fill('discard-on-dismiss')
+      await panel.click({ position: { x: 10, y: 10 } })
+      await panel.waitFor({ state: 'hidden' })
+      assert.equal(calls.length, 0, '点击遮罩只关闭弹窗，不提交配对或任务')
+      await page.evaluate(() => window.selectNode(-1))
+      assert.ok(await run.isHidden(), '多选时隐藏运行入口')
+      await page.locator('#target').click()
+      await run.click()
       await checkPairing('配对并运行')
       await capture('pairing')
       await pairingCode.fill(token)
@@ -516,7 +532,8 @@ async function main() {
       await pairSubmit.click()
       await stream.filter({ hasText: '周报开头' }).waitFor()
       assert.equal(await auth.count(), 0, '旧版服务未声明扫码能力时不能显示授权入口')
-      await checkPanel()
+      await checkDrawer()
+      assert.equal((await cliStatus.textContent()).trim(), '1 运行中')
       assert.ok(!await draft.isVisible() && !await publish.isVisible(), '运行中的片段不能发布')
       await push(1, 'running', '周报开头\n<b>第二段</b>')
       await stream.filter({ hasText: '<b>第二段</b>' }).waitFor()
@@ -525,6 +542,10 @@ async function main() {
       await byId('cli-minimize').click()
       await byId('cli-restore').waitFor()
       await stream.waitFor({ state: 'hidden' })
+      assert.ok(await panel.evaluate(el => {
+        const box = el.getBoundingClientRect()
+        return el.classList.contains('isCompact') && box.left > innerWidth / 2 && box.bottom < innerHeight / 2
+      }), '收起后以右上角浮条显示')
       await capture('minimized')
       await push(1, 'running', '本周进展\n已完成第一轮资料核对，补齐了 ZB-07 规范的引用。\n\n下周计划\n逐项确认交付时间和负责人。')
       await byId('cli-restore').click()
@@ -560,7 +581,7 @@ async function main() {
       await page.locator('#other').click({ button: 'right' })
       await byId('run-node-workbuddy-cli').click()
       await stream.filter({ hasText: '资料第一段' }).waitFor()
-      await checkPanel()
+      await checkDrawer()
       assert.equal(calls.length, 2)
       assert.equal(calls[1].body.workbuddy, true, '右键运行也应沿用 WorkBuddy')
       assert.match(calls[1].body.prompt, /汇总资料/)
@@ -580,15 +601,15 @@ async function main() {
       assert.equal(await draft.inputValue(), '新周报结果')
       assert.equal(calls.length, 3)
       assert.match(calls[2].body.prompt, /准备周报/)
-      assert.equal((await byId('cli-tasks').textContent()).trim(), '1')
+      assert.equal((await cliStatus.textContent()).trim(), '1 运行中')
       await closePanel()
-      await byId('cli-tasks').click()
+      await cliStatus.click()
       await page.getByLabel('切换本机任务').selectOption({ index: 1 })
       await stream.filter({ hasText: '资料补充' }).waitFor()
       await stop.click()
       await panel.getByText('已停止', { exact: true }).waitFor()
       assert.deepEqual(stopped, [jobId(2)])
-      assert.equal((await byId('cli-tasks').textContent()).trim(), '任务')
+      assert.equal((await cliStatus.textContent()).trim(), 'CLI 已连接')
       assert.equal(await draft.count(), 0)
       assert.equal(await byId('cli-publish').count(), 0)
       assert.equal((await page.evaluate(() => window.writes)).length, 2, '停止任务不能写回')
@@ -663,11 +684,11 @@ async function main() {
       }
       await push(7, 'running', '正在核对本周任务。', { progress: '正在调用 Read', permission: readFile })
       await restore.filter({ hasText: '1 个任务待审批' }).waitFor()
-      assert.match(await byId('cli-tasks').textContent(), /待处理/)
+      assert.match(await cliStatus.textContent(), /待处理/)
       await capture('approval-minimized')
       await restore.click()
       await permission.filter({ hasText: '周报模板.md' }).waitFor()
-      await checkPanel()
+      await checkDrawer()
       assert.match(await permission.innerText(), /Read/)
       assert.match(await panel.innerText(), /正在调用 Read/)
       assert.equal(await permission.locator('input, textarea').count(), 0, '审批不能改写操作参数')
@@ -697,8 +718,7 @@ async function main() {
       }
       await closePanel()
       await push(8, 'running', '', { progress: '正在调用 Write', permission: writeFile })
-      await byId('cli-tasks').filter({ hasText: '待处理' }).waitFor()
-      await byId('cli-tasks').click()
+      await cliStatus.filter({ hasText: '待处理' }).click()
       await permission.filter({ hasText: '汇总.md' }).waitFor()
       assert.doesNotMatch(await panel.innerText(), /周报模板/)
       await deny.click()
@@ -736,7 +756,7 @@ async function main() {
       const answer = byId('cli-answer')
       const skip = byId('cli-skip')
       await questions.first().waitFor()
-      await checkPanel()
+      await checkDrawer()
       assert.equal(await questions.count(), 4)
       assert.match(await permission.innerText(), /从周一到今天/)
       assert.ok(await answer.isDisabled() && !await allow.isVisible())
@@ -925,7 +945,7 @@ async function main() {
       assert.equal((await cancelled).status(), 200)
       currentToken = 'test-local-cli-pairing-only-1340'
       currentUser = 'third-user'
-      await byId('cli-tasks').click()
+      await cliStatus.click()
       await byId('cli-pair-token').fill(currentToken)
       await byId('cli-pair-submit').click()
       await startScan.waitFor()
@@ -1157,7 +1177,7 @@ async function main() {
       assert.deepEqual(await storage(), { keys: [], persistentToken: false })
       await closePanel()
       await rejectAccount(false)
-      await byId('cli-tasks').click()
+      await cliStatus.click()
       await checkPairing('配对')
       assert.ok(await remember.isChecked(), '配对时默认记住此浏览器')
       await capture('device-pairing')
@@ -1174,7 +1194,7 @@ async function main() {
       // 模拟关闭页面和本机服务重启。清空会话存储，只保留浏览器的设备私钥。
       currentToken = deviceTokens[1]
       await openEditor(true)
-      await byId('cli-tasks').click()
+      await cliStatus.click()
       await authorized.waitFor()
       assert.equal(await pairingCode.count(), 0)
       assert.deepEqual(device.calls, restored)
@@ -1183,7 +1203,7 @@ async function main() {
       await capture('device-restored')
       currentUser = 'unregistered-user'
       await page.evaluate(id => window.switchUser(id), currentUser)
-      await byId('cli-tasks').click()
+      await cliStatus.click()
       await pairingCode.waitFor()
       assert.equal(await pairingCode.inputValue(), '')
       assert.equal(await authorized.count(), 0, '切换账号后不得沿用之前的机器人授权状态')
@@ -1238,6 +1258,7 @@ async function main() {
       device.offline = true
       await run.click()
       await reconnect.waitFor()
+      await cliStatus.filter({ hasText: 'CLI 未连接' }).waitFor()
       assert.equal(await pairingCode.count(), 0)
       assert.equal(calls.length, 22)
       assert.deepEqual(device.calls, rotated)
@@ -1260,7 +1281,7 @@ async function main() {
       assert.deepEqual(await storage(), { keys: [], persistentToken: false })
       assert.ok(!await page.evaluate(value => JSON.stringify(sessionStorage).includes(value), currentToken))
       await openEditor(true)
-      await byId('cli-tasks').click()
+      await cliStatus.click()
       await pairingCode.waitFor()
       await capture('device-forgotten')
       // 取消勾选时仍可单次使用，但不得重新登记设备。
@@ -1306,7 +1327,7 @@ async function main() {
       await stream.filter({ hasText: resumeSnapshot.text }).waitFor()
       assert.deepEqual(streamRequests.slice(priorStreams), [resumeId, resumeId])
       assert.equal(calls.length, resumeNumber)
-      assert.equal((await byId('cli-tasks').textContent()).trim(), '1')
+      assert.equal((await cliStatus.textContent()).trim(), '1 运行中')
       assert.match(await panel.innerText(), /生成复盘报告/)
       await push(resumeNumber, 'running', '恢复后继续生成 HTML')
       await stream.filter({ hasText: '恢复后继续生成 HTML' }).waitFor()
@@ -1324,14 +1345,14 @@ async function main() {
 
       // 第二次刷新后，已挂载的原件仍能从工具栏找回，不应再次下载本机文件或写入节点。
       await openEditor(true, { clearSession: false })
-      await byId('cli-tasks').filter({ hasText: '任务' }).click()
+      await cliStatus.filter({ hasText: 'CLI 未连接' }).click()
       await download.waitFor()
       assert.equal(await download.evaluate(link => link.href), origin + '/api/files/room-test/attachments/att-html/content?download=1')
       assert.deepEqual(await attempts(), [])
       assert.deepEqual(reportRequests.slice(priorReports), ['/jobs/' + resumeId + '/report'])
       assert.equal(calls.length, resumeNumber, '找回任务和查看结果均不得重复提交 POST /jobs')
       assert.deepEqual(errors, [])
-      console.log('PASS: 右下角非模态面板、配对、流式正文、收起续传、确认发布、并行与停止、DSML 拦截、旧版回退、重新配对、工具审批、单选多选与自填、跳过、运行记录、停滞提醒、文档扫码登录入口、机器人扫码授权与取消、旧响应隔离、D 节点附件自动挂载与重试、报告原件、默认 HTML 与输出选项、设备信任及恢复、机器人授权状态、页面重载后找回任务、原 D 附件只挂一次')
+      console.log('PASS: 居中配对弹窗、遮罩关闭、连接状态、右侧任务抽屉、流式正文、收起续传、确认发布、并行与停止、DSML 拦截、旧版回退、重新配对、工具审批、单选多选与自填、跳过、运行记录、停滞提醒、文档扫码登录入口、机器人扫码授权与取消、旧响应隔离、D 节点附件自动挂载与重试、报告原件、默认 HTML 与输出选项、设备信任及恢复、机器人授权状态、页面重载后找回任务、原 D 附件只挂一次')
     } catch (err) {
       console.error(errors, await page.locator('body').innerText({ timeout: 1000 }))
       throw err

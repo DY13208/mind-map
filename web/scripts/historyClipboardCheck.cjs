@@ -39,6 +39,7 @@ const copyData = { data: { uid: 'ordinary-copy' }, children: [] }
 const utils = new Proxy(
   {
     checkClipboardReadEnable: () => clipboardReadable,
+    createSmmFormatData: (data, sourceRoom) => ({ simpleMindMap: true, data, sourceRoom }),
     getDataFromClipboard: async () => clipboardData,
     getTopAncestorsFomNodeList: nodes => nodes,
     sortNodeList: nodes => nodes,
@@ -249,6 +250,43 @@ async function main() {
   const pasteEvent = { preventDefault: () => { paused.prevented = true } }
   paused.renderer.handlePaste(pasteEvent)
   assert.equal(paused.prevented, undefined)
+
+  const delayed = makeRenderer('room-a', { disabledClipboard: false })
+  const { renderer, mindMap } = delayed
+  const node = uid => ({ getData: () => uid })
+  const destination = node('destination')
+  let finishFirst
+  mindMap.cooperate = {
+    httpRoomKey: 'room-a',
+    async copyNodeTrees([source]) {
+      if (source.getData() === 'first') await new Promise(resolve => { finishFirst = resolve })
+      return [{ data: { text: source.getData() }, children: [] }]
+    }
+  }
+  mindMap.opt.customHandleClipboardData = async payload => {
+    assert.equal(payload.sourceRoom, 'room-a')
+    return payload.data
+  }
+  renderer.findNodeByUid = uid => uid === 'destination' ? destination : null
+  mindMap.execCommand = (...args) => delayed.commands.push(args)
+  renderer.activeNodeList = [node('first')]
+  const first = renderer.copy()
+  renderer.activeNodeList = [node('second')]
+  const second = renderer.copy()
+  renderer.activeNodeList = [destination]
+  const staleEvent = {
+    clipboardData: { getData: () => 'previous clipboard', items: [] },
+    preventDefault() { this.defaultPrevented = true }
+  }
+  const pending = renderer.handlePaste(staleEvent)
+  renderer.handlePaste(staleEvent)
+  renderer.activeNodeList = [node('other')]
+  finishFirst()
+  await Promise.all([first, second, pending])
+  assert.equal(delayed.commands.length, 1)
+  assert.equal(delayed.commands[0][0], 'PASTE_NODE')
+  assert.equal(delayed.commands[0][1][0].data.text, 'second')
+  assert.equal(delayed.commands[0][2][0], destination)
 
   historyClipboard.setHistoryCopy('room-a', trees)
   const ordinaryCopy = makeRenderer('room-a')

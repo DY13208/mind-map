@@ -432,6 +432,49 @@ async function main() {
   assert(!template.includes('changeMemberRole'))
   // Late reads from a closed/switched dialog must not replace current ACL data.
   let resolveRead;setProductHttp(()=>new Promise(resolve=>{resolveRead=resolve}));const pending=vm.loadMembers();vm.loadVersion++;const current=vm.members;resolveRead({list:[{user_id:'stale',role:'owner'}]});await pending;assert.equal(vm.members,current)
+  const room = new C({propsData:{visible:false,resourceType:'room',room:{roomKey:'policy'}}})
+  room.$message = vm.$message
+  room.members = [normalizeMemberDto({user_id:'owner',role:'owner'})]
+  let saved
+  let policy = {enabled:true,blocked:[{id:'old',name:'已有成员'}],revision:0}
+  room.$confirm = async () => true
+  setProductHttp(async (url,options={}) => {
+    if (url==='/api/files/policy/viewing-policy') {
+      if (options.method==='PATCH') {
+        saved=JSON.parse(options.body)
+        policy={enabled:saved.enabled,revision:saved.revision+1,blocked:saved.blocked.map(id=>({id,name:id}))}
+      }
+      return policy
+    }
+    if (options.method==='POST') return {user_id:JSON.parse(options.body).userId,role:JSON.parse(options.body).role}
+    return {list:room.members}
+  })
+  assert.equal(room.canSetVisibility,true)
+  room.visibilityPolicy = policy
+  assert.equal(room.blacklistMode,true)
+  assert.equal(room.whitelistMode,false)
+  room.departmentOptions=[{id:'1',parentId:'0',name:'总部'},{id:'2',parentId:'1',name:'下属部门'}]
+  room.contacts=['owner','old','new','child'].map(id=>({id,name:id,departmentIds:id==='child'?['2']:['1']}))
+  room.loadedDepartmentIds=['1','2']
+  room.departmentTotals={'1':3,'2':1}
+  room.includeChildren=true
+  await room.toggleRow({type:'department',id:'1'},true)
+  assert.equal(room.pendingBlocks.length,2)
+  await room.grantSelected()
+  assert.deepEqual(saved,{enabled:true,revision:0,blocked:['old','new','child']})
+  assert.equal(room.selectionCount,0)
+  assert.equal(room.rowPermission({type:'member',contact:{id:'child'}}).tone,'blocked')
+  await room.removeBlocked({id:'new'})
+  assert.deepEqual(saved,{enabled:true,revision:1,blocked:['old','child']})
+  await room.setWhitelistMode(true)
+  assert.deepEqual(saved,{enabled:false,revision:2,blocked:['old','child']})
+  assert.equal(room.whitelistMode,true)
+  assert.equal(room.blacklistMode,false)
+  const panel = compiler.parseComponent(fs.readFileSync(path.join(root,'src/pages/ProductShell/components/RoomBlacklistPanel.vue'),'utf8'))
+  assert.deepEqual(compiler.compile(panel.template.content).errors,[])
+  room.members=[]
+  assert.equal(room.canSetVisibility,false)
+  room.$destroy()
   vm.$destroy();setProductHttp(null)
   console.log('Permission dialog checks passed: defaults, identity badges, independent selection, no-op/delta saves, department scope/half state, filters/pagination, independent file grants, stale reads')
 }

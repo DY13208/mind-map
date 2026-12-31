@@ -6,8 +6,8 @@ const less = require('less'), root = path.resolve(__dirname, '..')
 const names = ['周文祐 Jojo','徐健 Simon','林佳敏 Jasmine','刘欢 Joy','黄贤润 Henry','陈安','许芸','张宁','李思','王晨','何嘉','赵然','杨靖','郑文','吴怡','孙悦','宋书','郭岚','朱平','梁欣','许诚','谢琳','唐若','冯杰','罗琪','韩立','曹颖','陆川','蒋帆','丁一','沈书']
 const contacts = names.map((name,i)=>({id:'id-'+i,userId:'wx-'+i,wecomUserId:'wx-'+i,name,departmentIds:[i<12?'1':i<22?'2':'3'],department:i<12?'总经办':i<22?'人事组':'技术组',position:'企业成员'}))
 const owner={user_id:'local-owner',wecom_userid:'owner-wx',name:'李继兵',role:'owner'}
-let members,writes=[],failNext=false
-function reset(){members=Object.fromEntries(['folder','room','team'].map(type=>[type,[owner,...contacts.slice(0,19).map((c,i)=>{const role=type==='team'?(i%3===0?'admin':'member'):['manager','manager','viewer','editor','manager','editor','viewer'][i%7];return {user_id:c.id,wecom_userid:c.userId,name:c.name,department:c.department,role,...(type==='room'?{direct_role:i===3?null:role,folder_role:i===3?'editor':null}:{})}})]]));writes=[]}
+let members,writes=[],failNext=false,policy
+function reset(){policy={enabled:true,revision:0,blocked:[]};members=Object.fromEntries(['folder','room','team'].map(type=>[type,[owner,...contacts.slice(0,19).map((c,i)=>{const role=type==='team'?(i%3===0?'admin':'member'):['manager','manager','viewer','editor','manager','editor','viewer'][i%7];return {user_id:c.id,wecom_userid:c.userId,name:c.name,department:c.department,role,...(type==='room'?{direct_role:i===3?null:role,folder_role:i===3?'editor':null}:{})}})]]));writes=[]}
 reset()
 async function main(){
  let compiled
@@ -16,7 +16,7 @@ async function main(){
   bundle:true,write:false,outdir:'permission-demo',platform:'browser',define:{'process.env.NODE_ENV':'"test"'},alias:{'@':path.join(root,'src')},loader:{'.woff':'dataurl','.ttf':'dataurl','.woff2':'dataurl'},
   plugins:[{name:'permission-sfc',setup(build){
    build.onEnd(r=>{if(!r.errors.length)compiled=r})
-   build.onLoad({filter:/src\/utils\/auth\.js$/},()=>({contents:'export const getCurrentUser=()=>({id:"local-owner"})',loader:'js'}))
+   build.onLoad({filter:/src[\\/]utils[\\/]auth\.js$/},()=>({contents:'export const getCurrentUser=()=>({id:"local-owner"})',loader:'js'}))
    build.onResolve({filter:/\?permission-style$/},a=>({path:a.path.slice(0,-'?permission-style'.length),namespace:'permission-style'}))
    build.onLoad({filter:/.*/,namespace:'permission-style'},async a=>{const s=compiler.parseComponent(fs.readFileSync(a.path,'utf8'));let css='';for(const style of s.styles){const raw=(await less.render(style.content,{filename:a.path})).css;css+=style.scoped?compileStyle({source:raw,filename:a.path,id:'data-v-permission-fixture',scoped:true}).code:raw}return {contents:css,loader:'css',watchFiles:[a.path]}})
    build.onLoad({filter:/\.vue$/},a=>{const s=compiler.parseComponent(fs.readFileSync(a.path,'utf8'));return {contents:'import '+JSON.stringify(a.path+'?permission-style')+';'+s.script.content.replace('export default','const component=')+';component.template='+JSON.stringify(s.template.content)+';component._scopeId="data-v-permission-fixture";export default component',resolveDir:path.dirname(a.path),loader:'js',watchFiles:[a.path]}})
@@ -28,6 +28,19 @@ async function main(){
   if(u.pathname==='/fixture/reset'){reset();return send({ok:true})}if(u.pathname==='/fixture/fail'){failNext=true;return send({ok:true})}if(u.pathname==='/fixture/writes')return send(writes)
   if(u.pathname==='/api/wecom/departments')return send({list:[{id:1,name:'总经办',parentId:0},{id:2,name:'人事组',parentId:1},{id:3,name:'技术组',parentId:1}]})
   if(u.pathname==='/api/wecom/contacts'){const q=(u.searchParams.get('search')||'').toLowerCase(),dep=u.searchParams.get('departmentId'),offset=Number(u.searchParams.get('offset')||0),limit=Number(u.searchParams.get('limit')||100);const list=contacts.filter(c=>(!dep||c.departmentIds.includes(dep))&&(!q||[c.name,c.userId,c.id].join(' ').toLowerCase().includes(q)));return send({list:list.slice(offset,offset+limit),total:list.length})}
+  if(u.pathname==='/api/files/demo/viewing-policy'||u.pathname==='/api/folders/demo/viewing-policy'){
+   if(req.method==='PATCH'){
+    let raw='';for await(const chunk of req)raw+=chunk
+    const b=JSON.parse(raw)
+    if(b.revision!==policy.revision)return send({error:'请刷新后再试'},409)
+    policy={enabled:b.enabled,revision:b.revision+1,blocked:b.blocked.map(id=>{
+     const c=contacts.find(item=>item.userId===id||item.id===id)
+     return c?{id:c.id,wecomUserId:c.userId,name:c.name}:{id,name:id}
+    })}
+    writes.push({method:req.method,path:u.pathname,body:b})
+   }
+   return send(policy)
+  }
   const m=u.pathname.match(/^\/api\/(folders|files|teams)\/([^/]+)\/members(?:\/(.+))?$/)
   if(m){
    if(failNext){failNext=false;return send({error:'模拟：权限服务暂不可用'},503)}const type={folders:'folder',files:'room',teams:'team'}[m[1]],list=members[type];if(req.method==='GET')return send({list,canManage:true})

@@ -26,7 +26,7 @@
       :show-create="!isRelated && !isMobileViewport && (mode === 'files' || mode === 'folder')"
       :show-create-folder="
         !isRelated && !isMobileViewport && (mode === 'files' || mode === 'folder') &&
-          (!isTeamView || canManageTeam)
+          (!isTeamView || canManageTeam || !!folder)
       "
       :show-import="!isRelated && (mode === 'files' || mode === 'folder')"
       @create-room="createRoom"
@@ -53,7 +53,7 @@
         @click="emptyTrash"
       >清空回收站</el-button>
     </FileToolbar>
-    <MobileCreateMenu :visible="mobileCreateOpen" :can-create-folder="!isTeamView || canManageTeam" @close="mobileCreateOpen = false" @select="selectMobileCreate" />
+    <MobileCreateMenu :visible="mobileCreateOpen" :can-create-folder="!isTeamView || canManageTeam || !!folder" @close="mobileCreateOpen = false" @select="selectMobileCreate" />
     <BatchActionBar
       v-if="selectMode"
       :count="batchSelectionCount"
@@ -97,7 +97,7 @@
             :key="item.id"
             :folder="item"
             :editable="!selectMode && (isTeamView ? canManageTeam : item.canManage !== false)"
-            :allow-share="!isTeamView && !item.virtual"
+            :allow-share="canShareFolder(item)"
             :selectable="selectMode && !item.virtual"
             :selected="isFolderSelected(item)"
             :can-select="canSelectFolder(item)"
@@ -1254,7 +1254,18 @@ export default {
       try {
         const state = this.captureCurrentListState()
         const roomKey = room.roomKey || room.id
-        await roomService.markOpened(roomKey)
+        try {
+          await roomService.markOpened(roomKey)
+        } catch (markError) {
+          // 鉴权/权限/业务错误照常拦截；仅网络瞬断时不阻塞打开脑图
+          const hasBusinessError = !!(
+            markError &&
+            (markError.statusCode || markError.status || markError.code)
+          )
+          const isOffline =
+            typeof navigator !== 'undefined' && navigator.onLine === false
+          if (hasBusinessError || isOffline) throw markError
+        }
         // A slow recent-open request must not undo the user's later navigation.
         if (this._isDestroyed || this.$route !== sourceRoute) return
         await this.navigateToEditor(room, state, sourceRoute)
@@ -1300,8 +1311,8 @@ export default {
       }
     },
     async createFolder() {
-      if (this.isTeamView && !this.canManageTeam) {
-        this.$message.error('只有团队所有者或管理员可以创建文件夹')
+      if (this.isTeamView && !this.canManageTeam && !this.folder) {
+        this.$message.error('只有团队所有者或管理员可以在团队根目录创建文件夹')
         return
       }
       const result = await this.$prompt(
@@ -1490,9 +1501,14 @@ export default {
       this.activeRoom = room
       this.shareVisible = true
     },
+    canShareFolder(folder) {
+      return !this.isTeamView && !this.selectMode && !!folder &&
+        !folder.virtual && folder.canManage === true
+    },
     shareFolder(folder) {
-      if (this.isTeamView) return
-      this.activeFolder = folder
+      const current = folder && this.folderMap[folder.id]
+      if (!this.canShareFolder(current)) return
+      this.activeFolder = current
       this.folderShareVisible = true
     },
     favorite(room) {

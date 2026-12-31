@@ -16,7 +16,8 @@
     "format": "prettier --write src/* src/*/* src/*/*/* src/*/*/*/*",
     "createNodeImageList": "node ./scripts/createNodeImageList.js",
     "ai:serve": "node ./scripts/ai.js",
-    "collab": "node ../simple-mind-map/bin/collabServer.js"
+    "collab": "node ../simple-mind-map/bin/collabServer.js",
+    "test:chunk-load": "node --test tests/chunkLoadGuard.test.cjs"
   },
   "dependencies": {
     "@aiden0z/pptx-renderer": "1.3.0",

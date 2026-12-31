@@ -231,6 +231,9 @@ services:
       - mind-map-openclaw:/openclaw-data:ro
       # Start-Docker 自动注入的 OpenClaw Token 等（gitignore）
       - ./docker/runtime-config.local.js:/usr/share/nginx/html/runtime-config.js:ro
+      # 历史静态产物（chunk）跨版本保留：发版后旧页面请求已删除的旧 chunk
+      # 时可回退命中这里，避免 404 导致页面资源加载失败
+      - published-assets:/app/published-assets
     # HTTP 仅在 Docker 内网提供，由 TLS 入口统一发布 MIND_MAP_PORT。
     depends_on:
       postgres:
@@ -607,4 +610,5 @@ volumes:
   mind-map-openclaw:
   knowledge-mcp-audit:
   kb-files:
+  published-assets:
 

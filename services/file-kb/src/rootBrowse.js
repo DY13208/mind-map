@@ -24,6 +24,8 @@ function orphanCandidateSql(user, kind, alias, params) {
   const parent = parentOf(kind, alias)
   const parts = [
     `select ${alias}.* from kb.${table} ${alias}
+      where ${alias}.deleted_at is null and ${parent} is not null and ${alias}.company_edit`,
+    `select ${alias}.* from kb.${table} ${alias}
       where ${alias}.deleted_at is null and ${parent} is not null and ${alias}.owner_id = ${uid}`,
     `select ${alias}.* from kb.acl a
       join kb.${table} ${alias} on ${alias}.id = ${aclTarget(kind)}

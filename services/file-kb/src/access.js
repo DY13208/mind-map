@@ -108,6 +108,7 @@ async function describeAcl(db, user, kind, id) {
   const role = await requireRole(db, user, kind, id, 'viewer')
   const resource = await loadResource(db, kind, id)
   if (!resource) throw httpError(404, 'missing', 'not found')
+  const policy = await db.query('select kb.company_edit_enabled($1, $2) as enabled', [kind, id])
   const chain = await db.query(
     `select c.depth, c.target_kind, c.target_id, a.principal_type, a.principal_id, a.role,
             fo.name as folder_name
@@ -174,6 +175,9 @@ async function describeAcl(db, user, kind, id) {
   }
   return {
     name: resource.name,
+    companyEdit: policy.rows[0].enabled,
+    companyEditMode: resource.company_edit,
+    canInherit: resource.inherit_acl !== false && !!(resource.parent_id || resource.folder_id),
     inherit: resource.inherit_acl !== false,
     ownerUserId: resource.owner_id,
     effectiveRole: role,
@@ -191,6 +195,20 @@ function inheritedGrant(row, applied) {
     applied,
     inheritedFrom: { id: row.target_id, name: row.folder_name || null }
   }
+}
+
+async function setCompanyEdit(db, user, kind, id, body) {
+  const mode = body && body.companyEdit
+  if (!body || (mode !== null && typeof mode !== 'boolean')) throw httpError(400, 'INVALID_VISIBILITY')
+  return transactional(db, async c => {
+    await requireRole(c, user, kind, id, 'manager')
+    const table = kind === 'file' ? 'kb.files' : 'kb.folders'
+    await c.query(`update ${table} set company_edit = $2 where id = $1 and deleted_at is null`, [id, mode])
+    await c.query(
+      `insert into kb.audit (actor, action, target, meta) values ($1, 'acl.visibility', $2, $3)`,
+      [user.id, id, { kind, companyEdit: mode }])
+    return describeAcl(c, user, kind, id)
+  })
 }
 
 async function putGrant(db, user, kind, id, body) {
@@ -275,5 +293,5 @@ async function transferOwner(db, user, kind, id, body) {
 
 module.exports = {
   rank, capabilities, visibleSql, effectiveRole, requireRole, loadVisibleFile, assertNoCycle,
-  describeAcl, putGrant, deleteGrant, transferOwner
+  describeAcl, setCompanyEdit, putGrant, deleteGrant, transferOwner
 }

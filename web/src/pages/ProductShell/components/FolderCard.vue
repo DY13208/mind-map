@@ -36,7 +36,7 @@
                 ref="art"
                 class="gf-art"
                 :data-ready="artReady || undefined"
-                :style="{ width: artW + 'px', height: artH + 'px' }"
+                :style="artStyle"
               />
               <div class="gf-back-sheen" />
             </div>
@@ -59,10 +59,10 @@
               </div>
             </div>
 
-            <div class="gf-front" :style="{ clipPath: frontClip }">
+            <div class="gf-front" :style="frontStyle">
               <div class="gf-tint" aria-hidden="true" />
               <div class="gf-spec" aria-hidden="true" />
-              <svg class="gf-rim gf-front-rim" :viewBox="`0 0 ${W} ${FRONT_H}`" aria-hidden="true">
+              <svg class="gf-rim gf-front-rim" :viewBox="`0 0 ${W} ${folderFrontHeight}`" :style="frontRimStyle" aria-hidden="true">
                 <path :d="frontPath" />
               </svg>
               <div class="gf-label">
@@ -156,18 +156,14 @@ const SHEET_H = 184
 const MAX_SHEETS = 3
 const OPEN_DELAY = 320
 
-const BACK_PATH =
-  'M0 56A22 22 0 0 1 22 34L146 34C170 34 172 0 198 0L318 0A22 22 0 0 1 340 22L340 250A22 22 0 0 1 318 272L22 272A22 22 0 0 1 0 250Z'
-const FRONT_PATH =
-  'M0 22A22 22 0 0 1 22 0L118 0C144 0 146 32 172 32L318 32A22 22 0 0 1 340 54L340 ' +
-  (FRONT_H - 22) +
-  'A22 22 0 0 1 318 ' +
-  FRONT_H +
-  'L22 ' +
-  FRONT_H +
-  'A22 22 0 0 1 0 ' +
-  (FRONT_H - 22) +
-  'Z'
+function makeBackPath(height) {
+  return 'M0 56A22 22 0 0 1 22 34L146 34C170 34 172 0 198 0L318 0A22 22 0 0 1 340 22L340 ' + (height - 22) +
+    'A22 22 0 0 1 318 ' + height + 'L22 ' + height + 'A22 22 0 0 1 0 ' + (height - 22) + 'Z'
+}
+function makeFrontPath(height) {
+  return 'M0 22A22 22 0 0 1 22 0L118 0C144 0 146 32 172 32L318 32A22 22 0 0 1 340 54L340 ' + (height - 22) +
+    'A22 22 0 0 1 318 ' + height + 'L22 ' + height + 'A22 22 0 0 1 0 ' + (height - 22) + 'Z'
+}
 
 export default {
   name: 'FolderCard',
@@ -176,7 +172,7 @@ export default {
   props: {
     folder: Object,
     editable: { type: Boolean, default: true },
-    allowShare: { type: Boolean, default: true },
+    allowShare: { type: Boolean, default: false },
     selectable: { type: Boolean, default: false },
     selected: { type: Boolean, default: false },
     canSelect: { type: Boolean, default: true }
@@ -188,23 +184,64 @@ export default {
       FRONT_H,
       SHEET_W,
       SHEET_H,
-      frontPath: FRONT_PATH,
+      alignedGridHeight: 0,
       opening: false,
       artReady: false
     }
   },
   computed: {
+    usesAlignedGrid() {
+      return this.isMobileViewport && this.alignedGridHeight > 0 && this.width > 0
+    },
+    folderStageHeight() {
+      return this.usesAlignedGrid ? Number((this.alignedGridHeight / this.k).toFixed(2)) : H
+    },
+    folderFrontTop() {
+      return Number((74 + Math.max(0, this.folderStageHeight - H) * 0.4).toFixed(2))
+    },
+    folderFrontHeight() {
+      if (!this.usesAlignedGrid) return FRONT_H
+      return Number((this.folderStageHeight - this.folderFrontTop).toFixed(2))
+    },
+    frontPath() {
+      return makeFrontPath(this.folderFrontHeight)
+    },
     backClip() {
-      return `path('${BACK_PATH}')`
+      return "path('" + makeBackPath(this.folderStageHeight) + "')"
     },
     frontClip() {
-      return `path('${FRONT_PATH}')`
+      return "path('" + this.frontPath + "')"
+    },
+    frontStyle() {
+      const style = { clipPath: this.frontClip }
+      if (this.usesAlignedGrid) {
+        style.top = this.folderFrontTop + 'px'
+        style.height = this.folderFrontHeight + 'px'
+      }
+      return style
+    },
+    frontRimStyle() {
+      return this.usesAlignedGrid ? { height: this.folderFrontHeight + 'px' } : null
+    },
+    artStyle() {
+      const style = { width: this.artW + 'px', height: this.artH + 'px' }
+      if (this.usesAlignedGrid) {
+        // 等比覆盖新增区域，避免拉伸背景图案。
+        const scale = Math.max((this.folderStageHeight + ART_PAD) / (H + ART_PAD), 1)
+        const width = this.artW * scale
+        style.width = width + 'px'
+        style.height = this.artH * scale + 'px'
+        style.left = -ART_PAD / 2 - (width - this.artW) / 2 + 'px'
+      }
+      return style
     },
     cardStyle() {
       return { height: this.rootHeight + 'px' }
     },
     stageStyle() {
-      return glassCard.computed.stageStyle.call(this)
+      const style = glassCard.computed.stageStyle.call(this)
+      if (this.usesAlignedGrid) return { ...style, height: this.folderStageHeight + 'px' }
+      return style
     },
     artW() {
       return W + ART_PAD
@@ -267,6 +304,9 @@ export default {
     },
     density() {
       this.paint()
+    },
+    isMobileViewport() {
+      this.$nextTick(this.measure)
     }
   },
   mounted() {
@@ -278,8 +318,17 @@ export default {
   },
   methods: {
     measure() {
-      const width = this.$el ? this.$el.getBoundingClientRect().width : 0
+      if (!this.$el) return
+      const rect = this.$el.getBoundingClientRect()
+      const width = rect.width
       if (width > 0 && Math.abs(width - this.width) > 0.5) this.width = width
+      const parent = this.$el.parentElement
+      if (parent && parent.classList.contains('itemGrid') && parent.closest('.productShell')) {
+        const height = Number(rect.height.toFixed(2))
+        if (height > 0 && height !== this.alignedGridHeight) this.alignedGridHeight = height
+      } else {
+        this.alignedGridHeight = 0
+      }
     },
     paint() {
       const seq = (this.paintSeq = (this.paintSeq || 0) + 1)
