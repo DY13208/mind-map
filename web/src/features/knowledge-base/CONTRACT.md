@@ -71,7 +71,8 @@
 | DELETE | /mcp/tokens/:id | revokeMcpToken | – | `{id,revoked:true}`。下一 MCP 请求即失效。他人的令牌是 404 `missing` |
 | GET | /mcp/tools | mcpTools | – | `{tools:[{name,description,inputSchema}]}`。调试器只保留七个只读工具 |
 | POST | /mcp/call | mcpCall | `{tool,arguments}` | 工具结果。调试器丢掉 `userId` / `ownerId` / `actorId` / `subjectId` / `token`，并掩掉凭据字段 |
-| GET | /acl/:type/:id | getAcl | type=`file`\|`folder` | `{name,inherit,ownerUserId,effectiveRole,capabilities,grants}` |
+| GET | /acl/:type/:id | getAcl | type=`file`\|`folder` | `{name,inherit,ownerUserId,effectiveRole,capabilities,grants,companyEdit,companyEditMode,canInherit}` |
+| PUT | /acl/:type/:id/visibility | setCompanyEdit | `{companyEdit: true / false / null}` | 仅管理者或所有者。依次为同企业默认编辑、仅授权成员、恢复继承。新旧根资源默认开放，子项继承上级。个人和团队授权优先，移除后恢复默认权限。 |
 | PUT | /acl/:type/:id | putGrant | `{subjectType,subjectId,role}` | 同 GET。`role` 只能是 viewer、editor、manager。`owner` 为 400 `OWNER_SINGLE` |
 | DELETE | /acl/:type/:id | deleteGrant | `{subjectType,subjectId}` | 同 GET。不能删除所有者锚点（409 `OWNER_ANCHOR`） |
 | POST | /acl/:type/:id/transfer | transferOwner | `{userId}` | 同 GET，调用方视角变为新所有者。只改当前资源的 `owner_id`，不改子资源。原所有者变为该资源的 manager |

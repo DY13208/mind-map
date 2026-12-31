@@ -174,6 +174,7 @@ export default {
 
   // 权限：type = file | folder
   getAcl: (type, id) => http.get(`/acl/${enc(type)}/${enc(id)}`),
+  setCompanyEdit: (type, id, companyEdit) => http.put(`/acl/${enc(type)}/${enc(id)}/visibility`, { companyEdit }),
   putGrant: (type, id, grant) => http.put(`/acl/${enc(type)}/${enc(id)}`, grant),
   deleteGrant: (type, id, grant) => http.delete(`/acl/${enc(type)}/${enc(id)}`, { data: grant }),
   transferOwner: (type, id, body) => http.post(`/acl/${enc(type)}/${enc(id)}/transfer`, body)

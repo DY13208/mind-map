@@ -251,6 +251,18 @@
               <button type="button" role="radio" :aria-checked="String(blacklistMode)" :class="{ active: blacklistMode }" :disabled="busy || !visibilityPolicy" @click="whitelistMode && setWhitelistMode(false)">全员可见 · 黑名单</button>
             </div>
           </div>
+          <div v-else-if="kbVisibility" class="visibilityModeBar">
+            <div>
+              <h3>{{ kbVisibility.enabled ? '企业全员默认可编辑' : '仅已授权成员可见' }}</h3>
+              <span>{{ kbVisibility.enabled ? '单独授权优先，移除后恢复继承或默认权限' : '包含从上级继承的成员授权' }}</span>
+            </div>
+            <select v-if="!readOnly" aria-label="资料可见范围" :disabled="busy || loadFailed"
+              :value="String(kbVisibility.mode)" @change="changeKbVisibility($event.target)">
+              <option v-if="kbVisibility.canInherit" value="null">继承上级</option>
+              <option value="false">指定成员可见</option>
+              <option value="true">全员可编辑</option>
+            </select>
+          </div>
           <div v-else-if="!usePhoneLayout" class="paneHeader configHeader visibilityModeBar plainModeBar">
             <div>
               <h3>权限配置</h3>
@@ -459,7 +471,7 @@
                   v-else-if="!usePhoneLayout && !readOnly"
                   class="removeBtn"
                   :disabled="isInheritedOnly(member)"
-                  :title="isInheritedOnly(member) ? '该成员的权限来自继承，请到来源处调整' : member.folderRole ? '移除单独授权；文件夹继承权限仍保留' : '移除该成员对此文件的访问权限'"
+                  :title="isInheritedOnly(member) ? '该成员的权限来自继承，请到来源处调整' : kbVisibility ? '移除单独授权，恢复继承或默认权限' : member.folderRole ? '移除单独授权；文件夹继承权限仍保留' : '移除该成员对此文件的访问权限'"
                   :aria-label="`移除${member.name || member.id}的单独授权`"
                   type="button"
                   @click="remove(member)"
@@ -669,6 +681,7 @@ export default {
     loadFailed: false,
     loading: false,
     busy: false,
+    kbVisibility: null,
     page: 1,
     pageSize: 10,
     expandedDepartments: [],
@@ -2098,6 +2111,11 @@ export default {
         if (version === this.loadVersion) this.busy = false
       }
     },
+    changeKbVisibility(select) {
+      const mode = select.value === 'null' ? null : select.value === 'true'
+      select.value = String(this.kbVisibility.mode)
+      this.run(() => this.adapter.setVisibility(mode))
+    },
     async loadMembers() {
       const version = this.loadVersion
       const resourceId = this.resourceId
@@ -2118,7 +2136,10 @@ export default {
           list.unshift({ id: ownerId, userId: ownerId, name: owner.name || ownerId, role: 'Owner', department: '所有者' })
         }
       }
-      if (version === this.loadVersion && resourceId === this.resourceId) this.members = list
+      if (version === this.loadVersion && resourceId === this.resourceId) {
+        this.members = list
+        this.kbVisibility = this.adapter?.visibility?.() || null
+      }
     },
     async run(action, requestedRole, removedId) {
       if (this.readOnly || this.busy || this.loadFailed) return
@@ -3432,6 +3453,7 @@ body.isDark, .productShell--dark {
     padding: 10px 12px; background: #fafafa; border: 1px solid #e4e4e7; border-radius: 10px;
   }
   .visibilityModeBar h3 { margin: 0; font-size: 12.5px; font-weight: 600; color: #18181b; }
+  .visibilityModeBar select { padding: 6px; border: 1px solid #d4d4d8; border-radius: 6px; color: inherit; background: inherit; }
   .visibilityModeBar span { display: block; margin-top: 2px; font-size: 11.5px; color: #71717a; }
   .visibilitySeg, .pendingRoleSeg {
     display: inline-flex; flex-shrink: 0; gap: 2px; padding: 3px; background: #ececef; border-radius: 8px;
