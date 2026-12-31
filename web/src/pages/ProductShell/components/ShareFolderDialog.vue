@@ -412,7 +412,7 @@
             </div>
             <div ref="existingList" class="existingList">
               <div v-if="filteredMembers.length" class="existingHead">
-                <span>对象</span><span>{{ isRoom ? '单独设置' : '权限' }}</span><span>操作</span>
+                <span>对象</span><span>{{ isRoom && !readOnly ? '单独设置' : '权限' }}</span><span v-if="!readOnly">操作</span>
               </div>
               <div
                 v-for="member in pagedMembers"
@@ -444,9 +444,9 @@
                     :key="option.value"
                     :label="option.label"
                     :value="option.value" :disabled="option.disabled"/></el-select
-                ><template v-if="!usePhoneLayout && isOwnerRole(member.role)">
+                ><template v-if="!usePhoneLayout && !readOnly && isOwnerRole(member.role)">
                   <button
-                    v-if="!readOnly && canTransferOwnership"
+                    v-if="canTransferOwnership"
                     class="transferBtn"
                     type="button"
                     @click="openTransferDialog(member)"
@@ -2947,7 +2947,6 @@ button:focus-visible { outline: 2px solid #087854; outline-offset: 2px; }
   .permissionHeader h2 { font-size: 15px; }
   .permissionHeader p { line-height: 1.6; }
 }
-.permissionReadOnly .permissionWorkspace { grid-template-columns: 1fr; }
 @media (max-width: 900px) {
   .permissionEmbedded .permissionWorkspace { height: 58vh; min-height: 320px; }
 }
@@ -3545,6 +3544,12 @@ body.isDark, .productShell--dark {
   .permissionRedesign .visibilityModeBar { flex-wrap: wrap; }
   .permissionRedesign .existingSection { grid-template-columns: minmax(0, 1fr); }
   .permissionRedesign .existingSection > .existingSearch { grid-column: 1; }
+}
+
+.permissionReadOnly .permissionRedesign {
+  .permissionWorkspace { grid-template-columns: minmax(0, 1fr); }
+  .existingHead { grid-template-columns: minmax(0, 1fr) 86px; }
+  .existingHead span:last-child, .ownerRoleLabel { text-align: center; }
 }
 
 /* dark mode */
