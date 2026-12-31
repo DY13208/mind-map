@@ -40,15 +40,15 @@ test('只为 macOS Safari 选择 HTTPS，带有 Safari 标识的其他浏览器�
   }
 })
 
-test('Safari 的设备恢复、配对、企微、任务与报告始终使用同一个本机 HTTPS 入口', async () => {
-  const calls = []
-  const keys = await webcrypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify'])
-  // 已经记住此用户的 IndexedDB，仅提供读取现有设备密钥的操作。
-  const indexedDB = {
+function deviceStore(keys) {
+  return {
     open() {
       const req = { result: {
         transaction() {
-          const tx = { objectStore: () => ({ get: () => ({ result: keys }) }) }
+          const tx = { objectStore: () => ({
+            get: () => ({ result: keys }),
+            add: value => { keys = value; return {} }
+          }) }
           queueMicrotask(() => tx.oncomplete())
           return tx
         },
@@ -58,6 +58,44 @@ test('Safari 的设备恢复、配对、企微、任务与报告始终使用同�
       return req
     }
   }
+}
+
+test('Safari 用单次码登记公钥，完成签名后才获独立令牌，刷新后用原密钥恢复', async () => {
+  const invitation = 'WCPD-' + 'A'.repeat(20)
+  const store = deviceStore()
+  const calls = []
+  let publicKey
+  const fetch = async (url, { headers, body }) => {
+    assert.ok(url.startsWith(https + '/device/'))
+    const action = url.split('/').pop()
+    calls.push(action)
+    const data = JSON.parse(body)
+    if (action === 'add') {
+      assert.equal(headers.Authorization, 'Bearer ' + invitation)
+      assert.deepEqual(Object.keys(data), ['publicKey'])
+      publicKey = await webcrypto.subtle.importKey('spki', Buffer.from(data.publicKey, 'base64'),
+        { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify'])
+      return Response.json({ ok: true })
+    }
+    assert.equal(headers.Authorization, undefined)
+    if (action === 'challenge') return Response.json({ challenge: 'A'.repeat(43) })
+    assert.equal(action, 'restore')
+    assert.ok(await webcrypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, publicKey,
+      Buffer.from(data.signature, 'base64'), Buffer.from(data.challenge)))
+    return Response.json({ token: 'test-only' })
+  }
+  const first = load(safari, fetch, store)
+  const current = () => true
+  assert.ok(first.isCliBrowserCode(invitation))
+  assert.equal(await first.addCliBrowser('viewer', invitation, current), 'test-only')
+  assert.equal(await load(safari, fetch, store).restoreCliDevice('viewer', current, async () => {}), 'test-only')
+  assert.deepEqual(calls, ['add', 'challenge', 'restore', 'challenge', 'restore'])
+})
+
+test('Safari 的设备恢复、配对、企微、任务与报告始终使用同一个本机 HTTPS 入口', async () => {
+  const calls = []
+  const keys = await webcrypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify'])
+  const indexedDB = deviceStore(keys)
   const cli = load(safari, async (url, options) => {
     calls.push({ url, options })
     if (url.endsWith('/challenge')) return Response.json({ challenge: 'a'.repeat(43) })

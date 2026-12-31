@@ -28,12 +28,15 @@ async function browser(namedCurve = 'P-256') {
   const { publicKey, privateKey } = await subtle.generateKey({ name: 'ECDSA', namedCurve }, false, ['sign', 'verify'])
   return {
     publicKey: Buffer.from(await subtle.exportKey('spki', publicKey)).toString('base64'),
-    async sign(challenge) {
-      const signature = await subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, privateKey, Buffer.from(challenge))
+    async sign(challenge, prefix = '') {
+      const signature = await subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, privateKey, Buffer.from(prefix + challenge))
       return { challenge, signature: Buffer.from(signature).toString('base64') }
     }
   }
 }
+
+const bearer = token => ({ Authorization: 'Bearer ' + token })
+const pairPrefix = 'wcpd:pair-code:'
 
 function fixture(t) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'wcpd-device 测试-'))
@@ -73,7 +76,7 @@ function fixture(t) {
         host: '127.0.0.1', port, path: url, method: data === undefined ? 'GET' : 'POST',
         headers: {
           Origin: origin, 'X-WCPD-User': encodeURIComponent(owner), 'Content-Type': 'application/json',
-          ...(!['/device/challenge', '/device/restore'].includes(url) ? { Authorization: 'Bearer ' + initial } : {}),
+          ...(!['/device/challenge', '/device/restore', '/device/pair-code'].includes(url) ? bearer(initial) : {}),
           ...headers
         }
       }, res => {
@@ -92,7 +95,23 @@ function fixture(t) {
       assert.match(res.body.challenge, /^[a-zA-Z0-9_-]{43}$/)
       return res.body.challenge
     }
-    return { service, request, initial, challenge }
+    const pairCode = async device => {
+      const res = await request('/device/pair-code', await device.sign(await challenge(), pairPrefix))
+      assert.equal(res.status, 200)
+      assert.equal(res.headers['cache-control'], 'no-store')
+      assert.match(res.body.code, /^WCPD-[A-Za-z0-9_-]{20}$/)
+      assert.deepEqual(res.body, { code: res.body.code, expiresIn: 300 })
+      return res.body.code
+    }
+    const add = (device, code, headers) =>
+      request('/device/add', { publicKey: device.publicKey }, { ...bearer(code), ...headers })
+    const restore = async device => {
+      const res = await request('/device/restore', await device.sign(await challenge()))
+      assert.equal(res.status, 200)
+      assert.ok(res.body.token)
+      return res.body.token
+    }
+    return { service, request, initial, challenge, pairCode, add, restore }
   }
   return { boot, cwd, cli, deviceFile }
 }
@@ -137,6 +156,89 @@ test('终端配对后只持久化绑定和公开 SPKI，重启后用 WebCrypto �
   assert.deepEqual(restored.body, { token: next.initial })
   assert.equal((await next.request('/device/restore', proof)).status, 401)
   assert.equal((await next.request('/health', undefined, { Authorization: 'Bearer ' + restored.body.token })).status, 200)
+})
+
+test('旧版单公钥记录可添加第二个浏览器，重启后分别恢复，解除一个不影响另一个', async t => {
+  const { boot, deviceFile, cwd } = fixture(t)
+  const a = await browser()
+  const b = await browser()
+  fs.mkdirSync(path.dirname(deviceFile), { mode: 0o700 })
+  fs.writeFileSync(deviceFile, JSON.stringify({
+    origin, cwd: fs.realpathSync.native(cwd), user: owner, publicKey: a.publicKey
+  }), { mode: 0o600 })
+  const first = await boot()
+  const tokenA = await first.restore(a)
+  assert.equal((await first.request('/health', undefined, bearer(tokenA))).body.browserPairing, true)
+  const code = await first.pairCode(a)
+  assert.deepEqual((await first.add(b, code)).body, { ok: true })
+  const tokenB = await first.restore(b)
+  assert.notEqual(tokenA, tokenB)
+  for (const secret of [tokenA, tokenB, code]) assert.ok(!fs.readFileSync(deviceFile, 'utf8').includes(secret))
+  let forgotten = 0
+  const next = await boot({ onDeviceForgotten() { forgotten++ } })
+  for (const old of [tokenA, tokenB]) assert.equal((await next.request('/health', undefined, bearer(old))).status, 401)
+  const aAuth = bearer(await next.restore(a))
+  const bAuth = bearer(await next.restore(b))
+  assert.notDeepEqual(aAuth, bAuth)
+  assert.equal((await next.request('/device/register', { publicKey: b.publicKey }, aAuth)).status, 409)
+  const outstanding = await next.pairCode(a)
+  assert.equal((await next.request('/device/forget', {}, aAuth)).status, 200)
+  assert.equal(forgotten, 0)
+  assert.equal((await next.add(a, outstanding)).status, 401)
+  assert.equal((await next.request('/health', undefined, aAuth)).status, 401)
+  assert.equal((await next.request('/health', undefined, bAuth)).status, 200)
+  const last = await boot({ onDeviceForgotten() { forgotten++ } })
+  assert.equal((await last.request('/device/restore', await a.sign(await last.challenge()))).status, 401)
+  assert.equal((await last.request('/device/forget', {}, bearer(await last.restore(b)))).status, 200)
+  assert.equal(forgotten, 1)
+  assert.equal(fs.existsSync(deviceFile), false)
+})
+
+test('添加浏览器必须单独签名，配对码仅同站点、同账号可用，重新签发、过期及使用后即失效', async t => {
+  const { boot } = fixture(t)
+  const { request, initial, challenge, pairCode, add } = await boot()
+  const a = await browser()
+  const b = await browser()
+  const c = await browser()
+  assert.equal((await request('/device/register', { publicKey: a.publicKey })).status, 200)
+  assert.equal((await request('/device/pair-code', await a.sign(await challenge()), bearer(initial))).status, 401)
+  assert.equal((await request('/device/restore', await a.sign(await challenge(), pairPrefix))).status, 401)
+  assert.equal((await request('/device/pair-code', await b.sign(await challenge(), pairPrefix))).status, 401)
+  assert.equal((await add(b, initial)).status, 401)
+  const proof = await a.sign(await challenge(), pairPrefix)
+  assert.equal((await request('/device/pair-code', proof)).status, 200)
+  assert.equal((await request('/device/pair-code', proof)).status, 401)
+  const expired = await pairCode(a)
+  const now = Date.now()
+  const clock = t.mock.method(Date, 'now', () => now + 301000)
+  assert.equal((await add(b, expired)).status, 401)
+  clock.mock.restore()
+  const old = await pairCode(a)
+  const code = await pairCode(a)
+  assert.notEqual(old, code)
+  assert.equal((await add(b, old)).status, 401)
+  assert.equal((await request('/health', undefined, bearer(code))).status, 401)
+  for (const headers of [{ Origin: 'https://other.example' }, { 'X-WCPD-User': 'other' }]) {
+    assert.equal((await request('/device/pair-code', await a.sign(await challenge(), pairPrefix), headers)).status, 403)
+    assert.equal((await add(b, code, headers)).status, 403)
+  }
+  assert.equal((await add(b, code)).status, 200)
+  assert.equal((await add(c, code)).status, 401)
+})
+
+test('外部重置信任同时撤销所有浏览器令牌及未使用的配对码', async t => {
+  const { boot, deviceFile } = fixture(t)
+  const { request, add, pairCode, restore } = await boot()
+  const a = await browser()
+  const b = await browser()
+  assert.equal((await request('/device/register', { publicKey: a.publicKey })).status, 200)
+  assert.equal((await add(b, await pairCode(a))).status, 200)
+  const tokens = [await restore(a), await restore(b)]
+  const code = await pairCode(b)
+  fs.unlinkSync(deviceFile)
+  for (const token of tokens) assert.equal((await request('/health', undefined, bearer(token))).status, 401)
+  assert.equal((await add(await browser(), code)).status, 401)
+  assert.equal(fs.existsSync(deviceFile), false)
 })
 
 test('拒绝非 P-256、公钥替换、伪造签名、跨站点和跨账号恢复，验证失败也消费挑战', async t => {

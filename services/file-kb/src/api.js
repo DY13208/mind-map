@@ -9,6 +9,7 @@ const { previewExcel } = require('./structurer/excel')
 const { colLetter } = require('./structurer/header')
 const { createBatches } = require('./batches')
 const { createDirectLinks, PUBLIC_FILE } = require('./directLinks')
+const { createCliSetup } = require('./cliSetup')
 const { createShareLinks, PUBLIC_SHARE } = require('./shareLinks')
 const { normalizeMappings, carryConfirmed } = require('./structurer/mapping')
 const { instrumentPool, measureUpload, scope } = require('./metrics')
@@ -50,10 +51,11 @@ function fileView(f) {
   }
 }
 
-function createApi({ pool, storage, queue, config, limiter, geekcloud = null }) {
+function createApi({ pool, storage, queue, config, limiter, geekcloud = null, cliSetupOptions = {} }) {
   instrumentPool(pool)
   const batches = createBatches(pool, queue)
   const directLinks = createDirectLinks(pool)
+  const cliSetup = createCliSetup({ pool, storage, config, limiter, ...cliSetupOptions })
   const shareLinks = createShareLinks(pool)
   const packages = require('./packages').createPackages(pool,storage,queue,config)
   async function getFolder(db, user, id, minRole) {
@@ -820,6 +822,9 @@ function createApi({ pool, storage, queue, config, limiter, geekcloud = null }) 
 
   function route(req, res, user, pathname, method, url) {
     let m
+    if (method === 'POST' && (m = /^\/api\/kb\/cli-setup\/(session|redeem|cancel)$/.exec(pathname))) {
+      return cliSetup(req, user, m[1]).then(body => send(res, 200, body))
+    }
     if ((m = /^\/api\/kb\/folders\/([^/]+)\/download$/.exec(pathname)) && method === 'GET') {
       return packages.download(user, m[1]).then(out => {
         res.writeHead(200, { ...readApi.rawHeaders({ name: out.name, mime: 'application/zip' }), 'Content-Length': out.buffer.length })

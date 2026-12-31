@@ -187,7 +187,7 @@ function handleDeviceRequest(device, path, req, currentUser, currentToken) {
   assert.equal(currentUser, device.owner, '其他账号不能使用已登记的设备')
   assert.equal(req.headers()['x-wcpd-user'], device.owner)
   const action = path.slice('/device/'.length)
-  const anonymous = action === 'challenge' || action === 'restore'
+  const anonymous = action === 'challenge' || action === 'restore' || action === 'pair-code'
   assert.equal(req.headers().authorization, anonymous ? undefined : 'Bearer ' + currentToken)
   const body = req.postDataJSON()
   device.calls.push(action)
@@ -206,7 +206,7 @@ function handleDeviceRequest(device, path, req, currentUser, currentToken) {
     device.challenge = crypto.randomBytes(32).toString('base64url')
     return { challenge: device.challenge }
   }
-  if (action === 'restore') {
+  if (action === 'restore' || action === 'pair-code') {
     assert.deepEqual(Object.keys(body).sort(), ['challenge', 'signature'])
     assert.ok(device.challenge)
     assert.equal(body.challenge, device.challenge)
@@ -214,9 +214,11 @@ function handleDeviceRequest(device, path, req, currentUser, currentToken) {
     const signature = Buffer.from(body.signature, 'base64')
     assert.equal(signature.length, 64)
     assert.equal(signature.toString('base64'), body.signature)
-    assert.ok(crypto.verify('sha256', Buffer.from(body.challenge, 'utf8'), {
+    const prefix = action === 'pair-code' ? 'wcpd:pair-code:' : ''
+    assert.ok(crypto.verify('sha256', Buffer.from(prefix + body.challenge, 'utf8'), {
       key: device.key, dsaEncoding: 'ieee-p1363'
     }, signature), '浏览器签名必须匹配首次注册的 P-256 公钥')
+    if (action === 'pair-code') return { code: 'WCPD-demo0123456789abcdef', expiresIn: 300 }
     return { token: currentToken }
   }
   assert.equal(action, 'forget')
@@ -361,7 +363,7 @@ async function main() {
           }
           if (currentUser === 'text-user') features.workbuddy = false
           if (currentUser === device.owner) {
-            Object.assign(features, { devicePairing: true, deviceRegistered: !!device.key, wecomStatus: true })
+            Object.assign(features, { devicePairing: true, deviceRegistered: !!device.key, browserPairing: true, wecomStatus: true })
           }
           return respond({ ok: true, cwd: 'C:/test/weekly', concurrency: 2, ...features })
         }
@@ -1159,7 +1161,7 @@ async function main() {
       const rejectAccount = value => page.evaluate(flag => { window.rejectAccount = flag }, value)
       const unverified = panel.getByRole('alert').filter({ hasText: /无法确认.*账号/ })
       const reconnect = panel.getByRole('button', { name: '重新连接并运行' })
-      const restored = ['register', 'challenge', 'restore']
+      const restored = ['register', 'challenge', 'pair-code', 'challenge', 'restore']
       assert.deepEqual(device.calls, [], '旧版服务不得调用设备配对接口')
       const priorScans = authStarts
       currentUser = device.owner
@@ -1191,6 +1193,33 @@ async function main() {
       assert.deepEqual(await storage(), { keys: [storedKey], persistentToken: false })
       await capture('device-registered')
 
+      // 展开前必须重新核对账号。配对码与运行令牌独立，只写测试剪贴板。
+      const reveal = byId('cli-show-pair-code')
+      const shownCode = byId('cli-pair-code')
+      assert.equal(await shownCode.count(), 0)
+      await rejectAccount(true)
+      await reveal.click()
+      await page.locator('.el-message--error').filter({ hasText: '无法确认当前 WCPD 账号' }).waitFor()
+      assert.deepEqual(device.calls, ['register'])
+      await rejectAccount(false)
+      await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {
+        value: { writeText: async text => { window.testCopy = text } }
+      }))
+      await reveal.click()
+      await shownCode.waitFor()
+      assert.equal(await shownCode.textContent(), 'WCPD-demo0123456789abcdef')
+      assert.ok(!(await panel.textContent()).includes(currentToken))
+      await byId('cli-copy-pair-code').click()
+      assert.equal(await page.evaluate(() => window.testCopy), await shownCode.textContent())
+      assert.ok(!await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]).includes(window.testCopy)))
+      await byId('cli-minimize').click()
+      // 等重新展开面板触发的状态检查返回，避免下面的 reload 取消尚未发出的请求。
+      const refreshedStatus = page.waitForResponse(response => new URL(response.url()).pathname === '/wecom/auth/status')
+      await restore.click()
+      await refreshedStatus
+      await reveal.waitFor()
+      assert.equal(await shownCode.count(), 0)
+
       // 模拟关闭页面和本机服务重启。清空会话存储，只保留浏览器的设备私钥。
       currentToken = deviceTokens[1]
       await openEditor(true)
@@ -1198,7 +1227,7 @@ async function main() {
       await authorized.waitFor()
       assert.equal(await pairingCode.count(), 0)
       assert.deepEqual(device.calls, restored)
-      assert.equal(device.statusChecks, 2)
+      assert.equal(device.statusChecks, 3)
       assert.deepEqual(await storage(), { keys: [storedKey], persistentToken: false })
       await capture('device-restored')
       currentUser = 'unregistered-user'
@@ -1289,6 +1318,7 @@ async function main() {
       await pairingCode.fill(currentToken)
       await byId('cli-pair-submit').click()
       await authorized.waitFor()
+      assert.equal(await reveal.count(), 0, '临时配对不可为其他浏览器签发配对码')
       assert.deepEqual(device.calls, [...rotated, 'forget'])
       assert.deepEqual(await storage(), { keys: [], persistentToken: false })
       assert.equal(authStarts, priorScans)

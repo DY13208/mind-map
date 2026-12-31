@@ -22,7 +22,7 @@
         </span>
         <div class="cliHeadingText"><strong>WorkBuddy CLI</strong></div>
         <label v-if="pairing && deviceAvailable" class="cliRemember" title="下次自动连接，公共电脑请取消勾选">
-          <input v-model="remember" data-testid="cli-remember" type="checkbox" :disabled="busy">
+          <input v-model="remember" data-testid="cli-remember" type="checkbox" :disabled="busy || !!setupState">
           记住这台电脑
         </label>
         <span v-if="!pairing" class="cliConnBadge" :class="{ on: cliConnected }">{{ cliConnected ? '本机已连接' : '未连接' }}</span>
@@ -33,19 +33,42 @@
       </header>
       <div class="cliBody">
         <form v-if="pairing" @submit.prevent="pair">
-          <template v-if="pending">
+          <section v-if="canQuickConnect && remember" class="cliQuick">
+            <template v-if="!setupState">
+              <div class="cliQuickStart">
+                <button type="button" class="primary" data-testid="cli-connect-workbuddy" :disabled="busy" @click="startSetup()">
+                  <i class="el-icon-connection" aria-hidden="true"></i> 一键安装并连接
+                </button>
+                <button type="button" data-testid="cli-connect-copy" :disabled="busy" @click="startSetup(true)">
+                  <i class="el-icon-document-copy" aria-hidden="true"></i> 复制给 WorkBuddy
+                </button>
+              </div>
+              <p>自动配对到当前 WCPD 账号，无需填写配对码。{{ pending ? '连接后请再次点击运行。' : '' }}</p>
+            </template>
+            <template v-else>
+              <strong role="status"><i class="el-icon-loading" aria-hidden="true"></i>
+                {{ setupState === 'preparing' ? '正在获取连接授权…' : '等待 WorkBuddy 启动本机 CLI…' }}
+              </strong>
+              <p v-if="setupState === 'waiting'">请保持此页打开。如 CodeBuddy 提示登录，请在本机确认。配对会自动完成，授权 10 分钟内有效，请勿转发。</p>
+              <div class="cliQuickActions">
+                <button v-if="setupState === 'waiting'" type="button" data-testid="cli-connect-copy" @click="copySetupPrompt()">复制给 WorkBuddy</button>
+                <button type="button" data-testid="cli-connect-cancel" @click="stopSetup">取消连接</button>
+              </div>
+            </template>
+          </section>
+          <template v-if="pending && !setupState">
             <div class="cliPendingBanner" role="status">
               <i class="el-icon-video-play" aria-hidden="true"></i>
-              <span>配对后自动运行</span>
+              <span>输入配对码后运行</span>
               <strong :title="pending.title">{{ pending.title }}</strong>
             </div>
             <p v-if="pending.autoAttach">仅发送当前 D 分支的要求和挂载资料。完成后自动挂载附件，导图成员可见。</p>
             <p v-else>所选节点、上游结果和挂载资料将发给本机 CLI 使用的模型。</p>
             <p>运行沿用本机 WorkBuddy 权限，可能直接执行命令、读写文件或发送企微消息。</p>
           </template>
-          <div class="cliPairRow">
+          <div v-if="!setupState" class="cliPairRow">
             <input ref="pairToken" v-model.trim="token" type="password" autocomplete="off" :readonly="busy"
-              data-testid="cli-pair-token" aria-label="配对码" placeholder="输入配对码" />
+              data-testid="cli-pair-token" aria-label="配对码" :placeholder="canQuickConnect && remember ? '已有配对码？在这里输入' : '输入配对码'" />
             <button class="cliPairPrimary" type="submit" data-testid="cli-pair-submit" :disabled="!token || busy">
               {{ busy ? '正在连接…' : pending ? '配对并运行' : '配对' }}
             </button>
@@ -216,8 +239,23 @@
               @click="forgetDevice">取消信任</button>
             <button v-else type="button" class="inline" @click="beginPairing()">重新配对</button>
           </div>
-          <p v-if="deviceTrusted" class="cliTrusted"><i class="el-icon-circle-check" aria-hidden="true"></i> 已记住这台电脑 · 本人账号自动连接</p>
+          <p v-if="deviceTrusted" class="cliTrusted">
+            <span><i class="el-icon-circle-check" aria-hidden="true"></i> 已记住这台电脑 · 本人账号自动连接</span>
+            <button v-if="canShowPairCode" type="button" class="inline" data-testid="cli-show-pair-code"
+              :aria-expanded="String(!!visiblePairCode)" :disabled="busy || loadingPairCode" @click="togglePairCode">
+              {{ loadingPairCode ? '正在验证…' : visiblePairCode ? '隐藏配对码' : '显示配对码' }}
+            </button>
+          </p>
           <p v-else-if="deviceNotice">{{ deviceNotice }}</p>
+          <section v-if="visiblePairCode && canShowPairCode" class="cliPairCode" aria-label="本机配对码">
+            <div>
+              <code data-testid="cli-pair-code" dir="ltr" translate="no">{{ visiblePairCode }}</code>
+              <button type="button" class="inline" data-testid="cli-copy-pair-code" aria-label="复制配对码"
+                @click="copy(visiblePairCode)"><i class="el-icon-document-copy" aria-hidden="true"></i> 复制</button>
+            </div>
+            <p>在本机另一浏览器登录同一账号，勾选「记住这台电脑」后配对。配对成功后可自动连接。</p>
+            <p>仅限本人使用。5 分钟内有效，使用一次或重新获取后失效。</p>
+          </section>
           <section v-if="wecomQr" ref="qrArea" class="cliBotAuth" data-testid="cli-wecom-auth" aria-label="企微机器人授权">
             <div v-if="canCheckWecom">
               <strong role="status" data-testid="cli-wecom-state">{{ wecomLabel }}</strong>
@@ -250,8 +288,9 @@
 import { getCurrentUser, onAuthUserChange, verifyCliAccount } from '@/utils/auth'
 import { nodeAttachmentContentUrl } from '@/utils/nodeAttachmentApi'
 import {
-  createCliClient, isCliToolOutput, loadPairing, savePairing,
-  canRememberCli, rememberCliDevice, restoreCliDevice, forgetCliDevice
+  createCliClient, isCliToolOutput, loadPairing, savePairing, beginCliSetup,
+  canRememberCli, rememberCliDevice, restoreCliDevice, forgetCliDevice,
+  isCliBrowserCode, addCliBrowser, requestCliPairCode
 } from '@/utils/workbuddyCliClient'
 import { recentCliTasks, saveCliTask, forgetCliTasks, withCliAttachmentLock } from '@/utils/workbuddyCliTasks'
 
@@ -259,6 +298,10 @@ function currentId() {
   const user = getCurrentUser()
   if (user && user.id != null) return String(user.id)
   return /^(localhost|127\.0\.0\.1|\[::1\])$/.test(window.location.hostname) ? 'local' : ''
+}
+
+async function confirmCliAccount(owner) {
+  if (!(await verifyCliAccount(owner))) throw new Error('无法确认当前 WCPD 账号，请检查登录状态后重试。')
 }
 
 const OUTPUT_KEY = 'wcpd:cli-d-output:'
@@ -306,8 +349,10 @@ export default {
   data() {
     return {
       visible: false, probing: false, pairing: false, token: '', error: '', busy: false, cwd: '',
+      setupState: '',
       minimized: false, streaming: false, workbuddy: false, interactions: false,
       deviceAvailable: canRememberCli(), remember: canRememberCli(), deviceTrusted: false, deviceNotice: '', retryConnect: false,
+      browserPairing: false, visiblePairCode: '', loadingPairCode: false,
       canCheckWecom: false, wecomState: '',
       wecomQr: false, qrState: '', qrImage: '', reportFile: false,
       htmlReport: false, outputFormat: 'html', outputRequirements: '', storageError: false,
@@ -317,6 +362,9 @@ export default {
     }
   },
   computed: {
+    canQuickConnect() {
+      return this.deviceAvailable && window.location.protocol === 'https:' && !!getCurrentUser()
+    },
     active() { return this.tasks.find(item => item.key === this.selected) || this.tasks[0] },
     htmlDownload() {
       const task = this.active
@@ -397,9 +445,13 @@ export default {
       return '任务已提交，等待模型输出…'
     },
     cliConnected() { return !!this.cwd && !this.retryConnect },
+    canShowPairCode() {
+      return this.deviceTrusted && this.cliConnected && this.visible && !this.minimized && !this.pairing && !this.probing
+    },
     count() { return this.tasks.filter(this.running).length }
   },
   watch: {
+    canShowPairCode(value) { if (!value) this.hidePairCode() },
     mapReady() { this.mountPending() },
     readonly() { this.mountPending() },
     ticking(value) {
@@ -432,10 +484,14 @@ export default {
   },
   mounted() {
     window.addEventListener(LATE_RECEIPT, this.restoreTasks)
+    window.addEventListener('visibilitychange', this.hidePairCode)
+    window.addEventListener('pagehide', this.hidePairCode)
     this.restoreTasks()
   },
   beforeDestroy() {
     window.removeEventListener(LATE_RECEIPT, this.restoreTasks)
+    window.removeEventListener('visibilitychange', this.hidePairCode)
+    window.removeEventListener('pagehide', this.hidePairCode)
     clearInterval(this._clock)
     this._unsubscribe()
     this.reset()
@@ -521,6 +577,8 @@ export default {
       return { done: '已完成', failed: '失败', stopped: '已停止' }[step.state] || '未收到结果'
     },
     reset() {
+      this.hidePairCode()
+      this.stopSetup()
       this.clearWecomAuth()
       this.wecomQr = false
       this.reportFile = false
@@ -536,6 +594,7 @@ export default {
       this.taskStorageError = false
       this.remember = this.deviceAvailable
       this.deviceTrusted = this.canCheckWecom = false
+      this.browserPairing = false
       this.retryConnect = false
       this.deviceNotice = this.wecomState = ''
       this.visible = this.probing = this.pairing = this.busy = false
@@ -595,6 +654,8 @@ export default {
       if (willConnect) return this.connect('', null)
     },
     closePanel() {
+      this.hidePairCode()
+      this.stopSetup()
       this.pairing = false
       this.token = ''
       this.pending = null
@@ -602,6 +663,7 @@ export default {
       this.error = ''
     },
     beginPairing(request = null) {
+      this.stopSetup()
       this.clearWecomAuth()
       if (!this._client) this.wecomQr = false
       this.pending = request
@@ -615,11 +677,122 @@ export default {
       })
     },
     async pair() {
-      if (this.token) await this.connect(this.token, this.pending)
+      if (isCliBrowserCode(this.token) && !this.remember) {
+        this.error = this.deviceAvailable ? '请勾选「记住这台电脑」后再添加此浏览器。' : '请在支持安全存储的 HTTPS 浏览器中添加设备。'
+        return
+      }
+      if (this.token && !this.setupState) await this.connect(this.token, this.pending)
+    },
+    hidePairCode() {
+      clearTimeout(this._pairCodeTimer)
+      this._pairCodeRequest = null
+      this.visiblePairCode = ''
+      this.loadingPairCode = false
+    },
+    async togglePairCode() {
+      if (this.visiblePairCode) return this.hidePairCode()
+      if (!this.canShowPairCode || !this._client || this.busy || this.loadingPairCode) return
+      if (!this.browserPairing) return this.$message.warning('请更新并重启本机 CLI 后再添加浏览器，原有信任可保留。')
+      const epoch = this._epoch
+      const owner = this._owner
+      const request = this._pairCodeRequest = {}
+      const current = () => this._pairCodeRequest === request && this.valid(epoch) && this.canShowPairCode && !!this._client
+      this.loadingPairCode = true
+      try {
+        const code = await requestCliPairCode(owner, current, () => confirmCliAccount(owner))
+        if (!current()) return
+        if (!code) throw new Error('未找到此浏览器的信任记录，请重新配对。')
+        this.visiblePairCode = code
+        this._pairCodeTimer = setTimeout(this.hidePairCode, 30000)
+      } catch (err) {
+        if (current()) this.$message.error(err.message)
+      } finally {
+        if (this._pairCodeRequest === request) this.loadingPairCode = false
+      }
+    },
+    stopSetup() {
+      const attempt = this._setupAttempt
+      this._setupAttempt = null
+      this.setupState = ''
+      if (!attempt) return
+      clearTimeout(attempt.timer)
+      if (attempt.session) attempt.session.cancel()
+    },
+    async copySetupPrompt(ready) {
+      const attempt = this._setupAttempt
+      if (!attempt) return
+      const text = session => {
+        if (!session || this._setupAttempt !== attempt || Date.now() >= session.deadline) throw new Error()
+        return session.prompt
+      }
+      try {
+        // Safari 需要在点击事件内开始剪贴板操作，内容等本次授权签发后再提供。
+        if (ready && typeof ClipboardItem === 'function' && navigator.clipboard.write) {
+          const blob = ready.then(session => new Blob([text(session)], { type: 'text/plain' }))
+          await navigator.clipboard.write([new ClipboardItem({ 'text/plain': blob })])
+        } else {
+          await navigator.clipboard.writeText(text(ready ? await ready : attempt.session))
+        }
+        if (this._setupAttempt === attempt) this.$message.success('已复制。请粘贴到本机 WorkBuddy，保持本页打开。')
+      } catch (err) {
+        if (this._setupAttempt === attempt) this.error = '复制未完成，请允许剪贴板访问后再次点击「复制给 WorkBuddy」。'
+      }
+    },
+    async startSetup(copyOnly = false) {
+      if (this.busy || this._setupAttempt || !this.canQuickConnect || !this.remember) return
+      const owner = this._owner
+      const epoch = this._epoch
+      const attempt = this._setupAttempt = {}
+      const current = () => this.valid(epoch) && this.visible && this.pairing && this._setupAttempt === attempt
+      this.token = this.error = ''
+      this.setupState = 'preparing'
+      try {
+        const ready = beginCliSetup(owner, current, () => verifyCliAccount(owner))
+        if (copyOnly) this.copySetupPrompt(ready)
+        const session = await ready
+        if (!session || !current()) return
+        attempt.session = session
+        this.setupState = 'waiting'
+        if (!copyOnly) {
+          const url = new URL('workbuddy://task')
+          url.searchParams.set('action', 'start')
+          url.searchParams.set('prompt', session.prompt)
+          try { window.location.assign(url.href) } catch (err) { /* 可使用同一份提示手动打开 WorkBuddy */ }
+        }
+        const check = async () => {
+          if (!current()) return
+          if (Date.now() >= session.deadline) {
+            this.stopSetup()
+            this.error = '连接授权已过期，请重新连接。'
+            return
+          }
+          try {
+            const token = await session.tryConnect()
+            if (!current()) return
+            if (token) {
+              // 自动连接只完成设备认证，不能代替用户提交等待中的节点。
+              await this.connect('', null, false, { token, current })
+              if (current()) this.stopSetup()
+              return
+            }
+            attempt.timer = setTimeout(check, 3000)
+          } catch (err) {
+            if (!current()) return
+            this.stopSetup()
+            this.error = err.message
+          }
+        }
+        attempt.timer = setTimeout(check, 1500)
+      } catch (err) {
+        if (!current()) return
+        this.stopSetup()
+        this.error = err.message
+      }
     },
     async forgetDevice() {
       if (!this.deviceTrusted || this.busy || !this._client || this.count || this.qrPending) return
-      if (!window.confirm('取消后将断开这台电脑的 CLI 连接，并清空面板内的任务记录。下次需要在本机重新启动 CLI 并配对。不会解除企业微信机器人授权。')) return
+      if (!window.confirm('将取消此浏览器的信任并清空本面板的任务记录。其他已记住的浏览器和企微机器人授权不受影响。若这是最后一个浏览器，本机 CLI 将停止。')) return
+      this.hidePairCode()
       const epoch = this._epoch
       this.busy = true
       try {
@@ -725,34 +898,41 @@ export default {
     retryConnection() {
       return this.connect('', this.pending)
     },
-    async connect(token, request, restoring = false) {
+    async connect(token, request, restoring = false, setup = null) {
       if (this.busy || !this._owner) return
+      this.hidePairCode()
       const epoch = this._epoch
       const owner = this._owner
-      const current = () => this.valid(epoch) && (restoring || this.visible)
-      const verify = async () => {
-        if (!(await verifyCliAccount(owner))) throw new Error('无法确认当前 WCPD 账号，请检查登录状态后重试。')
-      }
+      const current = () => this.valid(epoch) && (restoring || this.visible) && (!setup || setup.current())
+      const verify = () => confirmCliAccount(owner)
       const manual = !!token
-      const remember = manual && this.remember
+      const addingBrowser = manual && isCliBrowserCode(token)
+      const remember = manual && this.remember && !addingBrowser
       this.busy = true
       this.retryConnect = false
       this.error = ''
       try {
+        if (addingBrowser) {
+          await verify()
+          if (!current()) return
+          token = await addCliBrowser(owner, token, current)
+          if (!current()) return
+          if (!token) throw new Error('未能验证此浏览器，请重新获取配对码。')
+        }
         // 在提交前确认服务仍有效。重启后用当前账号的设备私钥恢复，绝不重放已提交的任务。
-        let client = manual ? null : this._client
-        let trusted = !!client && this.deviceTrusted
+        let client = setup ? createCliClient(owner, setup.token) : manual ? null : this._client
+        let trusted = addingBrowser || !!setup || (!!client && this.deviceTrusted)
         if (!manual && !client) token = loadPairing(owner)
         if (!client && token) client = createCliClient(owner, token)
         let health
         if (client) {
           try {
-            if (trusted || (manual && remember && getCurrentUser())) await verify()
+            if (!addingBrowser && (trusted || (remember && getCurrentUser()))) await verify()
             if (!current()) return
             health = await client.health()
           } catch (err) {
             if (!current()) return
-            if (manual || ![401, 403].includes(err.status)) throw err
+            if (manual || setup || ![401, 403].includes(err.status)) throw err
             savePairing(owner, '')
             this._client = client = null
             this.deviceTrusted = trusted = false
@@ -784,6 +964,7 @@ export default {
         const wasConnected = this._client === client
         this._client = client
         this.deviceTrusted = trusted
+        this.browserPairing = health.browserPairing === true
         this.deviceNotice = trusted || !this.remember ? '' : health.devicePairing
           ? '本次仅临时配对，请检查浏览器存储权限。'
           : '当前 CLI 仅支持临时配对。可通过 Skill 更新本机 CLI。'
@@ -798,6 +979,7 @@ export default {
         this.cwd = health.cwd
         if (trusted || token) savePairing(owner, trusted ? '' : token)
         this.closePanel()
+        if (setup) this.$message.success('已自动配对到当前 WCPD 账号。')
         for (const task of this.tasks) {
           if (task.state === 'interrupted' && task.id && !this._readers.has(task.key)) this.recheckTask(task)
         }
@@ -805,7 +987,7 @@ export default {
         if (request && !this.readonly) await this.start(request)
       } catch (err) {
         if (!current()) return
-        if (!restoring && (manual || [401, 403, 404, 409].includes(err.status))) {
+        if (!restoring && (manual || setup || [401, 403, 404, 409].includes(err.status))) {
           if ([401, 403].includes(err.status)) savePairing(owner, '')
           this.beginPairing(request)
         } else {
@@ -893,6 +1075,7 @@ export default {
         task.state = 'interrupted'
         task.error = err.message
         if ([401, 403].includes(err.status)) {
+          this.hidePairCode()
           this._client = null
           savePairing(this._owner, '')
         }
@@ -1366,7 +1549,44 @@ export default {
       input { flex: 1; min-width: 0; margin: 0; }
       button { padding: 8px 16px; }
     }
-    .cliTrusted { margin-top: 4px; font-size: 12px; color: var(--cli-accent); }
+    .cliQuick {
+      margin-bottom: 16px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--cli-line);
+      .cliQuickStart {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        button { flex: 1 0 auto; padding: 11px 10px; white-space: nowrap; }
+        button.primary { flex-grow: 2; font-size: 14px; font-weight: 600; }
+      }
+      p { font-size: 12px; margin: 8px 0 0; }
+      .cliQuickActions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+    }
+    .cliTrusted {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 4px 10px;
+      margin-top: 6px;
+      font-size: 12px;
+      color: var(--cli-accent);
+    }
+    .cliPairCode {
+      padding: 9px 10px;
+      border-radius: 8px;
+      background: var(--cli-field);
+      > div { display: flex; align-items: center; gap: 10px; font-size: 12px; }
+      code {
+        flex: 1;
+        min-width: 0;
+        font: 14px/1.5 Consolas, Menlo, monospace;
+        overflow-wrap: anywhere;
+        user-select: all;
+      }
+      p { font-size: 12px; margin: 5px 0 0; }
+    }
     .cliRetry { display: flex; align-items: center; gap: 16px; margin-bottom: 12px; }
     .cliOutputSettings {
       margin: -4px 0 13px;

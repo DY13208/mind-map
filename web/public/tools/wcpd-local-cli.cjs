@@ -194,7 +194,7 @@ function cliCommand(cli) {
   const desktop = desktopCli()
   const file = cli ? path.resolve(cli) : findCli() || desktop
   if (!file || !fileExists(file)) {
-    throw new Error('找不到 codebuddy。请在 WCPD 重新复制 WorkBuddy 配置指令，按提示补装完整 CLI。已安装可用 --cli 指定入口文件，再用 --check-cli 验证。')
+    throw new Error('找不到 codebuddy。请用安装 Skill 补装完整 CLI。已安装可用 --cli 指定入口文件，再用 --check-cli 验证。')
   }
   if (/\.(?:cmd|bat|ps1)$/i.test(file)) {
     throw new Error('--cli 请直接指定 codebuddy.exe 或 npm 包内的 bin/codebuddy 脚本。')
@@ -1342,12 +1342,13 @@ function devicePublicKey(value) {
 }
 
 // 设备文件只能由本机启动参数指定。只保存绑定及浏览器的验签公钥，服务令牌每次启动重新生成。
-function createDeviceTrust(file, origin, cwd) {
+function createDeviceTrust(file, origin, cwd, binding) {
   if (!origin || !file) return null
   if (!path.isAbsolute(file)) throw new Error('设备信任文件必须使用绝对路径。')
   const dir = path.dirname(file)
   cwd = fs.realpathSync.native(cwd)
   const challenges = new Map()
+  let invitation = null
   const invalid = () => clientError(401, '设备验证无效或已过期，请重新配对。')
   const checkDirectory = () => {
     const stat = fs.lstatSync(dir)
@@ -1367,14 +1368,30 @@ function createDeviceTrust(file, origin, cwd) {
     const saved = snapshot()
     if (!saved) return null
     const entry = JSON.parse(saved.raw)
+    const { additionalPublicKeys = [] } = entry
     if (entry.origin !== origin || entry.cwd !== cwd || typeof entry.user !== 'string' ||
         !entry.user.trim() || entry.user.length > 512 || /[\x00-\x1f\x7f]/.test(entry.user) ||
-        !devicePublicKey(entry.publicKey)) throw invalid()
-    return { ...entry, saved }
+        !Array.isArray(additionalPublicKeys) || additionalPublicKeys.length >= 32) throw invalid()
+    const keys = [entry.publicKey, ...additionalPublicKeys]
+    if (new Set(keys).size !== keys.length || !keys.every(devicePublicKey)) throw invalid()
+    return { user: entry.user, keys, saved }
   }
   let entry
   try { entry = read() } catch {
     throw new Error('本机信任记录与当前站点或工作目录不符，或文件无效。请核实配置，必要时使用 --reset-device 重新配对。')
+  }
+  // 安装票据只指定候选设备。必须在本机用对应的私钥完成一次挑战，才能登记和获取令牌。
+  let pending = binding && validateBinding(binding, origin)
+  if (pending && entry && (entry.user !== pending.userId || !entry.keys.includes(pending.publicKey))) {
+    throw new Error('本机已配对其他账号或浏览器，未更改原有绑定。')
+  }
+  function trustedKeys(user) {
+    if (pending) {
+      if (pending.userId !== user || Date.parse(pending.expiresAt) <= Date.now()) throw invalid()
+      return [pending.publicKey]
+    }
+    if (!entry || entry.user !== user) throw invalid()
+    return entry.keys
   }
   function current() {
     if (!entry) return true
@@ -1383,42 +1400,54 @@ function createDeviceTrust(file, origin, cwd) {
       return !!saved && saved.dev === entry.saved.dev && saved.ino === entry.saved.ino && saved.raw === entry.saved.raw
     } catch { return false }
   }
-  function register(user, publicKey) {
-    if (!devicePublicKey(publicKey)) throw clientError(400, '浏览器设备公钥无效。')
-    if (entry) {
-      if (entry.user !== user || entry.publicKey !== publicKey) {
-        throw clientError(409, '已信任其他浏览器，请先解除原设备绑定。')
-      }
-      return
-    }
+  function save(user, keys) {
+    // 保留单浏览器文件格式，升级和新增设备均不需要重置现有信任。
+    const [publicKey, ...additionalPublicKeys] = keys
     const data = { origin, cwd, user, publicKey }
+    if (additionalPublicKeys.length) data.additionalPublicKeys = additionalPublicKeys
+    const raw = JSON.stringify(data)
+    if (keys.length > 32 || Buffer.byteLength(raw) > 8192) throw clientError(409, '已记住的浏览器过多，请先取消不再使用的浏览器信任。')
     const temp = path.join(dir, '.device-' + crypto.randomUUID())
     let created = false
     try {
       fs.mkdirSync(dir, { mode: 0o700, recursive: true })
       checkDirectory()
-      // 同目录独占创建，写完再链接发布；即便同时有其他进程注册，也不能覆盖已有公钥。
+      // 首次注册使用独占链接。更新前复核原文件，拒绝覆盖在外部重置或替换过的记录。
       const fd = fs.openSync(temp, 'wx', 0o600)
       created = true
       try {
-        fs.writeFileSync(fd, JSON.stringify(data))
+        fs.writeFileSync(fd, raw)
         fs.fsyncSync(fd)
       } finally { fs.closeSync(fd) }
-      fs.linkSync(temp, file)
-      fs.unlinkSync(temp)
+      if (entry) {
+        if (!current()) throw invalid()
+        fs.renameSync(temp, file)
+      } else {
+        fs.linkSync(temp, file)
+        fs.unlinkSync(temp)
+      }
       created = false
       const saved = read()
-      if (saved?.user !== user || saved.publicKey !== publicKey) throw invalid()
+      if (saved?.saved.raw !== raw) throw invalid()
       entry = saved
     } catch (err) {
+      if (err.status) throw err
       if (err.code === 'EEXIST') throw clientError(409, '已有信任记录，未覆盖。')
       throw clientError(500, '无法安全保存本机信任记录。')
     } finally {
       if (created) try { fs.unlinkSync(temp) } catch { /* 不删除任何其他文件 */ }
     }
   }
-  function challenge(user) {
-    if (!entry || entry.user !== user) throw invalid()
+  function register(user, publicKey) {
+    if (!devicePublicKey(publicKey)) throw clientError(400, '浏览器设备公钥无效。')
+    if (!entry) return save(user, [publicKey])
+    if (entry.user !== user || !entry.keys.includes(publicKey)) {
+      throw clientError(409, '请在已连接的浏览器中点击「显示配对码」，使用新码添加浏览器。')
+    }
+  }
+  function challenge(user, setupId) {
+    if (pending && pending.setupId !== setupId) throw invalid()
+    trustedKeys(user)
     const now = Date.now()
     for (const [id, expires] of challenges) if (expires <= now) challenges.delete(id)
     if (challenges.size >= 32) throw clientError(429, '设备验证请求过多，请稍候重试。')
@@ -1426,30 +1455,74 @@ function createDeviceTrust(file, origin, cwd) {
     challenges.set(id, now + 60000)
     return id
   }
-  function restore(user, id, signature) {
+  function verify(user, id, signature, prefix = '') {
     const expires = challenges.get(id)
     challenges.delete(id)
-    if (!entry || entry.user !== user || !expires || expires <= Date.now() ||
+    const keys = trustedKeys(user)
+    if (!expires || expires <= Date.now() ||
         typeof signature !== 'string' || signature.length !== 88) throw invalid()
     const bytes = Buffer.from(signature, 'base64')
-    if (bytes.length !== 64 || bytes.toString('base64') !== signature ||
-        !crypto.verify('sha256', Buffer.from(id), {
-          key: devicePublicKey(entry.publicKey), dsaEncoding: 'ieee-p1363'
-        }, bytes)) throw invalid()
+    if (bytes.length !== 64 || bytes.toString('base64') !== signature) throw invalid()
+    const message = Buffer.from(prefix + id)
+    const key = keys.find(value => crypto.verify('sha256', message, {
+      key: devicePublicKey(value), dsaEncoding: 'ieee-p1363'
+    }, bytes))
+    if (!key) throw invalid()
+    return key
+  }
+  function issueCode(user, id, signature) {
+    if (!entry || pending) throw invalid()
+    // 添加浏览器需要已记住的私钥明确签名，普通恢复签名或临时连接令牌均不能签发配对码。
+    verify(user, id, signature, 'wcpd:pair-code:')
+    const code = 'WCPD-' + crypto.randomBytes(15).toString('base64url')
+    invitation = { code, expires: Date.now() + 300000 }
+    return { code, expiresIn: 300 }
+  }
+  function add(user, code, publicKey) {
+    if (!entry || pending || entry.user !== user || !invitation ||
+        invitation.expires <= Date.now() || invitation.code !== code) {
+      throw clientError(401, '配对码无效或已过期，请在已连接的浏览器中重新获取。')
+    }
+    if (!devicePublicKey(publicKey)) throw clientError(400, '浏览器设备公钥无效。')
+    if (!entry.keys.includes(publicKey)) save(user, [...entry.keys, publicKey])
+    invitation = null
+  }
+  function restore(user, id, signature, finishInstall) {
+    const key = verify(user, id, signature)
+    if (!pending) return { key }
+    const first = !entry
+    register(user, key)
+    try { finishInstall?.() } catch (err) {
+      if (first) forget()
+      throw err
+    }
+    pending = null
+    challenges.clear()
+    return { key, installed: true }
   }
   function invalidate() {
+    invitation = null
+    pending = null
     entry = null
     challenges.clear()
   }
-  function forget() {
+  function forget(key) {
     if (!entry) return
     if (!current()) throw invalid()
+    if (entry.keys.length > 1) {
+      if (!entry.keys.includes(key)) throw invalid()
+      save(entry.user, entry.keys.filter(value => value !== key))
+      invitation = null
+      return
+    }
     try { fs.unlinkSync(file) } catch {
       throw clientError(500, '无法删除信任记录，请在本机重置设备。')
     }
     invalidate()
   }
-  return { register, challenge, restore, forget, current, invalidate, get owner() { return entry?.user || '' } }
+  return { register, challenge, restore, issueCode, add, forget, current, invalidate,
+    get primary() { return entry?.keys[0] },
+    get pending() { return !!pending }, get owner() { return entry?.user || '' } }
 }
 
 function createLocalCliServer(options = {}) {
@@ -1461,10 +1534,19 @@ function createLocalCliServer(options = {}) {
     throw new Error('--concurrency 应为 1 到 8 之间的整数。')
   }
   let origin = options.origin ? parseOrigin(options.origin) : ''
-  const device = createDeviceTrust(options.deviceFile, origin, cwd)
-  let owner = device?.owner || ''
+  const device = createDeviceTrust(options.deviceFile, origin, cwd, options.binding)
+  if (options.binding && !device) throw new Error('自动连接需要指定可信站点和设备目录。')
+  let owner = device?.owner || options.binding?.userId || ''
   let token = crypto.randomBytes(24).toString('base64url')
-  const streams = new Set()
+  // 每个已记住的浏览器在本次启动期间有独立令牌。注销时只撤销对应的连接。
+  const sessions = new Map([[token, device?.primary]])
+  const streams = new Map()
+  function sessionFor(key) {
+    for (const [session, savedKey] of sessions) if (savedKey === key) return session
+    const session = crypto.randomBytes(24).toString('base64url')
+    sessions.set(session, key)
+    return session
+  }
   const expired = '本机信任已解除，请在终端重新启动服务获取新配对码。'
   // 注册结果已由本机文件确定，启动方退出或 IPC 关闭不会改变 HTTP 回执。
   async function notifyDevice(callback) {
@@ -1487,9 +1569,10 @@ function createLocalCliServer(options = {}) {
     const revoke = () => {
       if (!token) return
       token = null
+      sessions.clear()
       device.invalidate()
       auth.close()
-      for (const stream of streams) stream.end()
+      for (const stream of streams.keys()) stream.end()
       // 先发回执，再由启动方释放自己的监听端口。外部重置时也不能删除后来登记的新文件。
       if (typeof options.onDeviceForgotten === 'function') {
         const finished = () => {
@@ -1508,10 +1591,6 @@ function createLocalCliServer(options = {}) {
       if (token && device && !device.current()) revoke()
       return !!token
     }
-    const requireActive = value => {
-      if (!isActive()) throw clientError(401, expired)
-      return value
-    }
     const headers = req.headers
     // 拒绝通过其他域名重绑定到本机的请求。只允许指定站点，首次配对后锁定站点和账号。
     if (headers.host !== HOST + ':' + req.socket.localPort || !allowedOrigin(headers.origin, origin)) {
@@ -1525,10 +1604,16 @@ function createLocalCliServer(options = {}) {
       res.setHeader('Access-Control-Allow-Private-Network', 'true')
       return send(204)
     }
-    const action = req.method === 'POST' && /^\/device\/(challenge|restore|register|forget)$/.exec(req.url)?.[1]
-    const recovering = action === 'challenge' || action === 'restore'
+    const action = req.method === 'POST' && /^\/device\/(challenge|restore|register|forget|pair-code|add)$/.exec(req.url)?.[1]
+    const recovering = ['challenge', 'restore', 'pair-code', 'add'].includes(action)
+    const bearer = headers.authorization?.startsWith('Bearer ') ? headers.authorization.slice(7) : ''
+    const authorized = () => recovering || (!device?.pending && sessions.has(bearer))
+    const requireActive = value => {
+      if (!isActive() || !authorized()) throw clientError(401, expired)
+      return value
+    }
     if (!isActive()) return send(401, { error: expired })
-    if (!recovering && headers.authorization !== 'Bearer ' + token) {
+    if (!authorized()) {
       return send(401, { error: '本机配对码错误或已失效。' })
     }
     let user
@@ -1536,7 +1621,9 @@ function createLocalCliServer(options = {}) {
     if (!user || user.length > 512 || /[\x00-\x1f\x7f]/.test(user)) {
       return send(400, { error: '缺少有效的 WCPD 用户标识。' })
     }
-    if (owner && owner !== user) return send(403, { error: '此服务已绑定其他 WCPD 账号，请重新启动后配对。' })
+    if (owner && owner !== user) return send(403, { error: device?.owner
+      ? '此服务已绑定其他 WCPD 账号，请使用原账号登录后配对。'
+      : '此服务已绑定其他 WCPD 账号，请重新启动后配对。' })
     // 未经签名验证的探测不能占用旧服务的首次站点和账号绑定。
     if (!recovering) {
       origin = headers.origin
@@ -1546,30 +1633,42 @@ function createLocalCliServer(options = {}) {
       if (action) {
         if (!device) throw clientError(404, '当前服务未启用设备信任。')
         const body = requireActive(await readJson(req, 4096, true))
-        const fields = action === 'register' ? ['publicKey'] : action === 'restore' ? ['challenge', 'signature'] : []
+        const fields = ['register', 'add'].includes(action) ? ['publicKey'] : ['restore', 'pair-code'].includes(action) ? ['challenge', 'signature'] :
+          action === 'challenge' && device.pending && Object.hasOwn(body, 'setupId') ? ['setupId'] : []
         if (Object.keys(body).length !== fields.length || !fields.every(key => Object.hasOwn(body, key))) {
           throw clientError(400, '设备验证参数无效。')
         }
-        if (action === 'challenge') return send(200, { challenge: device.challenge(user) })
+        if (action === 'challenge') return send(200, { challenge: device.challenge(user, body.setupId) })
+        if (action === 'pair-code') return send(200, device.issueCode(user, body.challenge, body.signature))
+        if (action === 'add') device.add(user, bearer, body.publicKey)
         if (action === 'restore') {
-          device.restore(user, body.challenge, body.signature)
-          return send(200, { token })
+          const { key, installed } = device.restore(user, body.challenge, body.signature, options.finishInstall)
+          if (!sessions.get(token)) sessions.set(token, key)
+          if (installed && typeof options.onDeviceRegistered === 'function') notifyDevice(options.onDeviceRegistered)
+          return send(200, { token: sessionFor(key) })
         }
         if (action === 'register') {
           const first = !device.owner
           device.register(user, body.publicKey)
+          if (first) sessions.set(token, body.publicKey)
+          else if (sessions.get(bearer) !== body.publicKey) throw clientError(409, '此连接已绑定其他浏览器。')
           if (first && typeof options.onDeviceRegistered === 'function') notifyDevice(options.onDeviceRegistered)
         }
         if (action === 'forget') {
-          device.forget()
-          revoke()
+          device.forget(sessions.get(bearer))
+          if (!device.owner) revoke()
+          else {
+            sessions.delete(bearer)
+            if (token === bearer) token = sessionFor(device.primary)
+            for (const [stream, session] of streams) if (session === bearer) stream.end()
+          }
         }
         return send(200, { ok: true })
       }
       if (req.method === 'GET' && req.url === '/health') {
         return send(200, { ok: true, cwd, concurrency, streaming: true, workbuddy: true, interactions: true, reportFile: true,
           htmlReport: true, desktop: command.desktop, wecom: command.wecom, wecomQr: !!authCommand,
-          wecomStatus: !!authCommand, devicePairing: !!device, deviceRegistered: !!device?.owner })
+          wecomStatus: !!authCommand, devicePairing: !!device, deviceRegistered: !!device?.owner, browserPairing: !!device })
       }
       if (req.method === 'GET' && req.url === '/wecom/auth/status') {
         if (!checkingWecom) checkingWecom = wecomLoginState(authCommand).finally(() => { checkingWecom = null })
@@ -1606,7 +1705,7 @@ function createLocalCliServer(options = {}) {
         return res.end(bytes)
       }
       if (match[2] === '/stream') {
-        streams.add(res)
+        streams.set(res, bearer)
         res.once('close', () => streams.delete(res))
         return streamJob(job, res)
       }
@@ -1621,6 +1720,10 @@ function createLocalCliServer(options = {}) {
     }
   }
   function close() {
+    if (device?.pending) {
+      token = null
+      device.invalidate()
+    }
     auth.close()
     queue.close()
   }
@@ -1632,7 +1735,8 @@ function createLocalCliServer(options = {}) {
     listener.on('close', closeWhenStopped)
     listener.requestTimeout = 15000
   }
-  return { server, tlsServer, get token() { return token }, get deviceRegistered() { return !!device?.owner }, cwd, cli: command.file, close }
+  return { server, tlsServer, get token() { return device?.pending ? null : token },
+    get deviceRegistered() { return !!device?.owner && !device.pending }, cwd, cli: command.file, close }
 }
 
 // 登录项只启动这份经过本人安装的脚本。站点、工作目录及设备公钥均不写入启动参数。
@@ -1806,14 +1910,96 @@ function readInstallation(app) {
 const PORT_BUSY = '端口 8798 已占用，未停止现有进程。请关闭原服务窗口或注销系统后重新登录。如未配对，请再次执行本次命令。'
 const HTTPS_BUSY = '本机 HTTPS 端口 8797 已占用。请检查正在运行的本机服务，暂未启动新的 CLI。'
 
+function validateBinding(value, origin) {
+  const { origin: site, userId, publicKey, expiresAt, setupId } = value || {}
+  const expires = typeof expiresAt === 'string' ? Date.parse(expiresAt) : NaN
+  const now = Date.now()
+  if (site !== origin || !origin.startsWith('https://') ||
+      typeof userId !== 'string' || !userId || userId !== userId.trim() || userId.length > 512 ||
+      /[\x00-\x1f\x7f]/.test(userId) || !devicePublicKey(publicKey) ||
+      typeof setupId !== 'string' || !/^[a-f0-9]{64}$/.test(setupId) ||
+      !Number.isFinite(expires) || new Date(expires).toISOString() !== expiresAt ||
+      expires <= now || expires >= now + 11 * 60000) {
+    throw new Error('WCPD 返回的设备信息无效或已过期，请重新发起连接。')
+  }
+  // 白名单避免把服务端的其他字段（尤其是凭据）转交后台进程。
+  return { origin, userId, publicKey, expiresAt, setupId }
+}
+
+function readTicket(input) {
+  return new Promise((resolve, reject) => {
+    const invalid = new Error('请由安装 Skill 从标准输入传入一行有效的连接票据。')
+    if (!input || input.isTTY) return reject(invalid)
+    let line = ''
+    const timer = setTimeout(fail, 15000)
+    function done() {
+      clearTimeout(timer)
+      input.off('data', data).off('end', finish).off('error', fail)
+      input.pause()
+    }
+    function fail() { done(); reject(invalid) }
+    function finish() {
+      done()
+      if (!/^[A-Za-z0-9_-]{43}(?:\r?\n)?$/.test(line)) return reject(invalid)
+      resolve(line.slice(0, 43))
+    }
+    function data(bytes) {
+      if (line.length + bytes.length > 45) return fail()
+      line += bytes.toString('utf8')
+      if (line.includes('\n')) finish()
+    }
+    input.on('error', fail).on('end', finish).on('data', data)
+  })
+}
+
+async function redeemBinding(origin) {
+  if (process.env.NODE_TLS_REJECT_UNAUTHORIZED === '0' || !origin.startsWith('https://')) {
+    throw new Error('自动连接要求使用 HTTPS 并验证 WCPD 证书。')
+  }
+  const ticket = await readTicket(process.stdin)
+  let result
+  try {
+    const response = await fetch(origin + '/api/kb/cli-setup/redeem', {
+      method: 'POST', redirect: 'error', credentials: 'omit', cache: 'no-store',
+      signal: AbortSignal.timeout(15000), headers: { Origin: origin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ticket })
+    })
+    if (!response.ok || response.redirected) throw new Error()
+    result = await response.json()
+  } catch {
+    throw new Error('无法验证 WCPD 连接请求。请检查站点和证书，票据失效时请重新发起连接。')
+  }
+  // 普通设备恢复、其他标签页或另一轮安装不能替本轮浏览器确认。
+  const setupId = crypto.createHash('sha256').update(ticket).digest('hex')
+  return validateBinding({ ...result, setupId }, origin)
+}
+
+async function connectInstallation(app, installed, values) {
+  if (!values.origin || Object.keys(values).some(k => !['connect', 'origin', 'cli', 'cwd', 'https'].includes(k))) {
+    throw new Error('--connect 仅可与 --origin、--cli、--cwd 和 --https 一起使用。')
+  }
+  const origin = parseOrigin(values.origin)
+  if (installed && installed.origin !== origin) throw new Error('本机已配置其他 WCPD 站点，未更改原配置。')
+  const cwd = path.resolve(process.cwd(), values.cwd || installed?.cwd || path.join(os.homedir(), 'WCPD'))
+  if (installed && fs.realpathSync.native(cwd) !== installed.cwd) throw new Error('工作目录与已有安装不符，未更改原配置。')
+  if (values.cwd && !fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) throw new Error('工作目录不存在。')
+  const command = cliCommand(values.cli || installed?.cli || process.env.WCPD_CLI_BIN)
+  if (command.liteBundle) throw new Error('请先通过安装 Skill 安装完整 CLI。')
+  // 只有安装进程接触票据。后台进程只接收已经核验的站点、账号和浏览器公钥。
+  const binding = await redeemBinding(origin)
+  launchInstalled(app, { binding, cwd, cli: command.file, https: !!(values.https || installed?.https) })
+}
+
 // 安装窗口只接收本机服务的状态和首次配对码。临时配对保留 IPC，关窗后同步停止。
-function launchInstalled(app) {
-  const child = spawn(process.execPath, [app.script, '--install-run'], {
-    cwd: app.root, detached: true, windowsHide: true, shell: false, stdio: ['ignore', 'ignore', 'ignore', 'ipc']
+function launchInstalled(app, connection) {
+  const args = connection ? [__filename, '--install-run', '--wait-device'] : [app.script, '--install-run']
+  const child = spawn(process.execPath, args, {
+    cwd: connection ? os.homedir() : app.root, detached: true, windowsHide: true, shell: false,
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc']
   })
   let finished = false
   let pairing = false
-  const timer = setTimeout(() => finish('本机服务启动超时。请检查配置后重试。'), 30000)
+  let timer = setTimeout(() => finish('本机服务启动超时。请检查配置后重试。'), 30000)
   function finish(error) {
     if (finished) return
     finished = true
@@ -1831,6 +2017,21 @@ function launchInstalled(app) {
     if (message?.state === 'busy') return finish(PORT_BUSY)
     if (message?.state === 'https-busy') return finish(HTTPS_BUSY)
     if (message?.state === 'failed') return finish('本机服务无法启动，请检查 CLI、工作目录和本机端口。')
+    if (connection) {
+      if (message?.state === 'conflict') return finish('已有其他设备绑定或安装配置，未自动替换。请检查原配对。')
+      if (message?.state === 'expired') return finish('等待 WCPD 浏览器确认超时，请重新发起连接。')
+      if (message?.state === 'waiting' && !pairing) {
+        pairing = true
+        clearTimeout(timer)
+        timer = setTimeout(() => finish('等待 WCPD 浏览器确认超时，请重新发起连接。'),
+          Date.parse(connection.binding.expiresAt) - Date.now())
+        console.log('正在等待发起连接的 WCPD 浏览器验证，请保留原页面。')
+        if (connection.https) {
+          try { localHttpsIdentity(app, true) } catch { finish('无法核对本机 HTTPS 证书。') }
+        }
+      }
+      return
+    }
     if (message?.state !== 'pair' || pairing || !/^[A-Za-z0-9_-]{32}$/.test(message.token)) return
     clearTimeout(timer)
     pairing = true
@@ -1840,12 +2041,14 @@ function launchInstalled(app) {
   })
   child.once('error', () => finish('脚本已安装，但无法启动后台服务。请检查 Node.js 和工作目录。'))
   child.once('exit', () => finish('本机服务已退出，请确认设备配对和 CLI 配置。'))
+  if (connection) child.send(connection, err => { if (err) finish('无法传递本机连接请求。') })
 }
 
 function main() {
   const { values } = parseArgs({ options: {
     origin: { type: 'string' }, cli: { type: 'string' }, cwd: { type: 'string' },
     install: { type: 'boolean' }, uninstall: { type: 'boolean' }, startup: { type: 'boolean' }, 'install-run': { type: 'boolean' },
+    connect: { type: 'boolean' }, 'wait-device': { type: 'boolean' },
     'reset-device': { type: 'boolean' }, https: { type: 'boolean' },
     concurrency: { type: 'string' }, help: { type: 'boolean' }, login: { type: 'boolean' }, 'check-cli': { type: 'boolean' }
   } })
@@ -1854,6 +2057,7 @@ function main() {
     console.log('node wcpd-local-cli.cjs --check-cli [--cli 入口文件]  检查完整版 CLI 版本，成功时只输出入口绝对路径')
     console.log('node wcpd-local-cli.cjs --login [--cli 入口文件]  打开同一个 CLI 的交互界面，用于登录')
     console.log('--install --origin https://站点:8989 [--cwd "."] [--cli 入口文件]  安装或更新当前用户登录启动项，记住设备后可关闭窗口')
+    console.log('--connect --origin https://站点:8989 [--cwd "."] [--cli 入口文件]  由安装 Skill 从标准输入提供一次性票据，等待原浏览器自动配对')
     console.log('--https  macOS Safari 另启 https://127.0.0.1:8797，首次使用需在登录钥匙串信任本机 SSL 证书')
     console.log('--reset-device --origin https://站点:8989  清除该站点的设备配对并重新启动。更换工作目录时可与 --install 合用')
     console.log('--uninstall  移除本用户的登录项、安装脚本和当前安装站点的配对，保留工作文件')
@@ -1863,9 +2067,33 @@ function main() {
   const worker = values['install-run']
   const background = worker || values.startup
   if (worker && !process.connected) throw new Error('请通过 --install 进行首次安装。')
+  if (values['wait-device']) {
+    if (!worker || Object.keys(values).length !== 2) throw new Error('请通过 --connect 发起自动连接。')
+    // 没有父进程发来的授权信息时，不得回退到手动配对或已有启动配置。
+    const timer = setTimeout(() => process.disconnect(), 15000)
+    process.once('disconnect', () => clearTimeout(timer))
+    process.once('message', connection => {
+      clearTimeout(timer)
+      if (!process.connected) return
+      try {
+        const origin = parseOrigin(connection.binding.origin)
+        const binding = validateBinding(connection.binding, origin)
+        runService({ origin, cli: connection.cli, cwd: connection.cwd, https: connection.https, 'install-run': true }, binding)
+      } catch (err) {
+        process.send({ state: /绑定|配对|原配置/.test(err.message) ? 'conflict' : 'failed' }, () => {
+          if (process.connected) process.disconnect()
+        })
+      }
+    })
+    return
+  }
+  if (values.https && !MAC) throw new Error('--https 用于 macOS 上的 Safari。')
+  if (values.connect) {
+    const app = installPaths()
+    return connectInstallation(app, readInstallation(app), values)
+  }
   if ((background || values.uninstall) && Object.keys(values).length !== 1 ||
       values.login && (values.install || reset || values.https)) throw new Error('启动、登录和卸载命令请分别执行。')
-  if (values.https && !MAC) throw new Error('--https 用于 macOS 上的 Safari。')
   if ((values.install || reset) && !values.origin) throw new Error('安装或重置设备时请明确指定 --origin。')
   if ((values.install || reset) && !process.stdout.isTTY) throw new Error('请在本人可见的独立终端执行，不要重定向输出或记录配对码。')
   if (values['check-cli'] || values.login) {
@@ -1896,6 +2124,13 @@ function main() {
     process.exitCode = result.status ?? 1
     return
   }
+  runService(values)
+}
+
+function runService(values, binding) {
+  const reset = values['reset-device']
+  const worker = values['install-run']
+  const background = worker || values.startup
   const app = installPaths()
   const installed = values.install || values.uninstall || background || reset || __filename === app.script
     ? readInstallation(app) : undefined
@@ -1909,9 +2144,12 @@ function main() {
     console.log('已卸载当前用户的 WCPD 本机 CLI，工作文件已保留。正在运行的服务会在关闭窗口或注销系统后退出。')
     return
   }
-  if (background && !installed) return
-  const site = background ? installed.origin : values.origin || process.env.WCPD_CLI_ORIGIN
+  if (background && !binding && !installed) return
+  const site = background && !binding ? installed.origin : values.origin || process.env.WCPD_CLI_ORIGIN
   const origin = site ? parseOrigin(site) : ''
+  if (binding && installed && (installed.origin !== origin || installed.cwd !== fs.realpathSync.native(values.cwd))) {
+    throw new Error('工作目录或站点与已有安装不符，未更改原配置。')
+  }
   const saved = installed?.origin === origin ? installed : undefined
   const enableHttps = MAC && (values.https === true || saved?.https === true)
   let cwd = values.cwd || saved?.cwd
@@ -1919,11 +2157,11 @@ function main() {
     cwd = path.join(os.homedir(), 'WCPD')
     fs.mkdirSync(cwd, { recursive: true, mode: 0o700 })
   }
+  if (binding && cwd === path.join(os.homedir(), 'WCPD')) fs.mkdirSync(cwd, { recursive: true, mode: 0o700 })
   cwd = fs.realpathSync.native(path.resolve(process.cwd(), cwd || '.'))
   const cli = values.cli || (background ? null : process.env.WCPD_CLI_BIN) ||
     (saved?.cli && fileExists(saved.cli) ? saved.cli : undefined)
   const concurrency = Number(values.concurrency ?? saved?.concurrency ?? 2)
-  const tls = enableHttps ? localHttpsIdentity(app, !background) : undefined
   let deviceFile
   if (origin) {
     privateDirectory(app.root)
@@ -1932,10 +2170,15 @@ function main() {
     if (reset) fs.rmSync(deviceFile, { force: true })
     if (values.startup && !fileExists(deviceFile)) return
   }
+  const tls = enableHttps ? localHttpsIdentity(app, !background || !!binding) : undefined
+  const scriptBytes = (values.install || binding) ? fs.readFileSync(__filename) : undefined
+  let waitTimer, waiting = false
   const signal = (state, token) => {
     if (worker && process.connected) process.send({ state, token }, () => {})
   }
   function shutdown() {
+    clearTimeout(waitTimer)
+    waiting = false
     local.close()
     for (const listener of [local.server, local.tlsServer]) {
       if (!listener?.listening) continue
@@ -1943,15 +2186,31 @@ function main() {
       listener.closeAllConnections()
     }
   }
-  const local = createLocalCliServer({ origin, cwd, cli, concurrency, deviceFile, tls,
-    onDeviceForgotten: shutdown, onDeviceRegistered: () => signal('ready') })
-  if (values.startup && !local.deviceRegistered) return local.close()
-  if (values.install) {
-    local.close()
-    savePrivateFile(app.script, fs.readFileSync(__filename))
+  function install() {
+    if (binding && (!waiting || !process.connected || JSON.stringify(readInstallation(app)) !== JSON.stringify(installed))) {
+      throw new Error('安装配置或连接状态已变化，未更改原配置。')
+    }
+    savePrivateFile(app.script, scriptBytes)
     savePrivateFile(app.config, JSON.stringify({ name: 'WCPD Local CLI', node: process.execPath, origin,
       cwd: local.cwd, cli: local.cli, concurrency, ...(enableHttps ? { https: true } : {}) }))
     loginItem(app)
+  }
+  const local = createLocalCliServer({ origin, cwd, cli, concurrency, deviceFile, tls, binding,
+    finishInstall: binding ? () => {
+      try { install() } catch (err) {
+        signal('failed')
+        throw err
+      }
+    } : undefined, onDeviceForgotten: shutdown,
+    onDeviceRegistered() {
+      clearTimeout(waitTimer)
+      waiting = false
+      signal('ready')
+    } })
+  if (values.startup && !local.deviceRegistered) return local.close()
+  if (values.install) {
+    local.close()
+    install()
     console.log('已安装当前用户的 WCPD Local CLI，配对后下次登录系统将自动在后台启动。')
     console.log('允许的站点', origin)
     console.log('工作目录', local.cwd)
@@ -1969,7 +2228,15 @@ function main() {
   }
   function ready() {
     if (worker) {
-      if (local.deviceRegistered) signal('ready')
+      if (binding) {
+        if (!process.connected) return shutdown()
+        waiting = true
+        waitTimer = setTimeout(() => {
+          signal('expired')
+          shutdown()
+        }, Date.parse(binding.expiresAt) - Date.now())
+        signal('waiting')
+      } else if (local.deviceRegistered) signal('ready')
       else if (process.connected) signal('pair', local.token)
       else shutdown()
       return
@@ -1979,7 +2246,7 @@ function main() {
     console.log('允许的站点', origin || '仅允许 localhost 或 127.0.0.1 开发站点')
     console.log('工作目录', local.cwd)
     console.log('CLI 入口', local.cli)
-    if (local.deviceRegistered) console.log('本机已配对，可直接使用。')
+    if (local.deviceRegistered) console.log('本机已配对。添加浏览器时，请在已连接的浏览器打开 CLI 面板，点击「显示配对码」。')
     else {
       console.log('配对码', local.token)
       console.log('请仅在自己的 WCPD 页面输入配对码。')
@@ -1993,17 +2260,19 @@ function main() {
     local.tlsServer.listen(HTTPS_PORT, HOST, ready)
   })
   if (worker) process.once('disconnect', () => {
-    if (!local.deviceRegistered && local.server.listening) shutdown()
+    if (!local.deviceRegistered) shutdown()
   })
   process.once('SIGINT', shutdown)
   process.once('SIGTERM', shutdown)
 }
 
 function start() {
-  try { main() } catch (err) {
-    if (!process.argv.includes('--startup')) console.error(err.message)
+  function fail(err) {
+    if (!process.argv.includes('--startup')) console.error(process.argv.includes('--connect') &&
+      String(err.code).startsWith('ERR_PARSE_ARGS') ? '请从标准输入提供连接票据，不要放在命令行。' : err.message)
     process.exitCode = 1
   }
+  try { return main()?.catch(fail) } catch (err) { fail(err) }
 }
 module.exports = { createLocalCliServer, start }
 if (require.main === module) start()

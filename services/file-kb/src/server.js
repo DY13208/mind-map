@@ -124,6 +124,16 @@ function createHandler(deps) {
       if (kind === 'json' && !ct.includes('application/json')) {
         return send(res, 415, { error: 'unsupported media type', code: 'unsupported_media' })
       }
+      // Only the local helper redeems without a browser cookie. Keep the normal
+      // origin and media checks above, and never fall through to other routes.
+      if (method === 'POST' && req.url === '/api/kb/cli-setup/redeem') {
+        try {
+          if (deps.api && await deps.api(req, res, null, pathname, method, new URL(req.url, 'http://localhost'))) return
+          return send(res, 404, { code: 'not_found' })
+        } catch (_) {
+          return send(res, 503, { code: 'cli_setup_unavailable' })
+        }
+      }
     }
     try {
       const fresh = config.authCacheTtlMs <= 0 || !['GET', 'HEAD', 'OPTIONS'].includes(method)

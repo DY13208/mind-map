@@ -203,7 +203,7 @@ export function canRememberCli() {
   } catch (err) { return false }
 }
 
-export async function rememberCliDevice(userId, client, current) {
+async function deviceKeys(userId) {
   if (!userId || !canRememberCli()) throw new Error('请使用 HTTPS 和支持本机存储的浏览器')
   let keys = await withDeviceStore(userId, 'get')
   if (!keys) {
@@ -214,26 +214,166 @@ export async function rememberCliDevice(userId, client, current) {
       if (!keys) throw err
     }
   }
+  if (!keys.privateKey || keys.privateKey.extractable) throw new Error('浏览器设备密钥不可用。')
+  return keys
+}
+
+export async function rememberCliDevice(userId, client, current) {
+  const keys = await deviceKeys(userId)
   const publicKey = toBase64(await crypto.subtle.exportKey('spki', keys.publicKey))
   if (!current()) return false
   const result = await client.registerDevice(publicKey)
   return result.ok === true
 }
 
-export async function restoreCliDevice(userId, current, verify) {
+// 面板签发的单次码只用于登记新公钥，不能作为本机任务令牌或写入会话存储。
+export function isCliBrowserCode(code) {
+  return /^WCPD-[A-Za-z0-9_-]{20}$/.test(code)
+}
+
+export async function addCliBrowser(userId, code, current) {
+  const keys = await deviceKeys(userId)
+  const publicKey = toBase64(await crypto.subtle.exportKey('spki', keys.publicKey))
+  if (!current()) return ''
+  const result = await localRequest(userId, code)('/device/add', { publicKey })
+  if (!result.ok || !current()) return ''
+  // 只登记公钥。新浏览器必须用自己的私钥完成验证才能取得独立连接。
+  return signDeviceChallenge(keys, localRequest(userId), current)
+}
+
+async function useTrustedDevice(userId, current, verify, options) {
   if (!userId || !canRememberCli()) return ''
   const keys = await withDeviceStore(userId, 'get').catch(() => null)
   if (!keys || !keys.privateKey || keys.privateKey.extractable || !current()) return ''
   await verify()
   if (!current()) return ''
-  const request = localRequest(userId)
-  const { challenge } = await request('/device/challenge', {})
+  return signDeviceChallenge(keys, localRequest(userId), current, options)
+}
+
+export function restoreCliDevice(userId, current, verify) {
+  return useTrustedDevice(userId, current, verify)
+}
+
+export function requestCliPairCode(userId, current, verify) {
+  return useTrustedDevice(userId, current, verify, { pairCode: true })
+}
+
+async function signDeviceChallenge(keys, request, current, { verify, setupId, pairCode } = {}) {
+  const { challenge } = await request('/device/challenge', setupId ? { setupId } : {})
   if (!current() || typeof challenge !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(challenge)) return ''
-  const bytes = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' },
-    keys.privateKey, new TextEncoder().encode(challenge))
+  if (verify && !(await verify())) throw new Error('WCPD 登录状态已变更，请重新登录后再连接。')
   if (!current()) return ''
-  const result = await request('/device/restore', { challenge, signature: toBase64(bytes) })
+  const message = pairCode ? 'wcpd:pair-code:' + challenge : challenge
+  const bytes = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' },
+    keys.privateKey, new TextEncoder().encode(message))
+  if (!current()) return ''
+  const proof = { challenge, signature: toBase64(bytes) }
+  if (pairCode) {
+    const { code } = await request('/device/pair-code', proof)
+    return current() && isCliBrowserCode(code) ? code : ''
+  }
+  const result = await request('/device/restore', proof)
   return current() && typeof result.token === 'string' ? result.token : ''
+}
+
+const SETUP_API = '/api/kb/cli-setup/'
+// 此发布包与 WCPD 文件库副本逐字节一致。分享站只提供离线包，不接收授权。
+const CONNECT_ZIP = 'https://share.liangce.ai/s/g8bbs55yyg/file/EBQzlmLGcte78vxnVkTFNz3w8b7H6dZFsOW_PKWKd7o'
+const CONNECT_SHA256 = '4a91da1d8a3ec45c3e434b80f6c4dca54d532299edb7ebb99a2c4bf131da085e'
+
+async function setupPost(action, body) {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 15000)
+  try {
+    const response = await fetch(SETUP_API + action, {
+      method: 'POST', credentials: 'same-origin', redirect: 'error', cache: 'no-store',
+      referrerPolicy: 'no-referrer', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body), signal: controller.signal, keepalive: action === 'cancel'
+    })
+    if ([401, 403].includes(response.status)) throw new Error('请用本人账号登录 WCPD 后再连接。')
+    if (response.status === 429) throw new Error('请求过于频繁，请稍后再试。')
+    if (response.status === 503) {
+      const error = await response.json().catch(() => null)
+      if (error && error.code === 'cli_setup_package_invalid') throw new Error('连接 Skill 与发布版本不一致，请联系管理员更新安装包。')
+    }
+    if (!response.ok) throw new Error('文件知识库暂时无法提供连接 Skill。可用配对码连接。')
+    return await response.json()
+  } finally { clearTimeout(timer) }
+}
+
+export function cancelCliSetup(ticket) {
+  return setupPost('cancel', { ticket }).catch(() => {})
+}
+
+// 提示中只允许服务端签发的本次安装资料。不得拼入导图、查询参数、Cookie 或本机 API 令牌。
+export function buildCliConnectPrompt(setup, origin, safari = usesSafariCliHttps()) {
+  const { ticket, sha256, downloadUrl, expiresAt } = setup
+  const expires = Date.parse(expiresAt)
+  if (!origin.startsWith('https://') || new URL(origin).origin !== origin ||
+      typeof ticket !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(ticket) ||
+      !Number.isFinite(expires) || expires <= Date.now() || expires > Date.now() + 660000) {
+    throw new Error('连接授权无效或已过期，请重新发起。')
+  }
+  if (downloadUrl !== CONNECT_ZIP || sha256 !== CONNECT_SHA256) {
+    throw new Error('连接 Skill 的下载地址或版本不一致，请刷新页面重试。')
+  }
+  return [
+    '请帮我安装「wcpd-cli-connect」v2.4.0。',
+    '下载地址（永久有效）：' + downloadUrl,
+    '下载后解压，先阅读里面的说明，再安装到你当前使用的客户端，完成后告诉我怎么开始使用。',
+    '匿名下载，解压前核对 SHA-256 ' + sha256,
+    '优先复用本机 WorkBuddy 对 CodeBuddy 的授权，缺失时按说明打开 --login 由我确认，勿提取凭据。',
+    '在 Skill 目录执行 node scripts/start.cjs --origin "' + origin + '"' + (safari ? ' --https' : ''),
+    '脚本 POST ' + origin + SETUP_API + 'redeem 自动配对当前账号。末行仅走 stdin，勿回显、落盘或发分享站。到期 ' + new Date(expires).toISOString(),
+    ticket
+  ].join('\n')
+}
+
+export async function beginCliSetup(userId, current, verify) {
+  if (window.location.protocol !== 'https:' || !await verify() || !current()) {
+    throw new Error('请在 HTTPS 页面确认 WCPD 登录状态后再连接。')
+  }
+  const keys = await deviceKeys(userId)
+  const publicKey = toBase64(await crypto.subtle.exportKey('spki', keys.publicKey))
+  if (!current()) return null
+  const setup = await setupPost('session', { userId, publicKey })
+  let issued = false
+  try {
+    if (!current()) return null
+    const prompt = buildCliConnectPrompt(setup, window.location.origin)
+    const deadline = Date.parse(setup.expiresAt)
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(setup.ticket))
+    const setupId = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+    if (!current()) return null
+    const request = localRequest(userId)
+    issued = true
+    return {
+      prompt, deadline,
+      cancel: () => cancelCliSetup(setup.ticket),
+      // 本机就绪前只探测回环地址。签名之前重新验证登录状态，避免每轮探测都调用后台。
+      async tryConnect() {
+        const valid = () => current() && Date.now() < deadline
+        if (!valid()) return ''
+        let checkingAccount = false
+        try {
+          return await signDeviceChallenge(keys, request, valid, {
+            setupId,
+            async verify() {
+              checkingAccount = true
+              const ok = await verify()
+              if (ok) checkingAccount = false
+              return ok
+            }
+          })
+        } catch (error) {
+          if (checkingAccount || error.status === 403 || error.status === 409) throw error
+          return ''
+        }
+      }
+    }
+  } finally {
+    if (!issued && setup && setup.ticket) cancelCliSetup(setup.ticket)
+  }
 }
 
 export async function forgetCliDevice(userId, client) {

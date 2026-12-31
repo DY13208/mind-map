@@ -117,7 +117,7 @@ function sandbox(t, platform = 'win32') {
 test('Windows finds full CLI without PATH and keeps the checked path for login and startup', t => {
   const { run, home, config } = sandbox(t)
   const missing = run(['--check-cli'])
-  assert.match(missing.log.join(''), /找不到 codebuddy.*复制 WorkBuddy 配置指令/)
+  assert.match(missing.log.join(''), /找不到 codebuddy.*完整 CLI/)
   assert.equal(missing.proc.exitCode, 1)
   assert.equal(missing.commands.length, 0)
   for (const folder of ['Roaming/npm', 'Local/WCPD/tools']) {

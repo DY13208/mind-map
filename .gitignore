@@ -241,4 +241,10 @@ output/*.py
 !/web/tests/workbuddy-cli-resume.test.cjs
 !/web/tests/workbuddy-cli-safari.test.cjs
 !/web/tests/wcpd-cli-https.test.cjs
+!/web/tests/wcpd-cli-connect.test.cjs
+!/web/tests/wcpd-cli-prepare.test.cjs
+!/web/tests/workbuddy-cli-connect.test.cjs
+!/web/scripts/cli-skill/SKILL.md
+!/web/scripts/cli-skill/runtime/package-lock.json
+!/web/scripts/testCliConnect.browser.cjs
 !/docs/workbuddy-cli.md

@@ -3,3 +3,5 @@
 Dockerfile text eol=lf
 Dockerfile.* text eol=lf
 docker-entrypoint.sh text eol=lf
+# The Skill verifies these vendor manifests byte for byte before npm ci.
+web/scripts/cli-skill/runtime/*.json -text whitespace=cr-at-eol
