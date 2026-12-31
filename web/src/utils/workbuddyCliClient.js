@@ -1,5 +1,6 @@
 // 仅访问当前浏览器所在电脑。禁止重定向，凭据不会发往站点后端或局域网机器。
 const BASE = 'http://127.0.0.1:8798'
+const SAFARI_BASE = 'https://127.0.0.1:8797'
 const KEY = 'wcpd:local-cli:'
 
 // 只允许显式配置的局域网 HTTPS 地址，不把站点的其他服务地址当成 CLI 来源。
@@ -14,7 +15,7 @@ export function cliLanOrigin(value) {
   }
 }
 
-// 系统只用于生成指令。浏览器可能把 Apple 芯片的 Mac 也报告为 MacIntel。
+// 浏览器可能把 Apple 芯片的 Mac 也报告为 MacIntel。
 export function detectCliPlatform(browser) {
   const { userAgentData, userAgent = '', platform = '', maxTouchPoints = 0 } = browser || {}
   const hint = userAgentData && userAgentData.platform
@@ -26,6 +27,14 @@ export function detectCliPlatform(browser) {
     if (/Linux/i.test(value)) return 'linux'
   }
   return ''
+}
+
+// macOS Safari 会拦截 HTTPS 页面向 HTTP 回环地址发起的请求。
+// Chromium 的 UA 也包含 Safari，必须排除，避免已有用户需要额外安装证书。
+export function usesSafariCliHttps(browser = typeof navigator === 'undefined' ? null : navigator) {
+  if (detectCliPlatform(browser) !== 'macos') return false
+  const ua = browser.userAgent || ''
+  return /\bSafari\//i.test(ua) && !/\b(?:Chrome|Chromium|CriOS|Firefox|FxiOS|Edg|OPR|Vivaldi)\//i.test(ua)
 }
 
 export const cliSetupSystems = {
@@ -76,9 +85,10 @@ function downloadInstructions(origin, pathname, tlsHost, curl) {
 }
 
 // 只拼接站点和公开资源地址，不传入账号、任务、配对码或页面查询参数。
-export function buildCliSetupPrompt(pageUrl, scriptUrl, sha256, { lanOrigin, tlsHost, useCurrent, platform = 'windows' } = {}) {
+export function buildCliSetupPrompt(pageUrl, scriptUrl, sha256, { lanOrigin, tlsHost, useCurrent, platform = 'windows', safari = usesSafariCliHttps() } = {}) {
   if (!Object.prototype.hasOwnProperty.call(cliSetupSystems, platform)) return ''
   const system = cliSetupSystems[platform]
+  const secure = platform === 'macos' && safari
   const page = new URL(pageUrl)
   const lan = cliLanOrigin(lanOrigin)
   const local = /^(?:127\.0\.0\.1|localhost|\[::1\])$/.test(page.hostname)
@@ -91,7 +101,7 @@ export function buildCliSetupPrompt(pageUrl, scriptUrl, sha256, { lanOrigin, tls
   return [
     '请在我的 ' + system.name + ' 电脑上安装 WCPD 本机 CLI，允许通过' + system.startup + '自动启动。只连接我登录 WCPD 的站点 ' + origin + ' 。如本机系统不符，请先提醒我在 WCPD 切换安装系统并重新复制。',
     '1. 使用当前系统用户、本人 WorkBuddy、自己的企微连接器和可信项目目录，沿用个人和项目的 CODEBUDDY.md。目录不明确时先问我。不要改写记忆、导出对话、复制任何人的机器人凭据或更改权限策略。',
-    '2. 检查 127.0.0.1:8798。如果服务已在运行，不要终止进程或重复启动。先让我在 WCPD 的「运行」旁点击下拉箭头尝试连接。旧版本需要升级时，等任务结束并由我停止原进程后再安装。端口空闲时检查 Node.js 20+ 和 npm。' + system.node,
+    '2. 检查 127.0.0.1:8798' + (secure ? ' 和 127.0.0.1:8797。Safari 需要 HTTPS，仅有 8798 时需升级本机服务' : '') + '。如果服务已在运行，不要终止进程或重复启动。先让我在 WCPD 的「运行」旁点击下拉箭头尝试连接。旧版本需要升级时，等任务结束并由我停止原进程后再安装。端口空闲时检查 Node.js 20+ 和 npm。' + system.node,
     '3. ' + source + ' 在下载目录执行 ' + system.hash + ' 核对 SHA-256，只有完全匹配才可运行。下文的 wcpd-local-cli.cjs 都换成刚校验的脚本绝对路径。\n' + sha256,
     '4. 先执行 node "wcpd-local-cli.cjs" --check-cli。它用 --version 验证完整版 CLI，成功只输出入口绝对路径。成功就复用，跳到第 5 步。仅安装 WorkBuddy 桌面版可能无法独立登录。',
     '若提示「找不到 codebuddy」、仅有桌面精简版或版本检查失败，请你先修复，不要直接重试登录。' + system.find,
@@ -99,8 +109,11 @@ export function buildCliSetupPrompt(pageUrl, scriptUrl, sha256, { lanOrigin, tls
     '没有可用的完整 CLI 时，按 https://www.workbuddy.ai/docs/zh/cli/installation 补装官方包。' + system.install + '补装后用上面的 --check-cli --cli 命令复查。仍未通过就停止并说明失败原因，不要让我自己找路径或反复运行失败的命令。',
     '5. 以下两条命令的“入口绝对路径”都替换为上一步验证通过的同一真实路径，保留双引号。打开仅我可见的独立' + system.terminal + '窗口，切换到可信工作目录，不捕获输出。需要登录才执行第一条，等我本人登录并退出 CLI 后再执行第二条。保留首次启动窗口。无法开独立终端时给我替换好路径的可执行命令。',
     'node "wcpd-local-cli.cjs" --login --cli "入口绝对路径"',
-    'node "wcpd-local-cli.cjs" --install --origin "' + origin + '" --cwd "." --cli "入口绝对路径"',
-    '6. 用带 Origin: ' + origin + ' 的无凭据 OPTIONS 请求检查 ' + BASE + '/health，确认返回 204 且允许该站点。不要提交测试任务。首次连接提醒我用本人的企业微信登录 WCPD，在「运行」里勾选「记住这台电脑」并自己输入终端配对码。等窗口提示已配对并在后台运行后即可关闭。不要读取、记录、复制或发回配对码、二维码、密码和密钥。',
+    'node "wcpd-local-cli.cjs" --install --origin "' + origin + '" --cwd "." --cli "入口绝对路径"' + (secure ? ' --https' : ''),
+    ...(secure ? [
+      'Safari 首次使用或换证时，请提醒我将 ~/Library/Application Support/WCPD/local-cli/https/127.0.0.1.crt 导入「钥匙串访问」的「登录」钥匙串。我本人会核对终端显示的 SHA-256 指纹，双击证书展开「信任」，仅将 SSL 设为「始终信任」。不要替我更改系统信任、读取或传输 server.key，也不要跳过证书校验。等待我完成后再检查连接。'
+    ] : []),
+    '6. 用带 Origin: ' + origin + ' 的无凭据 OPTIONS 请求检查 ' + (secure ? SAFARI_BASE : BASE) + '/health，确认返回 204 且允许该站点。不要提交测试任务。首次连接提醒我用本人的企业微信登录 WCPD，在「运行」里勾选「记住这台电脑」并自己输入终端配对码。等窗口提示已配对并在后台运行后即可关闭。不要读取、记录、复制或发回配对码、二维码、密码和密钥。',
     '7. 复用本机 WorkBuddy 的企业微信连接器。找不到命令时先检查 WorkBuddy 自带的连接器目录，确实未安装时引导我在 WorkBuddy 中添加企业微信连接器。仅用 wecom-cli auth show --status 检查状态。authorized 直接复用，切勿重复初始化或换绑。unauthorized 才提醒我在 WCPD 面板中用自己的企业微信扫码。状态未知时请先刷新面板状态，切勿自行重置。WCPD 登录与机器人授权分开，单份文档没有权限请检查文档共享。'
   ].join('\n')
 }
@@ -231,10 +244,13 @@ export async function forgetCliDevice(userId, client) {
 }
 
 function localRequest(userId, token) {
+  // 同一连接的设备恢复、任务、实时进度与报告下载固定使用同一个入口，不降级或重发。
+  const base = usesSafariCliHttps() ? SAFARI_BASE : BASE
   return async function request(path, body, controller = new AbortController(), { onSnapshot, report } = {}) {
     const timeout = setTimeout(() => controller.abort(), report ? 60000 : 10000)
+    let res
     try {
-      const res = await fetch(BASE + path, {
+      res = await fetch(base + path, {
         method: body ? 'POST' : 'GET',
         credentials: 'omit',
         redirect: 'error',
@@ -266,7 +282,12 @@ function localRequest(userId, token) {
       }
       return data
     } catch (err) {
-      if (err.status || onSnapshot) throw err
+      if (err.status) throw err
+      if (!res && base === SAFARI_BASE && !controller.signal.aborted) {
+        throw new Error('Safari 无法连接本机 CLI。请确认已启动 ' + SAFARI_BASE +
+          '，并检查本机 HTTPS 证书是否受信任，Safari 是否允许该站点访问本地网络。')
+      }
+      if (onSnapshot) throw err
       if (report) throw new Error('读取本机报告失败，请检查 CLI 连接后重试挂载。')
       throw new Error('无法连接本机 CLI。请检查启动窗口、站点地址以及浏览器的本地网络访问权限。')
     } finally {

@@ -21,6 +21,10 @@
           </svg>
         </span>
         <strong>WorkBuddy CLI</strong>
+        <label v-if="pairing && deviceAvailable" class="cliRemember" title="下次自动连接，公共电脑请取消勾选">
+          <input v-model="remember" data-testid="cli-remember" type="checkbox" :disabled="busy">
+          记住这台电脑
+        </label>
         <button v-if="!pairing" type="button" class="cliIcon" title="收起" aria-label="收起运行面板"
           data-testid="cli-minimize" @click="minimized = true"><i class="el-icon-minus"></i></button>
         <button type="button" class="cliIcon" title="关闭面板，已提交的任务继续运行" aria-label="关闭运行面板"
@@ -28,79 +32,30 @@
       </header>
       <div class="cliBody">
         <form v-if="pairing" @submit.prevent="pair">
-          <strong>{{ pending ? '运行「' + pending.title + '」' : '连接本机 CLI' }}</strong>
-          <section class="cliSetup">
-            <div class="cliSystem">
-              <label for="cliSetupSystem"><strong>安装系统</strong></label>
-              <select id="cliSetupSystem" v-model="setupPlatform" data-testid="cli-setup-system">
-                <option disabled value="">选择电脑系统</option>
-                <option value="windows">Windows</option>
-                <option value="macos">macOS（苹果电脑）</option>
-                <option value="linux">Linux</option>
-              </select>
-            </div>
-            <p v-if="!setupSystem">请选择要安装的电脑系统。请在那台电脑的浏览器中配对。</p>
-            <p v-else>把指令发给本机 WorkBuddy，在可信项目中执行。{{ setupPlatform === 'macos' ? '支持 Apple 芯片和 Intel。' : '' }}它会检查并补装 CLI，设置登录自启动，沿用本机企微授权。</p>
-            <div v-if="lanOrigin" class="cliSite">
-              <template v-if="lanOrigin !== currentOrigin">
-                <label for="cliPairSite">配对站点</label>
-                <select id="cliPairSite" v-model="useCurrent" data-testid="cli-pair-site">
-                  <option :value="false">局域网 · {{ lanOrigin }}</option>
-                  <option :value="true">当前页面 · {{ currentOrigin }}</option>
-                </select>
-                <p v-if="!useCurrent">请在上述局域网站点完成配对。若要在本页配对，请先选择「当前页面」。</p>
-              </template>
-              <span v-else>局域网站点 · {{ lanOrigin }}</span>
-            </div>
-            <div class="cliSetupActions">
-              <button type="button" class="primary" data-testid="cli-copy-setup" :disabled="!setupSystem" @click="copySetup">
-                <i class="el-icon-document-copy" aria-hidden="true"></i> 复制 WorkBuddy 配置指令
-              </button>
-              <button type="button" class="inline" :disabled="!setupSystem" :aria-expanded="String(showSetup)" aria-controls="cliSetupText"
-                @click="showSetup = !showSetup">{{ showSetup ? '收起指令' : '查看指令' }}</button>
-            </div>
-            <textarea v-show="showSetup" id="cliSetupText" ref="setupText" :value="setupPrompt"
-              aria-label="WorkBuddy 配置指令" readonly spellcheck="false"></textarea>
-          </section>
-          <details v-if="setupSystem" class="cliManual">
-            <summary>手动配置与脚本下载</summary>
-            <ol>
-              <li>使用 Node.js 20 或更高版本，安装完整版 CodeBuddy CLI。<template v-if="setupPlatform === 'macos'">在 Mac 终端用 <code>uname -m</code> 检查架构，优先选择原生版本。</template></li>
-              <li><a :href="downloadUrl" download="wcpd-local-cli.cjs">下载本机服务脚本</a>，保存在下载目录。首次使用可先<button type="button" class="inline" @click="copy(loginCommand)">复制登录命令</button>，在终端登录后退出 CLI。</li>
-              <li>打开 {{ setupSystem.terminal }}，在可信工作目录执行下方命令。首次保留窗口直到提示已记住设备。只想临时运行可去掉 <code>--install</code> 并保留窗口。</li>
-            </ol>
-            <div class="cliCommand">
-              <code>{{ command }}</code>
-              <button type="button" @click="copy(command)">复制</button>
-            </div>
-          </details>
-          <label for="cliPairToken">输入终端显示的配对码</label>
-          <input id="cliPairToken" v-model.trim="token" type="password" autocomplete="off"
-            data-testid="cli-pair-token" placeholder="仅在这里填写，请勿发到聊天中" />
-          <label class="cliRemember">
-            <input v-model="remember" data-testid="cli-remember" type="checkbox" :disabled="!deviceAvailable || busy">
-            记住这台电脑
-          </label>
-          <p v-if="deviceAvailable">个人电脑可自动重连。公共电脑请取消勾选，保留终端，用完后关闭。</p>
-          <p v-else>当前浏览器只能临时配对。记住设备需要 HTTPS 和浏览器本地存储。</p>
-          <p v-if="pending && pending.autoAttach">仅发送当前 D 分支的要求与挂载资料。其他节点和历史任务默认不参与本次运行。</p>
-          <p v-else-if="pending">运行时，所选节点、上游结果和挂载资料会发给本机 CLI 使用的模型。</p>
-          <p>配对后，运行节点可读写文件、执行命令、发送企业微信消息和修改文档。沿用本机 WorkBuddy 的权限设置，部分操作会直接执行。需要确认时会在这里显示详情。</p>
-          <p v-if="pending && pending.autoAttach">本次 D 节点完成后会自动挂载一个附件，导图成员可见。</p>
-          <p v-if="error" role="alert">{{ error }}</p>
-          <p v-if="taskStorageError" role="status">浏览器未能保存任务编号，刷新前请保留此页面。</p>
-          <footer>
-            <button v-if="tasks.length" type="button" @click="closePanel">返回任务</button>
+          <template v-if="pending">
+            <strong>运行「{{ pending.title }}」</strong>
+            <p v-if="pending.autoAttach">仅发送当前 D 分支的要求和挂载资料。完成后自动挂载附件，导图成员可见。</p>
+            <p v-else>所选节点、上游结果和挂载资料将发给本机 CLI 使用的模型。</p>
+            <p>运行沿用本机 WorkBuddy 权限，可能直接执行命令、读写文件或发送企微消息。</p>
+          </template>
+          <div class="cliPairRow">
+            <input ref="pairToken" v-model.trim="token" type="password" autocomplete="off" :readonly="busy"
+              data-testid="cli-pair-token" aria-label="配对码" placeholder="输入配对码" />
             <button class="primary" type="submit" data-testid="cli-pair-submit" :disabled="!token || busy">
               {{ busy ? '正在连接…' : pending ? '配对并运行' : '配对' }}
             </button>
+          </div>
+          <p v-if="error" role="alert">{{ error }}</p>
+          <p v-if="taskStorageError" role="status">浏览器未能保存任务编号，刷新前请保留此页面。</p>
+          <footer v-if="tasks.length">
+            <button type="button" @click="closePanel">返回任务</button>
           </footer>
         </form>
         <template v-else>
           <p v-if="error" role="alert">{{ error }}</p>
           <div v-if="retryConnect" class="cliRetry">
             <button type="button" class="primary" :disabled="busy" @click="retryConnection">{{ pending ? '重新连接并运行' : '重新连接' }}</button>
-            <button type="button" class="inline" :disabled="busy" @click="beginPairing(pending)">查看配置</button>
+            <button type="button" class="inline" :disabled="busy" @click="beginPairing(pending)">重新配对</button>
           </div>
           <details v-if="htmlReport" class="cliOutputSettings" data-testid="cli-output-settings">
             <summary>
@@ -235,9 +190,9 @@
               <pre v-if="!activity || active.text" :key="active.key" ref="stream" class="cliStream" data-testid="cli-stream"
                 aria-label="运行输出" tabindex="0" @scroll="trackScroll">{{ active.text || progressHint }}<span
                   v-if="running(active)" class="cliCaret" aria-hidden="true"></span></pre>
-              <p v-if="active.legacy">本机服务仅返回最终结果。请<a :href="downloadUrl" download="wcpd-local-cli.cjs">下载新版脚本</a>并重启服务以启用实时输出。</p>
-              <p v-else-if="!active.workbuddy">旧版本机服务只能生成文字。请<a :href="downloadUrl" download="wcpd-local-cli.cjs">下载新版脚本</a>并重启服务以启用 WorkBuddy 工具。</p>
-              <p v-else-if="!active.interactions">请<a :href="downloadUrl" download="wcpd-local-cli.cjs">更新本机脚本</a>并重启，以查看执行记录和回答 CLI 提问。</p>
+              <p v-if="active.legacy">本机服务仅返回最终结果。可通过 Skill 更新本机 CLI 以启用实时输出。</p>
+              <p v-else-if="!active.workbuddy">本机服务仅支持生成文字。可通过 Skill 更新本机 CLI 以启用 WorkBuddy 工具。</p>
+              <p v-else-if="!active.interactions">可通过 Skill 更新本机 CLI，以查看执行记录和回答 CLI 提问。</p>
             </template>
             <footer>
               <button v-if="active.state === 'interrupted' && !retryConnect" type="button" :disabled="busy" @click="recheckTask(active)">重新查询</button>
@@ -290,7 +245,7 @@
 import { getCurrentUser, onAuthUserChange, verifyCliAccount } from '@/utils/auth'
 import { nodeAttachmentContentUrl } from '@/utils/nodeAttachmentApi'
 import {
-  buildCliSetupPrompt, cliLanOrigin, cliSetupSystems, detectCliPlatform, createCliClient, isCliToolOutput, loadPairing, savePairing,
+  createCliClient, isCliToolOutput, loadPairing, savePairing,
   canRememberCli, rememberCliDevice, restoreCliDevice, forgetCliDevice
 } from '@/utils/workbuddyCliClient'
 import { recentCliTasks, saveCliTask, forgetCliTasks, withCliAttachmentLock } from '@/utils/workbuddyCliTasks'
@@ -304,10 +259,6 @@ function currentId() {
 const OUTPUT_KEY = 'wcpd:cli-d-output:'
 const LATE_RECEIPT = 'wcpd:cli-late-receipt'
 const SILENCE_MS = 45000
-
-function preferCurrentSite() {
-  return !/^(127\.0\.0\.1|localhost|\[::1\])$/.test(window.location.hostname)
-}
 
 function resultFileName(title) {
   const now = new Date()
@@ -349,9 +300,8 @@ export default {
   },
   data() {
     return {
-      visible: false, pairing: false, showSetup: false, token: '', error: '', busy: false, cwd: '',
-      setupPlatform: detectCliPlatform(window.navigator),
-      useCurrent: preferCurrentSite(), minimized: false, streaming: false, workbuddy: false, interactions: false,
+      visible: false, pairing: false, token: '', error: '', busy: false, cwd: '',
+      minimized: false, streaming: false, workbuddy: false, interactions: false,
       deviceAvailable: canRememberCli(), remember: canRememberCli(), deviceTrusted: false, deviceNotice: '', retryConnect: false,
       canCheckWecom: false, wecomState: '',
       wecomQr: false, qrState: '', qrImage: '', reportFile: false,
@@ -440,24 +390,6 @@ export default {
       if (this.active.state === 'preparing') return '正在整理节点和挂载资料…'
       if (this.active.state === 'queued') return '正在排队，等待本机 CLI 空闲…'
       return '任务已提交，等待模型输出…'
-    },
-    setupSystem() { return cliSetupSystems[this.setupPlatform] },
-    currentOrigin() { return window.location.origin },
-    runtime() { return window.__MIND_MAP_RUNTIME__ || {} },
-    lanOrigin() { return cliLanOrigin(this.runtime.workbuddyCliLanOrigin) },
-    command() {
-      const origin = this.useCurrent ? this.currentOrigin : this.lanOrigin || this.currentOrigin
-      return 'node "$HOME/Downloads/wcpd-local-cli.cjs" --install --origin "' + origin + '" --cwd "."'
-    },
-    loginCommand() { return 'node "$HOME/Downloads/wcpd-local-cli.cjs" --login' },
-    downloadUrl() {
-      const root = window.externalPublicPath || process.env.BASE_URL || '/'
-      return root.replace(/\/?$/, '/') + 'tools/wcpd-local-cli.cjs'
-    },
-    setupPrompt() {
-      return buildCliSetupPrompt(window.location.href, this.downloadUrl, process.env.VUE_APP_WCPD_CLI_SHA256, {
-        platform: this.setupPlatform, lanOrigin: this.lanOrigin, tlsHost: this.runtime.workbuddyCliTlsHost, useCurrent: this.useCurrent
-      })
     },
     count() { return this.tasks.filter(this.running).length }
   },
@@ -595,7 +527,6 @@ export default {
       this.tasks = []
       this.selected = ''
       this.taskStorageError = false
-      this.useCurrent = preferCurrentSite()
       this.remember = this.deviceAvailable
       this.deviceTrusted = this.canCheckWecom = false
       this.retryConnect = false
@@ -664,10 +595,12 @@ export default {
       if (!this._client) this.wecomQr = false
       this.pending = request
       this.retryConnect = false
-      this.showSetup = false
       this.minimized = false
       this.pairing = this.visible = true
       this.token = this.error = ''
+      this.$nextTick(() => {
+        if (this.$refs.pairToken) this.$refs.pairToken.focus()
+      })
     },
     async pair() {
       if (this.token) await this.connect(this.token, this.pending)
@@ -840,7 +773,7 @@ export default {
         this.deviceTrusted = trusted
         this.deviceNotice = trusted || !this.remember ? '' : health.devicePairing
           ? '本次仅临时配对，请检查浏览器存储权限。'
-          : '本机使用旧版 CLI，仅临时配对。请复制新版配置指令完成升级。'
+          : '当前 CLI 仅支持临时配对。可通过 Skill 更新本机 CLI。'
         this.streaming = health.streaming === true
         this.workbuddy = health.workbuddy === true
         this.interactions = this.workbuddy && health.interactions === true
@@ -1176,20 +1109,6 @@ export default {
       this.rememberTask(task)
       delete task._file
     },
-    async copySetup() {
-      if (!this.setupPrompt) return
-      try {
-        await navigator.clipboard.writeText(this.setupPrompt)
-        this.$message.success('已复制 ' + this.setupSystem.name + ' 配置指令，请粘贴到 WorkBuddy 并发送')
-      } catch (err) {
-        this.showSetup = true
-        await this.$nextTick()
-        if (!this.$refs.setupText) return
-        this.$refs.setupText.focus()
-        this.$refs.setupText.select()
-        this.$message.info('浏览器未允许自动复制，请手动复制已选中的指令')
-      }
-    },
     async copy(value) {
       try {
         await navigator.clipboard.writeText(value)
@@ -1416,22 +1335,22 @@ export default {
     strong { overflow-wrap: anywhere; }
     a, button.inline { color: var(--cli-accent); text-decoration: underline; text-underline-offset: 3px; }
     button.inline { padding: 0; font: inherit; border: none; background: none; }
-    .cliSetup { background: var(--cli-field); border-radius: 9px; padding: 14px 16px; margin-top: 12px; }
-    .cliSystem { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
-    .cliSystem select { width: auto; min-width: 0; max-width: 72%; margin: 0; padding: 5px 8px; font-size: 13px; }
-    .cliSetup p { margin: 4px 0 12px; }
-    .cliSite { margin-bottom: 12px; font-size: 13px; overflow-wrap: anywhere; }
-    .cliSite select { margin-top: 3px; font-size: 13px; }
-    .cliSetupActions { display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; font-size: 13px; }
-    .cliSetup textarea { margin-top: 12px; font-size: 13px; height: 22vh; }
-    .cliManual { margin: 12px 0 16px; padding-bottom: 12px; border-bottom: 1px solid var(--cli-line); }
-    .cliManual summary { display: list-item; cursor: pointer; color: var(--cli-muted); font-size: 13px; }
     .cliRemember {
-      display: flex; align-items: center; gap: 8px; margin-top: 12px; cursor: pointer;
-      input { width: 16px; height: 16px; padding: 0; margin: 0; accent-color: var(--cli-accent); }
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--cli-muted);
+      font-size: 12px;
+      cursor: pointer;
+      input { width: 14px; height: 14px; padding: 0; margin: 0; accent-color: var(--cli-accent); }
     }
-    .cliRemember + p, .cliTrusted { margin-top: 4px; font-size: 12px; }
-    .cliTrusted { color: var(--cli-accent); }
+    .cliPairRow {
+      display: flex;
+      gap: 10px;
+      input { flex: 1; min-width: 0; margin: 0; }
+      button { padding: 8px 16px; }
+    }
+    .cliTrusted { margin-top: 4px; font-size: 12px; color: var(--cli-accent); }
     .cliRetry { display: flex; align-items: center; gap: 16px; margin-bottom: 12px; }
     .cliOutputSettings {
       margin: -4px 0 13px;
@@ -1457,7 +1376,7 @@ export default {
       p { margin: 2px 0 0; font-size: 12px; }
       a { white-space: nowrap; font-size: 13px; }
     }
-    footer, header, .cliState, .cliCommand, .cliConnection { display: flex; align-items: center; gap: 9px; }
+    footer, header, .cliState, .cliConnection { display: flex; align-items: center; gap: 9px; }
     .cliConnection {
       justify-content: space-between;
       font-size: 12px;
@@ -1500,8 +1419,6 @@ export default {
       background: var(--cli-accent);
       @media (prefers-reduced-motion: no-preference) { animation: cliBlink 1s steps(2) infinite; }
     }
-    .cliCommand { background: var(--cli-field); padding: 12px; border-radius: 8px; margin-bottom: 16px; }
-    .cliCommand code { font-size: 13px; overflow-wrap: anywhere; flex: 1; }
     button, input, textarea, select {
       box-sizing: border-box;
       padding: 7px 11px;

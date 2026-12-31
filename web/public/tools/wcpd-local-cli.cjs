@@ -4,6 +4,7 @@
 // 可单独下载运行。仅在当前电脑监听，绝不从浏览器接收命令行、工作目录或 CLI 凭据。
 const fs = require('node:fs')
 const http = require('node:http')
+const https = require('node:https')
 const path = require('node:path')
 const os = require('node:os')
 const crypto = require('node:crypto')
@@ -12,6 +13,7 @@ const { parseArgs } = require('node:util')
 
 const HOST = '127.0.0.1'
 const PORT = 8798
+const HTTPS_PORT = 8797
 const WINDOWS = process.platform === 'win32'
 const MAC = process.platform === 'darwin'
 const MAC_BIN = process.arch === 'x64' ? ['/usr/local/bin', '/opt/homebrew/bin'] : ['/opt/homebrew/bin', '/usr/local/bin']
@@ -1468,11 +1470,16 @@ function createLocalCliServer(options = {}) {
   async function notifyDevice(callback) {
     try { await callback() } catch { /* 后台进程通信已关闭 */ }
   }
+  // 两个入口共用配对、设备信任和任务队列。Host 始终按当前连接的实际端口校验。
+  const server = http.createServer(handleRequest)
+  const tlsServer = options.tls ? https.createServer({
+    key: options.tls.key, cert: options.tls.cert, minVersion: 'TLSv1.2'
+  }, handleRequest) : null
   const queue = createQueue({ command, cwd, concurrency, timeoutMs: options.timeoutMs || TTL })
   const authCommand = Object.hasOwn(options, 'wecomAuthCommand') ? options.wecomAuthCommand : command.wecomAuthCommand
   const auth = createWecomAuth(authCommand)
   let checkingWecom
-  const server = http.createServer(async (req, res) => {
+  async function handleRequest(req, res) {
     const send = (status, payload) => {
       res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
       res.end(payload ? JSON.stringify(payload) : undefined)
@@ -1612,14 +1619,20 @@ function createLocalCliServer(options = {}) {
     } catch (err) {
       send(err.status || 500, { error: err.status ? err.message : '本机 CLI 服务处理失败。' })
     }
-  })
+  }
   function close() {
     auth.close()
     queue.close()
   }
-  server.on('close', close)
-  server.requestTimeout = 15000
-  return { server, get token() { return token }, get deviceRegistered() { return !!device?.owner }, cwd, cli: command.file, close }
+  function closeWhenStopped() {
+    if (!server.listening && !tlsServer?.listening) close()
+  }
+  for (const listener of [server, tlsServer]) {
+    if (!listener) continue
+    listener.on('close', closeWhenStopped)
+    listener.requestTimeout = 15000
+  }
+  return { server, tlsServer, get token() { return token }, get deviceRegistered() { return !!device?.owner }, cwd, cli: command.file, close }
 }
 
 // 登录项只启动这份经过本人安装的脚本。站点、工作目录及设备公钥均不写入启动参数。
@@ -1653,6 +1666,66 @@ function savePrivateFile(file, content) {
   } finally {
     fs.rmSync(temp, { force: true })
   }
+}
+
+// 每台 Mac 独立生成仅用于回环地址的终端证书。脚本不安装根证书，也不写入钥匙串。
+function localHttpsIdentity(app, interactive) {
+  const dir = path.join(app.root, 'https')
+  const certFile = path.join(dir, '127.0.0.1.crt')
+  const keyFile = path.join(dir, 'server.key')
+  privateDirectory(dir)
+  function load() {
+    const certInfo = fs.lstatSync(certFile, { throwIfNoEntry: false })
+    const keyInfo = fs.lstatSync(keyFile, { throwIfNoEntry: false })
+    if (!certInfo && !keyInfo) return null
+    if (!certInfo?.isFile() || !keyInfo?.isFile() || keyInfo.nlink !== 1 ||
+        keyInfo.size > 65536 || certInfo.size > 65536 || (!WINDOWS && (keyInfo.mode & 0o077))) {
+      throw new Error('本机 HTTPS 文件缺失或权限异常。请核对 ' + dir + '，私钥仅限本人读写。')
+    }
+    const key = fs.readFileSync(keyFile)
+    const cert = fs.readFileSync(certFile)
+    const leaf = new crypto.X509Certificate(cert)
+    if (leaf.ca || !leaf.checkIP(HOST) || !leaf.checkPrivateKey(crypto.createPrivateKey(key))) {
+      throw new Error('本机 HTTPS 证书与地址或私钥不匹配。')
+    }
+    if (Date.parse(leaf.validFrom) > Date.now()) throw new Error('本机证书尚未生效，请检查系统时间。')
+    if (Date.parse(leaf.validTo) <= Date.now()) return null
+    return { key, cert, leaf }
+  }
+  let identity = load()
+  if (!identity && interactive) {
+    const temp = fs.mkdtempSync(path.join(dir, 'issue-'))
+    try {
+      const config = path.join(temp, 'openssl.cnf')
+      const crt = path.join(temp, 'server.crt')
+      const key = path.join(temp, 'server.key')
+      fs.writeFileSync(config, [
+        '[req]', 'prompt=no', 'distinguished_name=dn', '[dn]', 'CN=WCPD Local CLI',
+        '[server]', 'basicConstraints=critical,CA:FALSE', 'keyUsage=critical,digitalSignature,keyEncipherment',
+        'extendedKeyUsage=serverAuth', 'subjectAltName=IP:127.0.0.1', ''
+      ].join('\n'), { mode: 0o600 })
+      // 使用配置文件以兼容 macOS 自带的 LibreSSL。
+      const issued = spawnSync('/usr/bin/openssl', [
+        'req', '-new', '-x509', '-newkey', 'rsa:2048', '-nodes', '-sha256', '-days', '365',
+        '-config', config, '-extensions', 'server', '-keyout', key, '-out', crt
+      ], { shell: false, stdio: 'ignore', timeout: 20000 })
+      if (issued.error || issued.status !== 0) throw new Error('无法生成本机 HTTPS 证书，请检查 /usr/bin/openssl。')
+      savePrivateFile(keyFile, fs.readFileSync(key))
+      savePrivateFile(certFile, fs.readFileSync(crt))
+      identity = load()
+    } finally {
+      for (const file of ['openssl.cnf', 'server.crt', 'server.key']) fs.rmSync(path.join(temp, file), { force: true })
+      fs.rmdirSync(temp)
+    }
+  }
+  if (!identity) throw new Error('本机证书缺失或已过期，请在终端用 --https 重新安装并确认信任。')
+  if (interactive) {
+    console.log('Safari 本机入口 https://' + HOST + ':' + HTTPS_PORT)
+    console.log('本机证书', certFile)
+    console.log('证书 SHA-256', identity.leaf.fingerprint256)
+    console.log('首次使用或换证时，请将以上 .crt 导入「钥匙串访问」的「登录」钥匙串，核对指纹后仅将 SSL 设为「始终信任」。不要导入或分享 server.key。')
+  }
+  return { key: identity.key, cert: identity.cert }
 }
 
 function loginItem(app, remove = false) {
@@ -1731,6 +1804,7 @@ function readInstallation(app) {
 }
 
 const PORT_BUSY = '端口 8798 已占用，未停止现有进程。请关闭原服务窗口或注销系统后重新登录。如未配对，请再次执行本次命令。'
+const HTTPS_BUSY = '本机 HTTPS 端口 8797 已占用。请检查正在运行的本机服务，暂未启动新的 CLI。'
 
 // 安装窗口只接收本机服务的状态和首次配对码。临时配对保留 IPC，关窗后同步停止。
 function launchInstalled(app) {
@@ -1755,6 +1829,7 @@ function launchInstalled(app) {
     if (finished) return
     if (message?.state === 'ready') return finish()
     if (message?.state === 'busy') return finish(PORT_BUSY)
+    if (message?.state === 'https-busy') return finish(HTTPS_BUSY)
     if (message?.state === 'failed') return finish('本机服务无法启动，请检查 CLI、工作目录和本机端口。')
     if (message?.state !== 'pair' || pairing || !/^[A-Za-z0-9_-]{32}$/.test(message.token)) return
     clearTimeout(timer)
@@ -1771,7 +1846,7 @@ function main() {
   const { values } = parseArgs({ options: {
     origin: { type: 'string' }, cli: { type: 'string' }, cwd: { type: 'string' },
     install: { type: 'boolean' }, uninstall: { type: 'boolean' }, startup: { type: 'boolean' }, 'install-run': { type: 'boolean' },
-    'reset-device': { type: 'boolean' },
+    'reset-device': { type: 'boolean' }, https: { type: 'boolean' },
     concurrency: { type: 'string' }, help: { type: 'boolean' }, login: { type: 'boolean' }, 'check-cli': { type: 'boolean' }
   } })
   if (values.help) {
@@ -1779,6 +1854,7 @@ function main() {
     console.log('node wcpd-local-cli.cjs --check-cli [--cli 入口文件]  检查完整版 CLI 版本，成功时只输出入口绝对路径')
     console.log('node wcpd-local-cli.cjs --login [--cli 入口文件]  打开同一个 CLI 的交互界面，用于登录')
     console.log('--install --origin https://站点:8989 [--cwd "."] [--cli 入口文件]  安装或更新当前用户登录启动项，记住设备后可关闭窗口')
+    console.log('--https  macOS Safari 另启 https://127.0.0.1:8797，首次使用需在登录钥匙串信任本机 SSL 证书')
     console.log('--reset-device --origin https://站点:8989  清除该站点的设备配对并重新启动。更换工作目录时可与 --install 合用')
     console.log('--uninstall  移除本用户的登录项、安装脚本和当前安装站点的配对，保留工作文件')
     return
@@ -1788,7 +1864,8 @@ function main() {
   const background = worker || values.startup
   if (worker && !process.connected) throw new Error('请通过 --install 进行首次安装。')
   if ((background || values.uninstall) && Object.keys(values).length !== 1 ||
-      values.login && (values.install || reset)) throw new Error('启动、登录和卸载命令请分别执行。')
+      values.login && (values.install || reset || values.https)) throw new Error('启动、登录和卸载命令请分别执行。')
+  if (values.https && !MAC) throw new Error('--https 用于 macOS 上的 Safari。')
   if ((values.install || reset) && !values.origin) throw new Error('安装或重置设备时请明确指定 --origin。')
   if ((values.install || reset) && !process.stdout.isTTY) throw new Error('请在本人可见的独立终端执行，不要重定向输出或记录配对码。')
   if (values['check-cli'] || values.login) {
@@ -1828,6 +1905,7 @@ function main() {
     fs.rmSync(devicePath(app, installed.origin), { force: true })
     fs.rmSync(app.script, { force: true })
     fs.rmSync(app.config, { force: true })
+    if (installed.https) console.log('请在「钥匙串访问」中移除之前信任的 WCPD Local CLI 证书。本机证书文件保留在', path.join(app.root, 'https'))
     console.log('已卸载当前用户的 WCPD 本机 CLI，工作文件已保留。正在运行的服务会在关闭窗口或注销系统后退出。')
     return
   }
@@ -1835,6 +1913,7 @@ function main() {
   const site = background ? installed.origin : values.origin || process.env.WCPD_CLI_ORIGIN
   const origin = site ? parseOrigin(site) : ''
   const saved = installed?.origin === origin ? installed : undefined
+  const enableHttps = MAC && (values.https === true || saved?.https === true)
   let cwd = values.cwd || saved?.cwd
   if (values.install && !cwd) {
     cwd = path.join(os.homedir(), 'WCPD')
@@ -1844,6 +1923,7 @@ function main() {
   const cli = values.cli || (background ? null : process.env.WCPD_CLI_BIN) ||
     (saved?.cli && fileExists(saved.cli) ? saved.cli : undefined)
   const concurrency = Number(values.concurrency ?? saved?.concurrency ?? 2)
+  const tls = enableHttps ? localHttpsIdentity(app, !background) : undefined
   let deviceFile
   if (origin) {
     privateDirectory(app.root)
@@ -1857,17 +1937,20 @@ function main() {
   }
   function shutdown() {
     local.close()
-    local.server.close()
-    local.server.closeAllConnections()
+    for (const listener of [local.server, local.tlsServer]) {
+      if (!listener?.listening) continue
+      listener.close()
+      listener.closeAllConnections()
+    }
   }
-  const local = createLocalCliServer({ origin, cwd, cli, concurrency, deviceFile,
+  const local = createLocalCliServer({ origin, cwd, cli, concurrency, deviceFile, tls,
     onDeviceForgotten: shutdown, onDeviceRegistered: () => signal('ready') })
   if (values.startup && !local.deviceRegistered) return local.close()
   if (values.install) {
     local.close()
     savePrivateFile(app.script, fs.readFileSync(__filename))
     savePrivateFile(app.config, JSON.stringify({ name: 'WCPD Local CLI', node: process.execPath, origin,
-      cwd: local.cwd, cli: local.cli, concurrency }))
+      cwd: local.cwd, cli: local.cli, concurrency, ...(enableHttps ? { https: true } : {}) }))
     loginItem(app)
     console.log('已安装当前用户的 WCPD Local CLI，配对后下次登录系统将自动在后台启动。')
     console.log('允许的站点', origin)
@@ -1877,13 +1960,14 @@ function main() {
     console.log('卸载服务  node "' + app.script + '" --uninstall')
     return launchInstalled(app)
   }
-  local.server.on('error', err => {
-    local.close()
-    if (worker) signal(err.code === 'EADDRINUSE' ? 'busy' : 'failed')
-    if (!background) console.error(err.code === 'EADDRINUSE' ? PORT_BUSY : err.message)
+  function listenError(err, secure) {
+    shutdown()
+    const busy = err.code === 'EADDRINUSE'
+    if (worker) signal(busy ? (secure ? 'https-busy' : 'busy') : 'failed')
+    if (!background) console.error(busy ? (secure ? HTTPS_BUSY : PORT_BUSY) : err.message)
     process.exitCode = 1
-  })
-  local.server.listen(PORT, HOST, () => {
+  }
+  function ready() {
     if (worker) {
       if (local.deviceRegistered) signal('ready')
       else if (process.connected) signal('pair', local.token)
@@ -1901,6 +1985,12 @@ function main() {
       console.log('请仅在自己的 WCPD 页面输入配对码。')
     }
     console.log('本次登录期间请保持窗口打开，按 Ctrl+C 可停止当前服务。')
+  }
+  local.server.on('error', err => listenError(err, false))
+  local.server.listen(PORT, HOST, () => {
+    if (!local.tlsServer) return ready()
+    local.tlsServer.on('error', err => listenError(err, true))
+    local.tlsServer.listen(HTTPS_PORT, HOST, ready)
   })
   if (worker) process.once('disconnect', () => {
     if (!local.deviceRegistered && local.server.listening) shutdown()

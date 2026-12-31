@@ -15,8 +15,6 @@ const token = 'test-local-cli-pairing-only-1337'
 const legacyToken = 'test-local-cli-pairing-only-1338'
 const jobId = n => '00000000-0000-4000-a000-' + String(n).padStart(12, '0')
 const read = file => fs.readFileSync(file, 'utf8')
-const sha256 = crypto.createHash('sha256')
-  .update(fs.readFileSync(path.resolve(src, '../public/tools/wcpd-local-cli.cjs'))).digest('hex')
 const screenshotArg = process.argv.indexOf('--screenshots')
 const screenshotDir = screenshotArg < 0 ? null : path.resolve(process.argv[screenshotArg + 1])
 
@@ -52,7 +50,7 @@ async function loadModules() {
   return modules
 }
 
-function mount({ modules, sha256, userId }) {
+function mount({ modules, userId }) {
   // Playwright 的 route.fulfill 会一次性提交整个响应。在隔离页面里接续受控的
   // ReadableStream，让真实客户端在任务未结束时读取正文，并验证跨块 UTF-8 解码。
   const streams = new Map()
@@ -85,16 +83,6 @@ function mount({ modules, sha256, userId }) {
     })
     return new Response(body, { headers: response.headers })
   }
-  window.__MIND_MAP_RUNTIME__ = {
-    workbuddyCliLanOrigin: 'https://192.168.0.54:8991',
-    workbuddyCliTlsHost: 'app.example.com'
-  }
-  Object.defineProperty(navigator, 'clipboard', { value: {
-    async writeText(value) {
-      if (window.blockCopy) throw new Error('clipboard blocked')
-      window.lastCopied = value
-    }
-  } })
   let account = { id: userId }
   let authChanged
   window.switchUser = id => {
@@ -128,9 +116,7 @@ function mount({ modules, sha256, userId }) {
   for (const { name, code, id, template } of modules) {
     const mod = { exports: {} }
     const stub = key => imports[key] || (key.endsWith('.vue') ? { render: h => h() } : {})
-    new Function('require', 'module', 'exports', 'process', code)(stub, mod, mod.exports, {
-      env: { VUE_APP_WCPD_CLI_SHA256: sha256 }
-    })
+    new Function('require', 'module', 'exports', 'process', code)(stub, mod, mod.exports, { env: {} })
     if (template) Object.assign(mod.exports.default, Vue.compile(template), { _scopeId: id })
     imports[name] = mod.exports
   }
@@ -458,19 +444,13 @@ async function main() {
           await page.reload()
         } else {
           await page.goto(origin)
-          // 首次安装模拟 Mac 浏览器，验证初选与切换不依赖跑测试的宿主系统。
-          await page.evaluate(() => {
-            Object.defineProperty(navigator, 'userAgentData', { value: { platform: 'macOS', mobile: false } })
-            Object.defineProperty(navigator, 'platform', { value: 'MacIntel' })
-            Object.defineProperty(navigator, 'maxTouchPoints', { value: 0 })
-          })
         }
         for (const file of ['vue/dist/vue.min.js', 'vuex/dist/vuex.min.js', 'element-ui/lib/index.js', 'markdown-it/dist/markdown-it.min.js']) {
           await page.addScriptTag({ path: path.resolve(__dirname, '../node_modules', file) })
         }
         await page.addStyleTag({ path: require.resolve('element-ui/lib/theme-chalk/index.css') })
         await page.addStyleTag({ content: modules.flatMap(item => item.styles).join('\n') })
-        await page.evaluate(mount, { modules, sha256, userId: currentUser })
+        await page.evaluate(mount, { modules, userId: currentUser })
       }
       await openEditor()
       const byId = name => page.getByTestId(name)
@@ -515,73 +495,25 @@ async function main() {
       await page.locator('#target').click()
       await run.click()
       await checkPanel()
-      assert.match(await panel.innerText(), /读写文件.*执行命令.*发送企业微信消息.*修改文档.*权限设置.*直接执行/)
+      const pairingCode = byId('cli-pair-token')
+      const pairSubmit = byId('cli-pair-submit')
+      const checkPairing = async submitLabel => {
+        await pairingCode.waitFor()
+        assert.equal(await panel.locator('input:not([type="checkbox"]), textarea, select').count(), 1, '只需输入配对码')
+        assert.equal(await pairingCode.getAttribute('type'), 'password')
+        assert.equal(await panel.locator('a[download], [data-testid="cli-copy-setup"], .cliSetup, .cliManual').count(), 0)
+        assert.doesNotMatch(await panel.textContent(), /安装系统|配置指令|查看指令|手动配置|脚本下载|配对站点|钥匙串访问/)
+        assert.equal(await pairingCode.inputValue(), '')
+        assert.equal((await pairSubmit.innerText()).trim(), submitLabel)
+        assert.ok(await pairSubmit.isDisabled(), '未填写配对码时不能提交')
+        assert.ok(await panel.locator('.cliBody').evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+      }
+      await checkPairing('配对并运行')
       await capture('pairing')
-      await byId('cli-pair-token').fill(token)
-      const copySetup = byId('cli-copy-setup')
-      const setupText = page.getByLabel('WorkBuddy 配置指令', { exact: true })
-      const pairSite = byId('cli-pair-site')
-      const system = byId('cli-setup-system')
-      assert.equal(await system.inputValue(), 'macos')
-      assert.ok(await panel.locator('.cliBody').evaluate(el => el.scrollWidth <= el.clientWidth + 1))
-      await copySetup.click()
-      const macPrompt = await page.evaluate(() => window.lastCopied)
-      assert.match(macPrompt, /npm install --prefix "\$HOME\/Library\/Application Support\/WCPD\/tools"/)
-      assert.match(macPrompt, /shasum -a 256/)
-      assert.match(macPrompt, /--install --origin "https:\/\/192\.168\.0\.54:8991"/)
-      assert.ok(macPrompt.includes(sha256) && !macPrompt.includes(token))
-      assert.doesNotMatch(macPrompt, /PowerShell|Windows|\.exe|\.cmd|LOCALAPPDATA/)
-      await page.getByRole('button', { name: '查看指令' }).click()
-      assert.equal(await setupText.inputValue(), macPrompt)
-      await system.selectOption('windows')
-      assert.doesNotMatch(await setupText.inputValue(), /homebrew|Terminal\.app/)
-      await page.getByRole('button', { name: '收起指令' }).click()
-      await copySetup.click()
-      const lan = await page.evaluate(() => window.lastCopied)
-      assert.ok(lan.includes('--install --origin "https://192.168.0.54:8991"'))
-      assert.match(lan, /找不到 codebuddy/)
-      assert.match(lan, /npm\.cmd install --prefix .*@tencent-ai\/codebuddy-code/)
-      assert.match(lan, /--check-cli --cli /)
-      assert.match(lan, /auth show --status/)
-      assert.ok(lan.includes('--resolve "app.example.com:8991:192.168.0.54"'))
-      assert.ok(!lan.includes(origin))
-      assert.match(await page.locator('.cliCommand code').textContent(), /192\.168\.0\.54:8991/)
-      await pairSite.selectOption({ index: 1 })
-      await copySetup.click()
-      const copied = await page.evaluate(() => window.lastCopied)
-      assert.ok(copied.includes('--install --origin "' + origin + '"'))
-      assert.ok(copied.includes('--login --cli "入口绝对路径"'))
-      assert.ok(copied.includes('--cwd "." --cli "入口绝对路径"'))
-      assert.match(copied, /auth show --status/)
-      assert.ok(copied.includes('https://192.168.0.54:8991/tools/wcpd-local-cli.cjs'))
-      assert.ok((await page.locator('.cliCommand code').textContent()).includes(origin))
-      assert.ok(copied.includes(sha256))
-      assert.ok(!copied.includes(token))
-      assert.doesNotMatch(copied, /准备周报|仅本地的备注|test-user|room-test/)
-      await page.getByRole('button', { name: '查看指令' }).click()
-      assert.equal(await setupText.inputValue(), copied)
-      await page.getByRole('button', { name: '收起指令' }).click()
-      await page.evaluate(() => { window.blockCopy = true })
-      await copySetup.click()
-      await setupText.waitFor()
-      assert.ok(await setupText.evaluate(el => el === document.activeElement &&
-        el.selectionStart === 0 && el.selectionEnd === el.value.length), '复制被拒时应展开并选中全部指令')
-      await page.evaluate(() => { window.blockCopy = false })
-      await page.getByRole('button', { name: '收起指令' }).click()
-      const manual = page.locator('.cliManual summary')
-      await manual.click()
-      assert.ok(await page.locator('.cliManual a[download]').isVisible())
-      assert.match(await page.locator('.cliManual').innerText(), /PowerShell/)
-      await system.selectOption('macos')
-      assert.match(await page.locator('.cliManual').innerText(), /Terminal\.app/)
-      await copySetup.click()
-      const currentMac = await page.evaluate(() => window.lastCopied)
-      assert.ok(currentMac.includes('--install --origin "' + origin + '"'))
-      assert.doesNotMatch(currentMac, /Windows|PowerShell|npm\.cmd/)
-      assert.equal(await setupText.inputValue(), currentMac)
-      await manual.click()
+      await pairingCode.fill(token)
+      assert.ok(await pairSubmit.isEnabled(), '输入配对码即可提交')
       assert.equal(calls.length, 0, '配对前不能派发任务')
-      await byId('cli-pair-submit').click()
+      await pairSubmit.click()
       await stream.filter({ hasText: '周报开头' }).waitFor()
       assert.equal(await auth.count(), 0, '旧版服务未声明扫码能力时不能显示授权入口')
       await checkPanel()
@@ -1198,7 +1130,6 @@ async function main() {
       assert.equal(await download.count(), 0)
 
       // 新服务允许首次配对登记设备，机器人状态只查询，不主动扫码。
-      const pairingCode = byId('cli-pair-token')
       const remember = byId('cli-remember')
       const authorized = byId('cli-wecom-state').filter({ hasText: '已授权' })
       const forget = byId('cli-forget')
@@ -1227,7 +1158,7 @@ async function main() {
       await closePanel()
       await rejectAccount(false)
       await byId('cli-tasks').click()
-      await pairingCode.waitFor()
+      await checkPairing('配对')
       assert.ok(await remember.isChecked(), '配对时默认记住此浏览器')
       await capture('device-pairing')
       await pairingCode.fill(currentToken)

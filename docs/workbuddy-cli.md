@@ -4,28 +4,35 @@
 
 **运行会执行真实操作。** 新版页面与本机服务配对后，默认可以使用当前用户已授权的 WorkBuddy 工具。请核对节点要求、操作对象和配对站点。如果本机权限模式为 `bypassPermissions`，部分操作会直接执行。发消息、改文档和运行命令无需等待「确认写入导图」，停止任务也无法撤回已执行的操作。
 
-每位员工在自己的电脑上完成一次安装。旧版手动启动的同事先保存草稿，等任务结束后在原终端按 Ctrl+C，再按下方指引升级。更新共享站点不会自动更改其他电脑的登录项。
-
 ## 第一次连接
 
-### 让 WorkBuddy 帮你配置
+请在本人电脑的可信项目目录中使用 WorkBuddy 的安装 Skill。已有配对码时，直接在 WCPD 中配对。
 
-1. 用本人企业微信登录 WCPD，点击「运行」旁的下拉箭头。已连接旧版时先点「重新配对」。确认「安装系统」与目标电脑一致，再点「复制 WorkBuddy 配置指令」。浏览器会自动选择 Windows、macOS 或 Linux，也可以手动切换。系统切换后请重新复制。浏览器不允许自动复制时，直接复制已选中的文字。
-2. 在个人电脑的 WorkBuddy 中打开日常使用的可信项目目录，把指令粘贴到对话框并发送。指令包含站点、脚本下载地址及 SHA-256 校验值，不含节点内容、账号或配对码。公司网址默认沿用当前登录站点。从 localhost 或回环地址访问时，优先使用管理员配置的局域网入口。配对和日常使用请保持相同的网址、端口与浏览器配置文件。
-3. WorkBuddy 先用脚本的 `--check-cli` 检查完整版 CodeBuddy CLI。缺少可用入口时会按指令补装并复查。登录和安装都使用同一个已验证的入口。如需登录，由本人在官方 CLI 完成。若 WorkBuddy 无法下载脚本，展开「手动配置与脚本下载」，将下载的文件路径告诉它。若无法打开独立终端，在自己的终端运行它给出的命令。
-4. 个人电脑保留「记住这台电脑」勾选，自己把终端显示的配对码填回 WCPD，点「配对」。配对码不要发到聊天中。看到已记住设备后即可关闭安装窗口。CLI 会在本机后台运行，以后登录系统时自动启动。
-5. 面板会检查本机已有的企微机器人授权。显示「企微机器人已授权」可直接使用。显示未授权时，由本人扫码一次。以后用同一账号和浏览器打开「运行」即可自动连接。浏览器退出、系统重启都不需要例行扫码。
+1. 在同一台电脑上用本人企业微信登录 WCPD，打开「运行」面板，输入本机显示的配对码。请勿把配对码发到聊天中。
+2. 个人电脑可保留「记住这台电脑」，公共电脑请取消勾选。点「配对」。以后用同一站点、端口、账号和浏览器配置文件即可自动连接已记住的设备。
+3. 面板显示「企微机器人已授权」即可使用。需要授权时，由本人扫码。
 
-### Mac 首次安装
+## 安装与维护（管理员参考）
 
-选择「macOS（苹果电脑）」。同一份 Mac 指令会让 WorkBuddy 在电脑上核对 Apple 芯片或 Intel 架构，检查 Node.js、npm 和完整的 CodeBuddy CLI。已有可用版本会直接复用。缺少完整 CLI 时，指令会引导 WorkBuddy 在本人的 `~/Library/Application Support/WCPD/tools` 下补装。首次配对请在 Mac 的「终端」中查看配对码，回到同一台电脑的 WCPD 浏览器填写。
+更新共享站点不会自动更改员工电脑的登录项。升级前先保存草稿，等待任务结束。若旧版脚本在终端前台运行，请在原窗口按 Ctrl+C 停止。
 
-配对完成后可关闭终端。个人登录项在 `~/Library/LaunchAgents/org.wcpd.local-cli.plist`，本机服务脚本在 `~/Library/Application Support/WCPD/local-cli/wcpd-local-cli.cjs`。更换 Node.js 安装位置后如果无法自动连接，先确认原服务已经停止，再重新复制配置指令更新路径。
+macOS 的个人登录项在 `~/Library/LaunchAgents/org.wcpd.local-cli.plist`，本机服务脚本在 `~/Library/Application Support/WCPD/local-cli/wcpd-local-cli.cjs`。更换 Node.js 安装位置后如果无法自动连接，先确认原服务已经停止，再用安装 Skill 更新路径。
+
+### macOS Safari 连接
+
+Safari 上的 WCPD 使用 `https://127.0.0.1:8797`。请确认安装 Skill 在 Mac 上启用了本机 HTTPS。手动安装时，在下方的 `--install` 命令末尾加 `--https`。
+
+1. 后台安装版升级后若提示 8798 已占用，保存工作并重新登录 macOS，使新版登录项生效。未记住设备时需重新执行安装命令。
+2. 新脚本只在这台 Mac 上生成本机证书。打开「钥匙串访问」，将 `~/Library/Application Support/WCPD/local-cli/https/127.0.0.1.crt` [导入「登录」钥匙串](https://support.apple.com/zh-cn/guide/keychain-access/kyca2431/mac)。不要导入或分享 `server.key`。
+3. 双击刚导入的 WCPD Local CLI 证书，核对详细信息里的 SHA-256 指纹与本人终端的输出一致，再展开[「信任」](https://support.apple.com/zh-cn/guide/keychain-access/kyca11871/mac)，仅将 SSL 设为「始终信任」。关闭证书窗口并按系统提示确认。受公司管理的 Mac 如禁止更改信任，请联系管理员。
+4. 回到 Safari 刷新 WCPD，允许可信站点访问本地网络，再用终端配对码连接。不要关闭浏览器安全检查。Safari 不会降级到 HTTP。
+
+证书仅用于本机回环地址，有效期 365 天。登录自启动不会替换证书。过期后再次用 `--https` 安装并核对新指纹，移除旧证书的信任。卸载时也请在登录钥匙串移除该证书。脚本不会自动更改钥匙串。
 
 ### 手动配置
 
-1. 每位员工在自己的电脑上使用 Node.js 20 或更高版本，安装 [WorkBuddy Code CLI](https://www.workbuddy.ai/docs/zh/cli/installation)。点击「运行」，展开「手动配置与脚本下载」即可下载独立的 `wcpd-local-cli.cjs` 脚本。已在源码目录的开发者可直接用下面的命令。
-2. 在本人要使用的**可信工作目录**打开终端。首次登录执行下面第一条命令，在官方 CLI 中完成登录后退出。已登录的员工可直接运行第二条。将示例地址替换成浏览器地址栏中的协议、主机名和端口，不带路径。手动配置区命令旁的「复制」会自动使用选定的配对站点。
+1. 使用 Node.js 20 或更高版本，安装 [WorkBuddy Code CLI](https://www.workbuddy.ai/docs/zh/cli/installation)。从可信 WCPD 站点的 `/tools/wcpd-local-cli.cjs` 下载脚本到本机下载目录，核对 SHA-256 与发布版本一致。也可直接使用对应版本源码中的 `web/public/tools/wcpd-local-cli.cjs`，并相应替换命令中的路径。
+2. 在本人要使用的**可信工作目录**打开终端。首次登录执行下面第一条命令，在官方 CLI 中完成登录后退出。已登录的员工可直接运行第二条。将示例地址替换成浏览器地址栏中的协议、主机名和端口，不带路径。
 
     在 Windows 使用 PowerShell，在 macOS 使用「终端」的 zsh。以下命令适用于两者。
 
@@ -38,16 +45,14 @@
 
 ### 账号、设备与授权
 
-- 每台电脑只监听 `127.0.0.1:8798`。WCPD 的登录账号、CodeBuddy 的模型登录和本机企微机器人的授权互相独立。企业微信登录 WCPD 不会给机器人自动授权，也不会证明本机已经绑定的机器人属于谁。请使用自己的系统用户、浏览器配置文件和 WorkBuddy，不要共用系统用户或借用同事的机器人。
+- CLI 只监听本机回环地址。默认端口是 HTTP 8798，启用 Safari 支持后另有 HTTPS 8797。两个入口共用站点、账号、设备信任和任务队列。WCPD 的登录账号、CodeBuddy 的模型登录和本机企微机器人的授权互相独立。企业微信登录 WCPD 不会给机器人自动授权，也不会证明本机已经绑定的机器人属于谁。请使用自己的系统用户、浏览器配置文件和 WorkBuddy，不要共用系统用户或借用同事的机器人。
 - 「记住这台电脑」使用浏览器生成的不可导出私钥。本机服务保存公钥及站点、账号和工作目录绑定。再次连接时先核对 WCPD 登录状态，再用一次性签名验证设备。无需把配对码、企微密钥或二维码发到 WCPD 服务器。未记住设备时仅在当前标签页临时保存配对码。
 - 更换浏览器配置文件、清除站点数据、变更登录账号、站点或项目目录，需要重新建立信任。请优先使用原浏览器「运行」面板的「取消信任」，此操作不会解除企微机器人授权。若原浏览器已不可用，管理员无需收集员工凭据，本人在安装入口执行 `--install --reset-device --origin "https://wcpd.example.com"` 后重新配对即可。解除前请先保存结果并等待运行中的任务结束。
 - Windows 安装入口位于 `%LOCALAPPDATA%\WCPD\local-cli\wcpd-local-cli.cjs`。登录项名称为 `WCPD Local CLI`。macOS 使用个人 LaunchAgent，Linux 使用 XDG 桌面自启动。停止使用时由本人执行 `node "安装入口的绝对路径" --uninstall`，保留项目文件。
 
 ### 局域网地址设置
 
-管理员在项目根目录的 `.env` 设置 `WCPD_CLI_LAN_ORIGIN=https://192.168.0.54:8991`，Docker 启动脚本会写入网页运行配置。该项只接受私有 IPv4 的 HTTPS 地址，不设置时沿用访问页面的地址。IP 或端口变化时同步更新此项。每台电脑的 CLI 始终使用 `127.0.0.1:8798`。
-
-如果站点证书只覆盖域名，设置 `WCPD_CLI_TLS_HOST=ai.stillgroup.net` 后，复制的下载命令会用 `curl --resolve` 将该域名临时解析到内网 IP，并校验证书。该选项只影响脚本下载。浏览器若提示 IP 与证书不匹配，请使用证书覆盖的可信站点并选「当前页面」，或由管理员配置内网 DNS 和匹配的证书。
+安装时的 `--origin` 须与浏览器实际访问的站点一致。IP、域名或端口变化后，请同步更新安装参数。站点证书只覆盖域名时，请使用该域名访问，或由管理员配置内网 DNS 和匹配的证书。浏览器始终连接本机的 CLI。
 
 ## 运行和分享
 
@@ -76,7 +81,7 @@
 | 现象 | 处理方法 |
 | --- | --- |
 | 模型请求遇到 502、连接重置或超时 | 先核对已完成的操作与本机交付目录。网关故障或连接中断时，已经写到本机的文件可能尚未挂载。请在服务恢复后再决定是否重新运行。 |
-| 找不到 codebuddy 或仅有桌面精简版 | 刷新 WCPD，重新复制配置指令给 WorkBuddy。手动排查可执行 `node "wcpd-local-cli.cjs" --check-cli`。成功后将输出的路径用 `--cli "入口绝对路径"` 同时加到登录和安装命令末尾。Windows 请选择完整的 `codebuddy.exe` 或官方 npm 包的 `bin/codebuddy`，不要传入 `.cmd`、`.ps1`、`.bat` 或 `WorkBuddy.exe`。 |
+| 找不到 codebuddy 或仅有桌面精简版 | 用安装 Skill 检查本机 CLI。手动排查可执行 `node "wcpd-local-cli.cjs" --check-cli`。成功后将输出的路径用 `--cli "入口绝对路径"` 同时加到登录和安装命令末尾。Windows 请选择完整的 `codebuddy.exe` 或官方 npm 包的 `bin/codebuddy`，不要传入 `.cmd`、`.ps1`、`.bat` 或 `WorkBuddy.exe`。 |
 | 无法连接 | 核对站点地址、当前登录账号和浏览器的本地网络访问权限。安装后后台运行，无需一直打开终端。如果操作系统禁止了登录启动项，请检查系统设置后在原工作目录重新启动。网络中断时点「重新连接」，不要重复派发已经提交的任务。 |
 | 更换设备时显示端口占用 | 请先在原浏览器点「取消信任」。若已用本机命令重置信任，旧服务会在下次请求时退出。也可在保存工作后注销系统并重新登录，再用原站点执行安装命令。不要强行结束占用端口的未知进程。 |
 | 认证失败 | 桌面精简版可能需要客户端传递登录状态。请安装完整 CLI，在同一系统用户和工作目录运行 `--login`。无需向网页提交模型密钥。 |
@@ -93,6 +98,6 @@
 以下命令从仓库根目录运行。测试使用虚构数据和隔离浏览器，不需要真实模型额度。
 
 ```powershell
-node --test web/tests/wcpd-local-cli.test.cjs web/tests/wcpd-cli-install.test.cjs web/tests/wcpd-cli-device.test.cjs web/tests/contextmenu-workbuddy-cli.test.cjs web/tests/workbuddy-cli-node.test.cjs web/tests/generalization-run.component.test.cjs web/tests/mindmap-run-prompt.test.cjs
+node --test web/tests/wcpd-local-cli.test.cjs web/tests/wcpd-cli-install.test.cjs web/tests/wcpd-cli-https.test.cjs web/tests/workbuddy-cli-safari.test.cjs web/tests/wcpd-cli-device.test.cjs web/tests/contextmenu-workbuddy-cli.test.cjs web/tests/workbuddy-cli-node.test.cjs web/tests/generalization-run.component.test.cjs web/tests/mindmap-run-prompt.test.cjs
 node web/scripts/testWorkbuddyCli.browser.cjs
 ```

@@ -47,14 +47,17 @@ function sandbox(t, platform = 'win32') {
     const child = Object.assign(new EventEmitter(), {
       connected: true, disconnect() { this.connected = false }, unref() { this.unreferenced = true }
     })
-    const server = Object.assign(new EventEmitter(), {
+    const listener = () => Object.assign(new EventEmitter(), {
       listen(port, host, cb) {
-        if (options.busy) return this.emit('error', { code: 'EADDRINUSE' })
+        this.host = host
+        this.port = port
+        if (options.busy || options.busyPort === port) return this.emit('error', { code: 'EADDRINUSE' })
         this.listening = true
         cb()
       },
       close() { this.listening = false }, closeAllConnections() { this.closed = true }
     })
+    const server = listener(), tlsServer = listener()
     let service
     // Do not consult a real Mac's /Applications or Homebrew directories. Both
     // architectures may coexist, but only one Node symlink targets this runtime.
@@ -66,7 +69,14 @@ function sandbox(t, platform = 'win32') {
     }
     const outsideHome = file => platform === 'darwin' && !file.startsWith(home + path.sep)
     const modules = {
-      'node:fs': { ...fs, statSync(file, opts) {
+      'node:fs': { ...fs, lstatSync(file, opts) {
+        const stat = fs.lstatSync(file, opts)
+        // Windows NTFS does not report the POSIX permissions requested by writeFileSync.
+        if (stat && platform === 'darwin' && process.platform === 'win32' && path.basename(file) === 'server.key') {
+          stat.mode &= ~0o077
+        }
+        return stat
+      }, statSync(file, opts) {
         if (outsideHome(file)) return files.get(path.normalize(file))
         if (/WorkBuddy\.exe$/i.test(file) && !file.startsWith(home + path.sep)) return undefined
         return fs.statSync(file, opts)
@@ -83,6 +93,9 @@ function sandbox(t, platform = 'win32') {
         spawn(...params) { commands.push(params); return child },
         spawnSync(...params) {
           commands.push(params)
+          if (params[0] === '/usr/bin/openssl' && options.openssl) {
+            return require('node:child_process').spawnSync(options.openssl, params[1], { ...params[2], windowsHide: true })
+          }
           return { status: options.failLogin ? 1 : 0, stdout: options.version ?? '2.192.0\n' }
         }
       }
@@ -93,10 +106,10 @@ function sandbox(t, platform = 'win32') {
       setTimeout() {}, clearTimeout() {}, console: { log: print, error: print },
       fakeServer(opts) {
         service = opts
-        return { ...opts, server, token, cli: opts.cli || cli, close() {}, get deviceRegistered() { return !!options.registered } }
+        return { ...opts, server, tlsServer: opts.tls ? tlsServer : null, token, cli: opts.cli || cli, close() {}, get deviceRegistered() { return !!options.registered } }
       }
     })
-    return { proc, commands, child, messages, log, service, server, cliCommand }
+    return { proc, commands, child, messages, log, service, server, tlsServer, cliCommand }
   }
   return { run, home, workspace, script, config }
 }
@@ -360,6 +373,53 @@ for (const [arch, preferred, other] of [
     assert.match(fs.readFileSync(plist, 'utf8'), /Node &amp; 测试/)
   })
 }
+
+test('Safari 安装生成仅限回环地址的证书，后台重用且不改变钥匙串信任', t => {
+  const openssl = process.platform === 'win32'
+    ? path.join(process.env.ProgramFiles, 'Git/usr/bin/openssl.exe') : '/usr/bin/openssl'
+  if (!fs.existsSync(openssl)) return t.skip('OpenSSL not installed')
+  const { run, home, config } = sandbox(t, 'darwin')
+  const first = run([...install, '--https'], { openssl })
+  assert.equal(first.proc.exitCode, undefined, first.log.join('\n'))
+  const { X509Certificate, createPrivateKey } = require('node:crypto')
+  const leaf = new X509Certificate(first.service.tls.cert)
+  assert.equal(leaf.checkIP('127.0.0.1'), '127.0.0.1')
+  assert.equal(leaf.checkIP('192.168.0.54'), undefined)
+  assert.equal(leaf.ca, false)
+  assert.equal(leaf.checkPrivateKey(createPrivateKey(first.service.tls.key)), true)
+  assert.ok(leaf.keyUsage.includes('1.3.6.1.5.5.7.3.1'))
+  assert.equal(JSON.parse(fs.readFileSync(config, 'utf8')).https, true)
+  assert.ok(first.log.join('\n').includes(leaf.fingerprint256))
+  assert.doesNotMatch(first.log.join('\n'), /BEGIN .*PRIVATE KEY/)
+  assert.equal(first.commands.length, 2)
+  assert.equal(first.commands[0][0], '/usr/bin/openssl')
+  const opts = { installed: true, ipc: true }
+  const worker = run(['--install-run'], opts)
+  assert.equal(worker.server.port, 8798)
+  assert.equal(worker.tlsServer.port, 8797)
+  assert.equal(worker.tlsServer.host, '127.0.0.1')
+  assert.equal(worker.messages[0].state, 'pair')
+  assert.equal(worker.commands.length, 0)
+  worker.proc.emit('disconnect')
+  assert.ok(worker.server.closed && worker.tlsServer.closed)
+  const busy = run(['--install-run'], { ...opts, busyPort: 8797 })
+  assert.equal(busy.messages[0].state, 'https-busy')
+  assert.equal(busy.server.listening, false)
+  assert.equal(busy.messages.length, 1)
+  fs.writeFileSync(first.service.deviceFile, 'mock-public-key')
+  const startup = run(['--startup'], { installed: true, registered: true, cwd: home, tty: false })
+  assert.equal(startup.commands.length, 0)
+  assert.equal(startup.tlsServer.listening, true)
+  assert.deepEqual(startup.service.tls.cert, first.service.tls.cert)
+  assert.deepEqual(startup.log, [])
+  startup.proc.emit('SIGTERM')
+  assert.ok(startup.server.closed && startup.tlsServer.closed)
+  fs.unlinkSync(path.join(path.dirname(config), 'https/127.0.0.1.crt'))
+  const missing = run(['--startup'], { installed: true, registered: true, tty: false })
+  assert.equal(missing.proc.exitCode, 1)
+  assert.equal(missing.commands.length, 0)
+  assert.ok(!missing.server.listening && !missing.tlsServer.listening)
+})
 
 for (const platform of ['darwin', 'linux']) {
   test(platform + ' login item is scoped to the current user and can be removed', t => {

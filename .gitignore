@@ -237,4 +237,6 @@ output/*.py
 !/web/tests/wcpd-cli-install.test.cjs
 !/web/tests/workbuddy-cli-node.test.cjs
 !/web/tests/workbuddy-cli-resume.test.cjs
+!/web/tests/workbuddy-cli-safari.test.cjs
+!/web/tests/wcpd-cli-https.test.cjs
 !/docs/workbuddy-cli.md
