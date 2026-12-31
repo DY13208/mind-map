@@ -23,7 +23,7 @@
           <el-button size="mini" icon="el-icon-lock" @click="openBatchAcl('file', checkedFiles)">批量设置权限</el-button>
           <el-button size="mini" icon="el-icon-refresh-right" @click="reparse(checkedFiles.slice())">批量重新解析</el-button>
         </div>
-        <KbStateBlock :error="error" :empty="false" @retry="load">
+        <KbStateBlock :error="error" :empty="false" @retry="load()">
           <KbFinderBrowser
             ref="finder"
             :folders="globalSearch.trim() ? [] : childFolders"
@@ -73,7 +73,7 @@
                 <button slot="reference" type="button" class="kb-finder-tool" aria-label="知识库工具" title="知识库工具"><i class="el-icon-more" /></button>
               </el-popover>
               <button type="button" class="kb-finder-tool" aria-label="新建文件夹" title="新建文件夹" @click="createFolder"><i class="el-icon-folder-add" /></button>
-              <button type="button" class="kb-finder-tool" aria-label="刷新文件" title="刷新" @click="load"><i class="el-icon-refresh-right" /></button>
+              <button type="button" class="kb-finder-tool" aria-label="刷新文件" title="刷新" @click="load()"><i class="el-icon-refresh-right" /></button>
               <button type="button" class="kb-finder-tool" aria-label="批次任务" title="批次任务" @click="openBatches('')"><i class="el-icon-files" /></button>
             </template>
             <template slot="primary-action">
@@ -103,7 +103,7 @@
     <KbDeleteDialog :visible.sync="deleteVisible" :kind="deleteKind" :name="deleteName" :count="deleteCount" :folder-id="deleteFolderTarget ? deleteFolderTarget.id : ''" :busy="deleteBusy" :error="deleteError" @confirm="confirmDelete" />
     <KbMoveDialog :visible.sync="moveVisible" :files="moveFiles" @moved="onMoved" />
     <KbQuickLook :visible.sync="previewVisible" :file="previewFile" :files="previewFiles" @select="selectPreview" @parse="f => { previewVisible = false; go('parse', f) }" />
-    <KbPackageDialog :visible.sync="packageVisible" :target="packageTarget" @expanded="load" />
+    <KbPackageDialog :visible.sync="packageVisible" :target="packageTarget" @expanded="load()" />
     <KbPermissionDialog :visible.sync="aclVisible" :target="aclTarget" />
     <KbBatchPermissionDialog :visible.sync="batchAclVisible" :targets="batchAclTargets" />
     <KbDirectLinkDialog :visible.sync="linkVisible" :file="linkFile" />
@@ -162,7 +162,7 @@ export default {
       deleteVisible: false, deleteKind: 'folder', deleteName: '', deleteCount: 1, deleteBusy: false, deleteError: '', deleteFolderTarget: null, deleteFiles: [],
       uploadFolderId: null, uploadFolderLabel: '', libraryParentId: '',
       moveVisible: false, moveFiles: [], downloadingFolder: '', clip: null, transferring: false,
-      navStack: [{ id: folderId, path: [] }], navIndex: 0, historyLock: false
+      navStack: [{ id: folderId, path: [] }], navIndex: 0, loadedPages: 0
     }
   },
   computed: {
@@ -194,11 +194,10 @@ export default {
   },
   watch: {
     '$route.query.folder'(id) {
-      this.globalSearch = ''; this.q = ''; this.status = ''
-      this.folderId = typeof id === 'string' ? id : ''
+      const folderId = typeof id === 'string' ? id : ''
+      this.visitFolder(folderId, [], !folderId, '')
       this.loadLinkedFolderPath()
     },
-    folderId() { this.reload() },
     hasActive(v) { if (v) this.poller.start(); else this.poller.stop() }
   },
   created() {
@@ -264,7 +263,6 @@ export default {
         path.unshift({ id: folder.id, name: folder.name })
         this.folderPath = path.slice()
         this.pathFromRoot = !folder.parentId
-        this.rememberNav(id, this.folderPath)
         current = folder.parentId || ''
       }
       if (this.folderId === id && !path.length) {
@@ -272,42 +270,52 @@ export default {
         this.pathFromRoot = false
       }
     },
-    rememberNav(id, path) {
-      if (this.historyLock) return
-      const top = this.navStack[this.navIndex]
-      if (top && top.id === id) {
-        this.$set(this.navStack, this.navIndex, { id, path: path.slice() })
-        return
+    saveNav() {
+      const current = this.navStack[this.navIndex]
+      const scroller = this.$refs.finder?.primaryScroller()
+      // Retain the previous position if the user navigates again mid-restore.
+      const position = this.loading && current.q === this.q && current.position ? current.position : {
+        top: scroller?.scrollTop || 0,
+        left: scroller?.scrollLeft || 0,
+        pages: this.loadedPages
       }
-      const stack = this.navStack.slice(0, this.navIndex + 1)
-      stack.push({ id, path: path.slice() })
-      this.navStack = stack
-      this.navIndex = stack.length - 1
+      this.$set(this.navStack, this.navIndex, {
+        id: this.folderId, path: this.folderPath.slice(), pathFromRoot: this.pathFromRoot,
+        q: this.q, status: this.status, position
+      })
+    },
+    visitFolder(id, path, pathFromRoot, status = this.status) {
+      this.saveNav()
+      this.navStack = this.navStack.slice(0, this.navIndex + 1)
+      this.navStack.push({ id, path, pathFromRoot, q: '', status })
+      return this.showNav(this.navIndex + 1)
     },
     stepNav(delta) {
       const index = this.navIndex + delta
+      if (!this.navStack[index]) return
+      this.saveNav()
+      return this.showNav(index)
+    },
+    showNav(index) {
+      clearTimeout(this.timer)
       const item = this.navStack[index]
-      if (!item) return
-      this.historyLock = true
       this.navIndex = index
       this.folderPath = item.path.slice()
+      this.pathFromRoot = item.pathFromRoot
       this.folderId = item.id
-      this.$nextTick(() => { this.historyLock = false })
+      this.globalSearch = ''
+      this.q = item.q
+      this.status = item.status
+      return this.reload(item.position)
     },
     openPath(path) {
       const next = (path || []).map(item => ({ id: item.id, name: item.name }))
       const id = next.length ? next[next.length - 1].id : ''
       if (id === (this.folderId || '') && next.length === this.folderPath.length) return
-      this.folderPath = next
-      if (!id) this.pathFromRoot = true
-      this.rememberNav(id, next)
-      this.folderId = id
+      return this.visitFolder(id, next, !id || this.pathFromRoot)
     },
     openChildFolder(folder, parents = []) {
-      const path = this.folderPath.concat(parents.concat(folder).map(item => ({ id: item.id, name: item.name })))
-      this.folderPath = path
-      this.rememberNav(folder.id, path)
-      this.folderId = folder.id
+      return this.openPath(this.folderPath.concat(parents, folder))
     },
     fetchColumn(id, cursor, signal) {
       return kbApi.listBrowser({ folderId: id, cursor, limit: this.limit, signal })
@@ -441,9 +449,9 @@ export default {
       clearTimeout(this.timer)
       this.timer = setTimeout(this.reload, 300)
     },
-    reload() {
+    reload(position) {
       this.files = []; this.childFolders = []; this.loaded = false
-      this.load()
+      return this.load(position)
     },
     browserParams(cursor = '') {
       const globalQuery = this.globalSearch.trim()
@@ -455,6 +463,7 @@ export default {
       const merge = (old, rows) => { const ids = new Set(old.map(r => r.id)); return old.concat(rows.filter(r => !ids.has(r.id))) }
       this.childFolders = append ? merge(this.childFolders, folders) : folders
       this.files = append ? merge(this.files, files) : files
+      this.loadedPages = append ? this.loadedPages + 1 : 1
       this.nextCursor = result.nextCursor
       this.moreError = ''
     },
@@ -465,22 +474,40 @@ export default {
       const promise = kbApi.listBrowser(this.browserParams(cursor)).catch(() => null)
       this.prefetch = { cursor, promise }
     },
-    async load() {
+    async load(position) {
       if (this.browserController) this.browserController.abort()
       this.browserController = new AbortController()
       const seq = ++this.reqSeq
       this.loading = true; this.loadingMore = false; this.prefetch = null
+      this.loadedPages = 0
       this.nextCursor = null; this.moreError = ''
       try {
-        const result = await kbApi.listBrowser(this.browserParams())
+        const params = this.browserParams()
+        const result = await kbApi.listBrowser(params)
         if (seq !== this.reqSeq) return
         this.mergeEntries(result, false)
         this.error = null; this.checkedFiles = []
         if (this.$refs.finder) { this.$refs.finder.clearSelection(); this.$refs.finder.scrollToStart() }
+        // Re-read only previously displayed pages with fresh cursors before scrolling.
+        while (position && this.nextCursor && this.loadedPages < position.pages) {
+          const page = await kbApi.listBrowser({ ...params, cursor: this.nextCursor })
+          if (seq !== this.reqSeq) return
+          this.mergeEntries(page, true)
+        }
         this.prefetchNext()
+        if (position) {
+          await this.$nextTick()
+          if (seq !== this.reqSeq) return
+          const scroller = this.$refs.finder?.primaryScroller()
+          if (scroller) {
+            scroller.scrollTop = position.top
+            scroller.scrollLeft = position.left
+          }
+        }
       } catch (e) {
         if (seq !== this.reqSeq) return
-        this.error = e
+        if (this.loadedPages) this.moreError = e.message || '加载失败，请重试'
+        else this.error = e
       } finally {
         if (seq === this.reqSeq) { this.loading = false; this.loaded = true }
       }
